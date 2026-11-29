@@ -517,14 +517,13 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         page_ = 0;
         CommitCurrent();
         break;
-    case VK_RETURN:
-        /* 回车：有已选字串就提交它（剩余拼音丢弃）；否则提交当前候选 */
-        if (!committed_prefix_.empty()) {
-            RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
-        } else {
-            CommitCurrent();
-        }
+    case VK_RETURN: {
+        /* 回车：把"已选中文 + 剩余拼音"原样上屏。
+           例：选中"有"后输入 wenti，回车输出"有wenti"，方便直接打英文。 */
+        std::string raw = committed_prefix_ + pinyin_;
+        if (!raw.empty()) RequestEdit(OP_COMMIT, Utf8ToWide(raw.c_str()));
         break;
+    }
     case VK_ESCAPE:
         CancelComposition();
         break;
