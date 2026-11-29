@@ -1,0 +1,6 @@
+/* 图标资源：大鹏鸟。
+   windres 编成 COFF 目标文件后与 dapeng_tray.exe 链接，
+   既作为 exe 自身的图标，也由托盘在运行时按资源 ID 取用。 */
+#include <windows.h>
+
+101 ICON "assets\\dapeng.ico"

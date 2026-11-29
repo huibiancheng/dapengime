@@ -289,12 +289,31 @@ if ($zh.InputMethodTips -notcontains '0409:00000409') {
 结论：Windows 8 之后任务栏的输入指示器不再承载第三方语言栏项，管理器拿得到、项加不进去。
 小狼毫、PIME、小小输入法全都自带托盘程序，原因就是这个。所以改成独立托盘进程。
 
+### 图标：大鹏鸟
+
+托盘图标是金色大鹏（猛禽）＋深蓝圆角底，源图与生成脚本都在 `assets/`：
+
+```
+assets/dapeng.ico          编译进 exe 的图标（16/20/24/32/40/48/64/96/128/256 十种尺寸）
+assets/dapeng_256.png      预览
+assets/make_icon.py        从 PNG 重做 ico：抠掉水印、重画圆角底、导出多尺寸
+dapeng.rc                  资源脚本（ID 101）
+```
+
+`make_icon.py` 里的抠图按**金色**取鸟而不是"非背景"：AI 生成图右下角有浅灰水印字，
+按"非背景"取会把水印一起贴上来；按金色取（`r - b > 35`）水印自然落选，
+再用"从四角泛洪的非金色区域"把鸟身内部的深色描边补回去。
+重做图标：`python assets/make_icon.py 新图.png assets/dapeng.ico`，然后重跑
+`build_ts.bat`（内部调 `windres` 编资源；拿不到 windres 时自动退回运行时画的「大」）。
+
 ### 图标"看不见"的三个坑（都已踩过）
 
 1. **默认落进折叠区**：Win11 22H2+ 新图标默认隐藏，要点 `^` 才看得到。
-   `tray_app.cpp` 启动 1.5 秒后会把 `HKCU\Control Panel\NotifyIconSettings\<hash>`
-   里自己那条的 `IsPromoted` 置 1。**这项只有资源管理器启动时才读**，
-   所以装完要注销重登（或拖出折叠区一次）。
+   `tray_app.cpp` 启动后会把 `HKCU\Control Panel\NotifyIconSettings\<hash>`
+   里自己那条的 `IsPromoted` 置 1，**每 1.5 秒重试一次、最多 10 次**——因为登记项
+   是 explorer 在 `NIM_ADD` 之后才建的，刚启动时还读不到。写好后图标就常驻任务栏，
+   不再折叠。**这项只有资源管理器启动时才读**，所以装完要注销重登
+   （或从 `^` 里把图标拖到任务栏上一次）。
 2. **用 `HWND_MESSAGE` 窗口收消息**：只收消息的窗口接不到 `TaskbarCreated` 广播，
    explorer 重启后图标再也回不来，个别版本托盘也不认。改用普通隐藏窗口
    （`WS_EX_TOOLWINDOW`）并处理 `TaskbarCreated` 重新 `NIM_ADD`。
