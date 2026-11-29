@@ -632,8 +632,10 @@ void CTsfTextService::RefreshCandidates() {
     page_ = 0;
     if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
 
-    ImeCandidate buf[24];
-    int n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_PREFIX, 0, 24, buf);
+    /* 查询上限放宽到 256：像 ye/kaifa 这类拼音候选远超 24 个，
+       之前 24 的上限会把"页"(第25) 等常用字直接截掉。 */
+    ImeCandidate buf[256];
+    int n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_PREFIX, 0, 256, buf);
     if (n > 0) candidates_.assign(buf, buf + n);
     if (candidates_.empty()) { HideCandidate(); return; }
     ShowCandidate();
@@ -677,7 +679,10 @@ static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page,
     SelectObject(dc, old);
     int cell_w = std::min(std::max(max_w, 48), 160);
     *out_cell_w = cell_w;
-    *out_width = cell_w * count + 16;
+    /* 为右侧页码预留独立空间，避免与最后一个候选格子重叠 */
+    int pages = cand.empty() ? 1 : ((int)cand.size() + CTsfTextService::kPageSize - 1) / CTsfTextService::kPageSize;
+    int page_w = pages > 1 ? 56 : 0;
+    *out_width = cell_w * count + 16 + page_w;
     *out_height = 46;   /* 单行高度 */
 }
 
@@ -703,7 +708,11 @@ void CTsfTextService::RepositionCandidate() {
         int avail = mi.rcWork.right - mi.rcWork.left - 16;
         if (width > avail) {
             width = avail;
-            cell_w = (width - 16) / std::max(1, std::min(kPageSize, (int)candidates_.size() - page_ * kPageSize));
+            int pages = PageCount();
+            int page_w = pages > 1 ? 56 : 0;
+            int visible = std::max(1, std::min(kPageSize, (int)candidates_.size() - page_ * kPageSize));
+            cell_w = (width - 16 - page_w) / visible;
+            if (cell_w < 24) cell_w = 24;
         }
     }
 
@@ -798,13 +807,21 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 std::wstring word = svc->CandidateText(idx);
                 TextOutW(dc, box.left + 26, box.top + 6, word.c_str(), (int)word.size());
             }
-            /* 右下角画页码 "1/3"（仅多页时） */
+            /* 右侧独立区域画页码 "1/28"（仅多页时），不与候选格子重叠 */
             int pages = svc->PageCount();
             if (pages > 1) {
+                int page_x = rc.right - 52;
+                /* 画一条竖线分隔候选区与页码区 */
+                HPEN sep = CreatePen(PS_SOLID, 1, RGB(210, 215, 225));
+                HPEN oldsep = (HPEN)SelectObject(dc, sep);
+                MoveToEx(dc, page_x - 6, 4, nullptr);
+                LineTo(dc, page_x - 6, rc.bottom - 4);
+                SelectObject(dc, oldsep);
+                DeleteObject(sep);
                 wchar_t pg[32];
                 swprintf(pg, 32, L"%d/%d", page + 1, pages);
                 SetTextColor(dc, RGB(110, 110, 110));
-                TextOutW(dc, rc.right - 44, 6, pg, (int)wcslen(pg));
+                TextOutW(dc, page_x, 12, pg, (int)wcslen(pg));
             }
             SelectObject(dc, oldfont);
             DeleteObject(font);
