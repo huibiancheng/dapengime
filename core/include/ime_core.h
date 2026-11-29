@@ -78,6 +78,17 @@ IME_API int ime_query_phrase(ImeEngine* eng,
                              int max_results,
                              ImeCandidate* out);
 
+/* 简拼查询：只打声母（"nh" → 你好、"zg" → 中国）
+ *   abbrev : 纯小写字母串，长度 2..12；含其它字符一律返回 0
+ *   索引文件 abbrev.bin 与候选表同目录，缺失时返回 0（功能自动关闭）
+ *   返回候选的 pinyin_len = 该词的字数，即"应消耗几个声母字母"，
+ *   所以打 nhma 选中 你好 后只剩 ma，可以继续拼下一个词。
+ */
+IME_API int ime_query_abbrev(ImeEngine* eng,
+                             const char* abbrev,
+                             int max_results,
+                             ImeCandidate* out);
+
 /* 切分拼音流为音节序列（逐字选字用）
  *   pinyin      : 连续拼音（ASCII，如 "zhongguo"）
  *   out         : 调用者分配的字符串数组，每个元素拷贝一个音节（需 >=32 字节）

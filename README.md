@@ -68,6 +68,7 @@ ime/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── test_config.cpp         # 配置模块自检（默认值/坏文件/路径推导）
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
+│   ├── build_abbrev.py         # 构建简拼索引 abbrev.bin（nh -> 你好）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
@@ -150,6 +151,19 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 | `IME_QUERY_PREFIX` | 前缀查询，输入法默认：输入 `zhong` 返回 `中/种/重/中文/中国...` |
 | `IME_QUERY_EXACT` | 精确查询：只返回完整拼音对应的候选 |
 | `IME_QUERY_FUZZY` | 模糊查询：编辑距离 ≤ max_edit 的所有候选（DAWG 上跑 Levenshtein DP） |
+| `ime_query_abbrev` | 简拼查询：`nh` → `你好`、`zg` → `中国`、`wsm` → `为什么` |
+
+### 简拼（只打声母）
+
+`abbrev.bin` 是独立索引：`build_abbrev.py` 把词键 `nihao` 按音节切开、每音节取首字母
+得到 `nh`，再按词权降序每键存最多 64 条（10 MB / 15.9 万键 / 47 万候选）。
+
+- 候选的 `pinyin_len` 等于**该词字数**，也就是"消耗几个声母"，所以 `nhm` 选中 `你好吗`
+  一次吃完三个字母，`nh` 选中 `你好` 后剩下的还能继续拼。
+- 输入法侧的插入条件是「纯小写字母、2~12 位、且整串全拼命中 < 4 条」：
+  `nh`、`zg` 这种不是合法拼音的输入全拼本来就是 0 条，简拼直接顶上；而 `ma`、`de`
+  这类全拼能给出整屏候选时，不会掺进「民膏/马鞍」这种简拼噪声。
+- 单字母不查（一个声母对应上万词，只会污染首屏）；单字不做简拼。
 
 ### 模糊查询性能（47.8 万 key / 40 万状态，含取候选、合并、排序）
 
@@ -211,8 +225,12 @@ python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的�
 python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
+python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼索引（nh -> 你好）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
+
+`abbrev.bin` 必须和 `candidates.bin` 放在同一目录：引擎按候选表的路径推导出
+`abbrev.bin`，文件缺失时简拼功能自动关闭，全拼照常可用。
 
 `zhconv` 只在构建词库时用到，运行时不依赖 Python。rime-essay 是繁体词频表，
 不转换的话「因为/现在/已经/他们」这类高频虚词拿不到真实词频，会被同音生僻词
