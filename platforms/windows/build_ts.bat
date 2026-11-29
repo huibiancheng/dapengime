@@ -1,0 +1,68 @@
+@echo off
+setlocal
+cd /d "%~dp0."
+
+set "ROOT=%~dp0..\.."
+set "OUT=%~dp0build"
+set "PKG=%~dp0release"
+set "GXX=g++"
+
+where g++ >nul 2>nul
+if errorlevel 1 (
+    if exist "%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.MSVCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin\g++.exe" set "GXX=%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.MSVCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin\g++.exe"
+)
+if "%GXX%"=="g++" (
+    where g++ >nul 2>nul
+    if errorlevel 1 (
+        echo [ERROR] g++ not found. Install WinLibs MinGW-w64 or add g++.exe to PATH.
+        exit /b 1
+    )
+)
+
+if not exist "%OUT%" mkdir "%OUT%"
+if not exist "%PKG%" mkdir "%PKG%"
+
+echo [1/4] Compiling TSF DLL...
+"%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE ^
+    -I"%ROOT%\core\include" ^
+    tsf_ime.cpp ^
+    "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" ^
+    tsf_ime.def ^
+    -shared -o "%OUT%\ime_tsf.dll" ^
+    -static ^
+    -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32
+if errorlevel 1 exit /b 1
+
+echo [2/4] Compiling setup exe (GUI wizard)...
+"%GXX%" -std=c++17 -O2 -mwindows ^
+    ime_setup.cpp ^
+    -o "%PKG%\ime_setup.exe" ^
+    -static ^
+    -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32 -lshlwapi -lshell32 -lcomctl32
+if errorlevel 1 exit /b 1
+
+"%GXX%" -std=c++17 -O2 -municode ^
+    test_setup.cpp -o "%OUT%\test_setup.exe" -static -ladvapi32
+if errorlevel 1 exit /b 1
+
+echo [3/4] Copying dictionaries...
+copy /Y "%ROOT%\data\base.fst"       "%PKG%\base.fst"       >nul
+copy /Y "%ROOT%\data\keys.bin"       "%PKG%\keys.bin"       >nul
+copy /Y "%ROOT%\data\candidates.bin" "%PKG%\candidates.bin" >nul
+copy /Y "%OUT%\ime_tsf.dll"          "%PKG%\ime_tsf.dll"    >nul
+
+echo [4/4] Creating launchers...
+> "%PKG%\install.bat" echo @echo off
+>>"%PKG%\install.bat" echo "%%~dp0ime_setup.exe" /install
+> "%PKG%\uninstall.bat" echo @echo off
+>>"%PKG%\uninstall.bat" echo "%%~dp0ime_setup.exe" /uninstall
+
+echo.
+echo Done.
+echo   Release package: %PKG%
+echo   Files: ime_setup.exe + ime_tsf.dll + 3 dictionaries + install/uninstall launchers
+echo.
+echo Usage:
+echo   Double-click ime_setup.exe for GUI wizard, or use /install /uninstall /dryrun.
+echo   All files must stay together in the release folder.
+endlocal

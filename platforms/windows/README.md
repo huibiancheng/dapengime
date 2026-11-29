@@ -1,0 +1,137 @@
+# Windows TSF 外壳
+
+Windows 输入法通过 **TSF (Text Services Framework)** 接入。核心是一个 in-proc COM DLL，被加载到每个使用 TSF 的进程里。
+
+## 已实现
+
+`tsf_ime.cpp` 是一个可编译、可注册的 TSF 输入法原型：
+
+| 功能 | 实现 |
+|---|---|
+| 输入法主入口 | `ITfTextInputProcessor::Activate/Deactivate` |
+| 键盘拦截 | `ITfKeyEventSink`（OnTestKeyDown / OnKeyDown / OnKeyUp） |
+| 预编辑串 | `ITfComposition` + `ITfContextComposition::StartComposition` |
+| 合成终止 | `ITfCompositionSink::OnCompositionTerminated` |
+| 候选窗口 | GDI 自绘 `WS_EX_NOACTIVATE` popup，数字/空格/回车选词，方向键切换，Esc 取消 |
+| 词典访问 | 直接调用 `core/` 的 C ABI（`ime_open/query/learn/close`） |
+| COM 导出 | `DllGetClassObject` / `DllCanUnloadNow` / `DllRegisterServer` / `DllUnregisterServer` |
+| TSF 注册 | `ITfInputProcessorProfiles::Register/AddLanguageProfile/EnableLanguageProfile` + `ITfCategoryMgr::RegisterCategory` |
+
+没有实现 `ITfThreadMgrEventSink` / `ITfTextEditSink` / `ITfCandidateListUIElement`：当前原型用自绘窗口代替 TSF 候选 UI，焦点丢失时只隐藏候选窗，不主动取消 composition。这些不影响基本打字，但属于后续需要补齐的健壮性特性。
+
+## 构建
+
+本机已有 WinLibs MinGW-w64（不需要 MSVC）：
+
+```bat
+cd ime\platforms\windows
+build_ts.bat
+```
+
+输出两个目录：
+
+**`release/` — 一键发布包（给用户用）**：
+
+- `ime_setup.exe` — 安装/卸载程序（双击显示菜单，或带 `/install`、`/uninstall` 参数）
+- `ime_tsf.dll` — 输入法 COM 组件，全静态链接，只依赖系统 DLL
+- `base.fst`、`keys.bin`、`candidates.bin` — 词典，必须与 DLL 同目录
+- `install.bat` / `uninstall.bat` — 命令行快捷方式
+
+**`build/` — 开发验证用**：
+
+- `ime_tsf.dll`、`test_tsf.exe`（COM 冒烟测试）、`test_setup.exe`（安装器逻辑回归测试）
+
+## 验证
+
+```bat
+build\test_tsf.exe build\ime_tsf.dll
+```
+
+当前输出（全部 `S_OK`）：
+
+```
+DllGetClassObject                hr=0x00000000 OK
+CreateInstance                   hr=0x00000000 OK
+QI ITfTextInputProcessor         hr=0x00000000 OK
+QI ITfKeyEventSink               hr=0x00000000 OK
+QI ITfCompositionSink            hr=0x00000000 OK
+DllCanUnloadNow (expect S_OK)    hr=0x00000000 OK
+```
+
+安装器逻辑回归测试（不碰系统输入法）：
+
+```bat
+build\test_setup.exe
+```
+
+这只是 COM / 安装逻辑验证，**不会注册系统输入法**。实际打字验证需要运行 `release\ime_setup.exe`，注销重登后在语言设置里添加"大鹏输入法 / dapeng"。
+
+## 安装与卸载（图形向导）
+
+输入法正式名称：**大鹏输入法**（中文系统）/ **dapeng**（英文系统）。把整个 `release/` 目录交给用户，然后：
+
+- **双击 `ime_setup.exe`** → 弹出图形安装向导，自动弹 UAC
+  - 欢迎页：选择「安装」或「卸载」
+  - 路径页：显示/浏览安装目录（默认 `%ProgramFiles%\DapengIme\`）
+  - 确认页：列出将执行的操作
+  - 进度页：进度条
+  - 完成页：提示注销重登
+- 或运行 `release\install.bat` / `release\uninstall.bat`（静默命令行）
+- 或命令行 `ime_setup.exe /install` / `/uninstall` / `/dryrun`（只打印不改动）
+
+### 安装做了什么
+
+1. 自动检测管理员权限，不是则通过 `ShellExecute(runas)` 弹 UAC 重启自己
+2. 把 `ime_tsf.dll` + 三份词典 + 卸载器自身复制到安装目录（默认 `%ProgramFiles%\DapengIme\`）
+3. 调用 DLL 的 `DllRegisterServer` 注册 TSF：
+   - `HKCR\CLSID\{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}\InprocServer32`
+   - TSF 语言 profile（简体中文 0x0804，显示名"大鹏输入法"/"dapeng"）
+   - TSF 类别：键盘 TIP、CATEGORY_OF_TIP、沉浸式支持、托盘支持、UIElement 能力
+4. 写 `HKLM\...\Uninstall\DapengIme`，因此会出现在 Windows「设置 → 应用 → 已安装的应用」里
+5. 自动清理早期版本因路径 bug 遗留在 Program Files 根目录的 `LocalPinyin*.xxx` 文件
+
+### 卸载做了什么（干净卸载）
+
+1. 从注册表读回安装目录
+2. **先注销 TSF**（在 DLL 还在时调用 `DllUnregisterServer`）— 补上了之前漏掉的 `UnregisterCategory` 5 个类别，并关闭语言 profile 启用状态
+3. 删除所有 DLL、词典、用户词频 `user.txt`
+4. 若文件被占用（输入法正在运行）则标记重启后删除（`MOVEFILE_DELAY_UNTIL_REBOOT`），保证最终干净
+5. 删除 `HKCU\Software\Microsoft\CTF` 下按 CLSID 缓存的 TSF 残留
+6. 删除 Uninstall 注册表项，并清理早期版本遗留文件
+
+**不会**删除 `release/` 里的原始安装包，也不会动系统其它输入法。
+
+### 早期版本路径 bug（已修复）
+
+第一版 `DefaultInstallDir()` 忘了在目录末尾加 `\`，导致文件被拼成 `C:\Program Files\LocalPinyinbase.fst` 这种错误名字散落在 Program Files 根目录，而 `LocalPinyin\` 目录是空的。新版安装包在安装/卸载时会自动调用 `CleanupLegacy()` 清掉这些残留，无需手动处理。
+
+## 交互设计
+
+```
+按键 a-z → 构造拼音串 → RequestEditSession(OP_START/OP_UPDATE)
+         → composition 显示拼音 → ime_query(IME_QUERY_PREFIX) → GDI 候选窗
+
+数字 1-9 / 空格 / 回车 → ime_learn() → RequestEditSession(OP_COMMIT)
+         → SetText(候选词) → EndComposition
+
+Esc / 焦点丢失 → RequestEditSession(OP_CANCEL) → SetText("") → EndComposition
+```
+
+用户词频写在 DLL 同目录的 `user.txt`（UTF-8 文本，每行 `拼音<TAB>词<TAB>次数`）。没有网络、账号、遥测。
+
+## 已知限制
+
+1. **候选窗是自绘 popup**：未实现 `ITfCandidateListUIElement`，某些严格依赖 TSF 候选 UI 的应用可能显示异常。
+2. **未处理外部文本修改**：没有 `ITfTextEditSink`，应用自己改文本时 composition 可能不同步。
+3. **未实现 `OnLayoutChange`**：屏幕缩放/窗口移动时候选窗位置只在下次按键时更新。
+4. **词典路径固定在 DLL 同目录**：暂时不支持注册表自定义路径或每用户词典目录。
+5. **拼音按音节序列思考**：当前逐字母累积，模糊查询是字节级编辑距离；后续可按音节 id 改进。
+
+## 调试
+
+TSF DLL 无法单独运行，必须被应用进程加载。建议：
+
+1. 先跑 `test_tsf.exe` 确认 COM 层正常。
+2. 注册后在记事本里切换输入法，用 `OutputDebugStringA` 输出（可用 DebugView 查看）。
+3. 修改代码后先 `ime_setup.exe /uninstall`，重建，再 `ime_setup.exe /install`；或者重启 `ctfmon.exe`。
+4. 用 `ime_setup.exe /dryrun` 检查源目录、安装目录、权限判断，不改动系统。

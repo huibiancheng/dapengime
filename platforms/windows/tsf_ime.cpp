@@ -1,0 +1,952 @@
+/*
+ * tsf_ime.cpp - 大鹏输入法 (dapeng) 的 Windows TSF 外壳
+ *
+ * 设计目标：
+ *   - in-proc COM DLL，被加载到使用 TSF 的进程
+ *   - 实现 ITfTextInputProcessor + ITfKeyEventSink + ITfCompositionSink
+ *   - 拼音串作为 composition 文本显示，候选窗口用 GDI 自绘
+ *   - 所有词典/用户词频查询都走 core/ 的纯 C ABI，无任何网络代码
+ *
+ * 构建：见 build_ts.bat
+ */
+
+#define INITGUID
+#include <initguid.h>
+#include <windows.h>
+#include <msctf.h>
+#include <commctrl.h>
+#include <objbase.h>
+#include <shlwapi.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "../../core/include/ime_core.h"
+
+/* ------------------------------------------------------------------ */
+/* GUID 定义                                                           */
+/* ------------------------------------------------------------------ */
+
+/* 本输入法：CLSID 与语言 profile GUID（固定，升级时不要改） */
+DEFINE_GUID(CLSID_LocalPinyinIme,
+    0x7a9e2c34, 0x5b6d, 0x4e8f, 0x9a, 0x12, 0x3c, 0x4d, 0x5e, 0x6f, 0x70, 0x81);
+DEFINE_GUID(GUID_LocalPinyinProfile,
+    0x8b1f4d62, 0x7c3a, 0x4e59, 0xb0, 0xd1, 0x6f, 0x2a, 0x3c, 0x4d, 0x5e, 0x90);
+
+/* CLSID_TF_* 由 MinGW 的 libuuid 提供，链接 -luuid 即可 */
+
+/* TSF 类别 GUID（Predefined Category Values） */
+DEFINE_GUID(GUID_TFCAT_CATEGORY_OF_TIP_LOCAL,
+    0x534c48c1, 0x0607, 0x4098, 0xa5, 0x21, 0x4f, 0xc8, 0x99, 0xc7, 0x3e, 0x90);
+DEFINE_GUID(GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_LOCAL,
+    0x13a016df, 0x560b, 0x46cd, 0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d);
+DEFINE_GUID(GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_LOCAL,
+    0x25504fb4, 0x7bab, 0x4bc1, 0x9c, 0x69, 0xcf, 0x81, 0x89, 0x0f, 0x0e, 0xf5);
+DEFINE_GUID(GUID_TFCAT_TIPCAP_UIELEMENTENABLED_LOCAL,
+    0x49d2f9cf, 0x1f5e, 0x11d7, 0xa6, 0xd3, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c);
+
+static const wchar_t* kClsidString = L"{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}";
+
+/* 显示名：中文系统显示"大鹏输入法"，英文系统显示"dapeng" */
+static const wchar_t* DisplayName() {
+    LANGID lang = GetUserDefaultUILanguage();
+    return PRIMARYLANGID(lang) == LANG_CHINESE ? L"大鹏输入法" : L"dapeng";
+}
+
+/* ------------------------------------------------------------------ */
+/* 全局状态                                                            */
+/* ------------------------------------------------------------------ */
+
+static HINSTANCE g_hinst = nullptr;
+static volatile LONG g_lock_count = 0;
+static ATOM g_candidate_class = 0;
+
+static bool IsEqualGuidSafe(REFIID a, REFIID b) {
+    return IsEqualIID(a, b) != FALSE;
+}
+
+static std::wstring Utf8ToWide(const char* s) {
+    if (!s || !*s) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring out((size_t)(n - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, &out[0], n);
+    return out;
+}
+
+static void GetModuleDir(std::wstring* dir) {
+    wchar_t path[MAX_PATH] = {0};
+    GetModuleFileNameW(g_hinst, path, MAX_PATH);
+    wchar_t* slash = wcsrchr(path, L'\\');
+    if (slash) *(slash + 1) = L'\0';
+    *dir = path;
+}
+
+/* ------------------------------------------------------------------ */
+/* 候选窗口                                                            */
+/* ------------------------------------------------------------------ */
+
+class CTsfTextService;
+
+static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+static void EnsureCandidateClass() {
+    if (g_candidate_class) return;
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = CandidateWndProc;
+    wc.hInstance = g_hinst;
+    wc.lpszClassName = L"LocalPinyinImeCandidate";
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    g_candidate_class = RegisterClassExW(&wc);
+}
+
+/* ------------------------------------------------------------------ */
+/* 编辑会话                                                            */
+/* ------------------------------------------------------------------ */
+
+enum EditOp {
+    OP_START = 1,
+    OP_UPDATE,
+    OP_COMMIT,
+    OP_CANCEL
+};
+
+class CEditSession : public ITfEditSession {
+public:
+    CEditSession(CTsfTextService* svc, EditOp op, const std::wstring& text)
+        : ref_(1), svc_(svc), op_(op), text_(text) {}
+    virtual ~CEditSession() {}
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualGuidSafe(riid, IID_IUnknown) ||
+            IsEqualGuidSafe(riid, IID_ITfEditSession)) {
+            *ppv = static_cast<ITfEditSession*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = (ULONG)InterlockedDecrement(&ref_);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override;
+
+private:
+    volatile LONG ref_;
+    CTsfTextService* svc_;
+    EditOp op_;
+    std::wstring text_;
+};
+
+/* ------------------------------------------------------------------ */
+/* 文本服务                                                            */
+/* ------------------------------------------------------------------ */
+
+class CTsfTextService
+    : public ITfTextInputProcessor
+    , public ITfKeyEventSink
+    , public ITfCompositionSink
+{
+public:
+    CTsfTextService();
+    virtual ~CTsfTextService();
+
+    /* IUnknown */
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override;
+    STDMETHODIMP_(ULONG) AddRef() override;
+    STDMETHODIMP_(ULONG) Release() override;
+
+    /* ITfTextInputProcessor */
+    STDMETHODIMP Activate(ITfThreadMgr* ptim, TfClientId tid) override;
+    STDMETHODIMP Deactivate() override;
+
+    /* ITfKeyEventSink */
+    STDMETHODIMP OnSetFocus(BOOL fForeground) override;
+    STDMETHODIMP OnTestKeyDown(ITfContext* pic, WPARAM wp, LPARAM lp, BOOL* pfEaten) override;
+    STDMETHODIMP OnTestKeyUp(ITfContext* pic, WPARAM wp, LPARAM lp, BOOL* pfEaten) override;
+    STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM lp, BOOL* pfEaten) override;
+    STDMETHODIMP OnKeyUp(ITfContext* pic, WPARAM wp, LPARAM lp, BOOL* pfEaten) override;
+    STDMETHODIMP OnPreservedKey(ITfContext* pic, REFGUID rguid, BOOL* pfEaten) override;
+
+    /* ITfCompositionSink */
+    STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
+
+    /* 供 CEditSession 调用 */
+    HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text);
+
+    /* 供候选窗口绘制/点击 */
+    int CandidateCount() const { return (int)candidates_.size(); }
+    std::wstring CandidateText(int i) const {
+        if (i < 0 || i >= (int)candidates_.size()) return std::wstring();
+        return Utf8ToWide(candidates_[i].word);
+    }
+    int SelectedIndex() const { return selected_; }
+    void OnCandidateClicked(int index);
+
+private:
+    HRESULT RequestEdit(EditOp op, const std::wstring& text);
+    void RefreshCandidates();
+    void ShowCandidate();
+    void HideCandidate();
+    void RepositionCandidate();
+    void UpdateCaretRect(TfEditCookie ec);
+    bool ShouldEatKey(WPARAM wp) const;
+    void CommitCurrent();
+    void CancelComposition();
+
+private:
+    volatile LONG ref_;
+    ITfThreadMgr* thread_mgr_;
+    ITfContext* context_;
+    ITfComposition* composition_;
+    TfClientId client_id_;
+    DWORD thread_cookie_;
+    bool activated_;
+    bool composing_;
+
+    ImeEngine* engine_;
+    std::string pinyin_;
+    std::vector<ImeCandidate> candidates_;
+    int selected_;
+
+    HWND candidate_hwnd_;
+    RECT caret_rect_;
+};
+
+CTsfTextService::CTsfTextService()
+    : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
+      client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
+      activated_(false), composing_(false), engine_(nullptr), selected_(0),
+      candidate_hwnd_(nullptr) {
+    caret_rect_ = {0, 0, 0, 0};
+    InterlockedIncrement(&g_lock_count);
+}
+
+CTsfTextService::~CTsfTextService() {
+    if (engine_) { ime_close(engine_); engine_ = nullptr; }
+    InterlockedDecrement(&g_lock_count);
+}
+
+STDMETHODIMP CTsfTextService::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (IsEqualGuidSafe(riid, IID_IUnknown) ||
+        IsEqualGuidSafe(riid, IID_ITfTextInputProcessor)) {
+        *ppv = static_cast<ITfTextInputProcessor*>(this);
+    } else if (IsEqualGuidSafe(riid, IID_ITfKeyEventSink)) {
+        *ppv = static_cast<ITfKeyEventSink*>(this);
+    } else if (IsEqualGuidSafe(riid, IID_ITfCompositionSink)) {
+        *ppv = static_cast<ITfCompositionSink*>(this);
+    } else {
+        return E_NOINTERFACE;
+    }
+    AddRef();
+    return S_OK;
+}
+
+STDMETHODIMP_(ULONG) CTsfTextService::AddRef() {
+    return (ULONG)InterlockedIncrement(&ref_);
+}
+
+STDMETHODIMP_(ULONG) CTsfTextService::Release() {
+    ULONG r = (ULONG)InterlockedDecrement(&ref_);
+    if (!r) delete this;
+    return r;
+}
+
+STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
+    if (!ptim) return E_INVALIDARG;
+    if (activated_) return S_OK;
+
+    thread_mgr_ = ptim;
+    thread_mgr_->AddRef();
+    client_id_ = tid;
+
+    /* 打开本地词典；文件放在 DLL 同目录 */
+    std::wstring dir;
+    GetModuleDir(&dir);
+    std::wstring fst = dir + L"base.fst";
+    std::wstring keys = dir + L"keys.bin";
+    std::wstring cand = dir + L"candidates.bin";
+    std::wstring user = dir + L"user.txt";
+
+    int wlen = WideCharToMultiByte(CP_ACP, 0, fst.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string fst_a((size_t)wlen, '\0');
+    WideCharToMultiByte(CP_ACP, 0, fst.c_str(), -1, &fst_a[0], wlen, nullptr, nullptr);
+    wlen = WideCharToMultiByte(CP_ACP, 0, keys.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string keys_a((size_t)wlen, '\0');
+    WideCharToMultiByte(CP_ACP, 0, keys.c_str(), -1, &keys_a[0], wlen, nullptr, nullptr);
+    wlen = WideCharToMultiByte(CP_ACP, 0, cand.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string cand_a((size_t)wlen, '\0');
+    WideCharToMultiByte(CP_ACP, 0, cand.c_str(), -1, &cand_a[0], wlen, nullptr, nullptr);
+    wlen = WideCharToMultiByte(CP_ACP, 0, user.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string user_a((size_t)wlen, '\0');
+    WideCharToMultiByte(CP_ACP, 0, user.c_str(), -1, &user_a[0], wlen, nullptr, nullptr);
+
+    /* WideCharToMultiByte 会把结尾 '\0' 也写进去，去掉它 */
+    if (!fst_a.empty() && fst_a.back() == '\0') fst_a.pop_back();
+    if (!keys_a.empty() && keys_a.back() == '\0') keys_a.pop_back();
+    if (!cand_a.empty() && cand_a.back() == '\0') cand_a.pop_back();
+    if (!user_a.empty() && user_a.back() == '\0') user_a.pop_back();
+
+    engine_ = ime_open(fst_a.c_str(), keys_a.c_str(), cand_a.c_str(), user_a.c_str());
+    if (!engine_) {
+        /* 词典缺失时仍然激活键盘拦截没有意义，直接失败 */
+        const char* err = ime_last_error();
+        OutputDebugStringA("[LocalPinyinIME] ime_open failed: ");
+        OutputDebugStringA(err ? err : "unknown");
+        OutputDebugStringA("\n");
+        return E_FAIL;
+    }
+
+    /* 注册键盘事件接收器 */
+    ITfKeystrokeMgr* kmgr = nullptr;
+    HRESULT hr = thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&kmgr);
+    if (SUCCEEDED(hr) && kmgr) {
+        hr = kmgr->AdviseKeyEventSink(tid, static_cast<ITfKeyEventSink*>(this), TRUE);
+        if (SUCCEEDED(hr)) thread_cookie_ = 1;
+        kmgr->Release();
+    }
+
+    EnsureCandidateClass();
+    activated_ = true;
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::Deactivate() {
+    if (!activated_) return S_OK;
+
+    if (composing_) CancelComposition();
+    HideCandidate();
+    if (candidate_hwnd_) {
+        DestroyWindow(candidate_hwnd_);
+        candidate_hwnd_ = nullptr;
+    }
+
+    ITfKeystrokeMgr* kmgr = nullptr;
+    if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, (void**)&kmgr)) && kmgr) {
+        kmgr->UnadviseKeyEventSink(client_id_);
+        kmgr->Release();
+    }
+    thread_cookie_ = 0;
+
+    if (composition_) { composition_->Release(); composition_ = nullptr; }
+    if (context_) { context_->Release(); context_ = nullptr; }
+    if (thread_mgr_) { thread_mgr_->Release(); thread_mgr_ = nullptr; }
+    if (engine_) { ime_close(engine_); engine_ = nullptr; }
+
+    activated_ = false;
+    composing_ = false;
+    pinyin_.clear();
+    candidates_.clear();
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
+    if (!fForeground) HideCandidate();
+    return S_OK;
+}
+
+static bool CtrlOrAltDown() {
+    return (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
+           (GetKeyState(VK_MENU) & 0x8000) != 0;
+}
+
+static bool IsLetterKey(WPARAM wp) {
+    return wp >= 'A' && wp <= 'Z';
+}
+
+bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
+    if (CtrlOrAltDown()) return false;
+    if (IsLetterKey(wp)) return true;          /* 未组成时开始拼音，组成时追加 */
+    if (!composing_) return false;
+    if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
+        wp == VK_SPACE || wp == VK_UP || wp == VK_DOWN ||
+        wp == VK_LEFT || wp == VK_RIGHT ||
+        (wp >= '0' && wp <= '9')) {
+        return true;
+    }
+    return false;
+}
+
+STDMETHODIMP CTsfTextService::OnTestKeyDown(ITfContext*, WPARAM wp, LPARAM, BOOL* pfEaten) {
+    if (!pfEaten) return E_POINTER;
+    *pfEaten = ShouldEatKey(wp) ? TRUE : FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) {
+    if (!pfEaten) return E_POINTER;
+    *pfEaten = FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL* pfEaten) {
+    if (!pfEaten) return E_POINTER;
+    *pfEaten = FALSE;
+    if (!ShouldEatKey(wp)) return S_OK;
+
+    *pfEaten = TRUE;
+    if (pic && context_ != pic) {
+        if (context_) context_->Release();
+        context_ = pic;
+        context_->AddRef();
+    }
+
+    if (!composing_) {
+        if (!IsLetterKey(wp)) return S_OK;
+        pinyin_.clear();
+        pinyin_.push_back((char)(wp - 'A' + 'a'));
+        composing_ = true;
+        RequestEdit(OP_START, Utf8ToWide(pinyin_.c_str()));
+        RefreshCandidates();
+        return S_OK;
+    }
+
+    if (IsLetterKey(wp)) {
+        if (pinyin_.size() < 32) {
+            pinyin_.push_back((char)(wp - 'A' + 'a'));
+            RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
+            RefreshCandidates();
+        }
+        return S_OK;
+    }
+
+    switch (wp) {
+    case VK_BACK:
+        if (pinyin_.empty()) {
+            CancelComposition();
+        } else {
+            pinyin_.pop_back();
+            if (pinyin_.empty()) {
+                CancelComposition();
+            } else {
+                RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
+                RefreshCandidates();
+            }
+        }
+        break;
+    case VK_UP:
+    case VK_LEFT:
+        if (!candidates_.empty()) {
+            selected_ = (selected_ - 1 + (int)candidates_.size()) % (int)candidates_.size();
+            ShowCandidate();
+        }
+        break;
+    case VK_DOWN:
+    case VK_RIGHT:
+        if (!candidates_.empty()) {
+            selected_ = (selected_ + 1) % (int)candidates_.size();
+            ShowCandidate();
+        }
+        break;
+    case VK_RETURN:
+    case VK_SPACE:
+        CommitCurrent();
+        break;
+    case VK_ESCAPE:
+        CancelComposition();
+        break;
+    default:
+        if (wp >= '0' && wp <= '9') {
+            int idx = (wp == '0') ? 9 : (int)(wp - '1');
+            if (idx < (int)candidates_.size()) {
+                selected_ = idx;
+                CommitCurrent();
+            }
+        }
+        break;
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) {
+    if (!pfEaten) return E_POINTER;
+    *pfEaten = FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) {
+    if (!pfEaten) return E_POINTER;
+    *pfEaten = FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfComposition* pComposition) {
+    if (composition_ && pComposition == composition_) {
+        composition_->Release();
+        composition_ = nullptr;
+    }
+    composing_ = false;
+    pinyin_.clear();
+    candidates_.clear();
+    HideCandidate();
+    return S_OK;
+}
+
+HRESULT CTsfTextService::RequestEdit(EditOp op, const std::wstring& text) {
+    if (!context_) return E_FAIL;
+    CEditSession* session = new (std::nothrow) CEditSession(this, op, text);
+    if (!session) return E_OUTOFMEMORY;
+    AddRef();  /* 会话同步执行，但保底防止异步回调时对象析构 */
+    HRESULT hr = context_->RequestEditSession(
+        client_id_, session, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+    session->Release();
+    Release();
+    return hr;
+}
+
+HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text) {
+    if (!context_) return E_FAIL;
+
+    switch (op) {
+    case OP_START: {
+        if (!composition_) {
+            ITfContextComposition* cc = nullptr;
+            HRESULT hr = context_->QueryInterface(IID_ITfContextComposition, (void**)&cc);
+            if (FAILED(hr) || !cc) return E_FAIL;
+            TF_SELECTION sel = {};
+            ULONG fetched = 0;
+            hr = context_->GetSelection(ec, 0, 1, &sel, &fetched);
+            if (FAILED(hr) || fetched == 0 || !sel.range) {
+                cc->Release();
+                return E_FAIL;
+            }
+            hr = cc->StartComposition(ec, sel.range,
+                                      static_cast<ITfCompositionSink*>(this), &composition_);
+            sel.range->Release();
+            cc->Release();
+            if (FAILED(hr) || !composition_) return E_FAIL;
+        }
+        /* fall through */
+    }
+    case OP_UPDATE: {
+        if (!composition_) return E_FAIL;
+        ITfRange* range = nullptr;
+        HRESULT hr = composition_->GetRange(&range);
+        if (FAILED(hr) || !range) return E_FAIL;
+        hr = range->SetText(ec, 0, text.c_str(), (LONG)text.size());
+        if (FAILED(hr)) { range->Release(); return hr; }
+        TF_SELECTION sel = {};
+        sel.range = range;
+        context_->SetSelection(ec, 1, &sel);
+        range->Release();
+        UpdateCaretRect(ec);
+        return S_OK;
+    }
+    case OP_COMMIT: {
+        if (!composition_) return E_FAIL;
+        ITfRange* range = nullptr;
+        HRESULT hr = composition_->GetRange(&range);
+        if (SUCCEEDED(hr) && range) {
+            range->SetText(ec, 0, text.c_str(), (LONG)text.size());
+            TF_SELECTION sel = {};
+            sel.range = range;
+            context_->SetSelection(ec, 1, &sel);
+            range->Release();
+        }
+        ITfComposition* comp = composition_;
+        composition_ = nullptr;
+        comp->EndComposition(ec);
+        comp->Release();
+        composing_ = false;
+        pinyin_.clear();
+        candidates_.clear();
+        HideCandidate();
+        return S_OK;
+    }
+    case OP_CANCEL: {
+        if (!composition_) return S_OK;
+        ITfRange* range = nullptr;
+        if (SUCCEEDED(composition_->GetRange(&range)) && range) {
+            range->SetText(ec, 0, L"", 0);
+            range->Release();
+        }
+        ITfComposition* comp = composition_;
+        composition_ = nullptr;
+        comp->EndComposition(ec);
+        comp->Release();
+        composing_ = false;
+        pinyin_.clear();
+        candidates_.clear();
+        HideCandidate();
+        return S_OK;
+    }
+    }
+    return E_INVALIDARG;
+}
+
+void CTsfTextService::UpdateCaretRect(TfEditCookie ec) {
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    ITfRange* range = nullptr;
+    ITfContextView* view = nullptr;
+    if (FAILED(context_->GetSelection(ec, 0, 1, &sel, &fetched)) || fetched == 0 || !sel.range) {
+        return;
+    }
+    if (SUCCEEDED(context_->GetActiveView(&view)) && view) {
+        BOOL clipped = FALSE;
+        RECT rc = {0, 0, 0, 0};
+        if (SUCCEEDED(view->GetTextExt(ec, sel.range, &rc, &clipped))) {
+            caret_rect_ = rc;
+        }
+        view->Release();
+    }
+    sel.range->Release();
+}
+
+void CTsfTextService::RefreshCandidates() {
+    candidates_.clear();
+    selected_ = 0;
+    if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
+
+    ImeCandidate buf[24];
+    int n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_PREFIX, 0, 24, buf);
+    if (n > 0) candidates_.assign(buf, buf + n);
+    if (candidates_.empty()) { HideCandidate(); return; }
+    ShowCandidate();
+}
+
+void CTsfTextService::CommitCurrent() {
+    if (candidates_.empty()) return;
+    if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
+    std::string word = candidates_[selected_].word;
+    ime_learn(engine_, pinyin_.c_str(), word.c_str(), 1.0f);
+    RequestEdit(OP_COMMIT, Utf8ToWide(word.c_str()));
+}
+
+void CTsfTextService::CancelComposition() {
+    RequestEdit(OP_CANCEL, std::wstring());
+}
+
+void CTsfTextService::RepositionCandidate() {
+    if (!candidate_hwnd_) return;
+    int width = 360;
+    int row_h = 34;
+    int rows = std::min((int)candidates_.size(), 10);
+    int height = row_h * rows + 24;
+    int x = caret_rect_.left;
+    int y = caret_rect_.bottom + 4;
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromRect(&caret_rect_, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(mon, &mi)) {
+        if (x + width > mi.rcWork.right) x = mi.rcWork.right - width;
+        if (y + height > mi.rcWork.bottom) y = caret_rect_.top - height - 4;
+        if (x < mi.rcWork.left) x = mi.rcWork.left;
+        if (y < mi.rcWork.top) y = mi.rcWork.top;
+    }
+    SetWindowPos(candidate_hwnd_, HWND_TOPMOST, x, y, width, height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void CTsfTextService::ShowCandidate() {
+    if (candidates_.empty()) { HideCandidate(); return; }
+    EnsureCandidateClass();
+    if (!candidate_hwnd_) {
+        candidate_hwnd_ = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            L"LocalPinyinImeCandidate", L"",
+            WS_POPUP, 0, 0, 360, 200,
+            nullptr, nullptr, g_hinst, this);
+        if (!candidate_hwnd_) return;
+    }
+    SetWindowLongPtrW(candidate_hwnd_, GWLP_USERDATA, (LONG_PTR)this);
+    RepositionCandidate();
+    InvalidateRect(candidate_hwnd_, nullptr, TRUE);
+    UpdateWindow(candidate_hwnd_);
+    ShowWindow(candidate_hwnd_, SW_SHOWNOACTIVATE);
+}
+
+void CTsfTextService::HideCandidate() {
+    if (candidate_hwnd_) ShowWindow(candidate_hwnd_, SW_HIDE);
+}
+
+void CTsfTextService::OnCandidateClicked(int index) {
+    if (index < 0 || index >= (int)candidates_.size()) return;
+    selected_ = index;
+    CommitCurrent();
+}
+
+/* ------------------------------------------------------------------ */
+/* 候选窗口过程                                                        */
+/* ------------------------------------------------------------------ */
+
+static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    CTsfTextService* svc = (CTsfTextService*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+    case WM_CREATE:
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, (HBRUSH)(COLOR_WINDOW + 1));
+
+        HPEN border = CreatePen(PS_SOLID, 1, RGB(120, 140, 170));
+        HPEN oldpen = (HPEN)SelectObject(dc, border);
+        Rectangle(dc, 0, 0, rc.right - 1, rc.bottom - 1);
+        SelectObject(dc, oldpen);
+        DeleteObject(border);
+
+        if (svc) {
+            HFONT font = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                     CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                                     DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei");
+            HFONT oldfont = (HFONT)SelectObject(dc, font);
+            SetTextColor(dc, RGB(30, 30, 30));
+            SetBkMode(dc, TRANSPARENT);
+
+            int count = std::min(svc->CandidateCount(), 10);
+            for (int i = 0; i < count; ++i) {
+                RECT row = {6, 6 + i * 34, rc.right - 8, 6 + i * 34 + 30};
+                if (i == svc->SelectedIndex()) {
+                    HBRUSH hl = CreateSolidBrush(RGB(200, 220, 245));
+                    FillRect(dc, &row, hl);
+                    DeleteObject(hl);
+                }
+                wchar_t prefix[8];
+                swprintf(prefix, 8, L"%d.", i + 1);
+                TextOutW(dc, row.left + 4, row.top + 3, prefix, (int)wcslen(prefix));
+                std::wstring word = svc->CandidateText(i);
+                TextOutW(dc, row.left + 36, row.top + 3, word.c_str(), (int)word.size());
+            }
+            SelectObject(dc, oldfont);
+            DeleteObject(font);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        if (!svc) return 0;
+        int y = (int)(short)HIWORD(lp);
+        int idx = (y - 6) / 34;
+        if (idx >= 0 && idx < svc->CandidateCount()) svc->OnCandidateClicked(idx);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* COM 类工厂                                                          */
+/* ------------------------------------------------------------------ */
+
+class CClassFactory : public IClassFactory {
+public:
+    CClassFactory() : ref_(1) {}
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualGuidSafe(riid, IID_IUnknown) || IsEqualGuidSafe(riid, IID_IClassFactory)) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = (ULONG)InterlockedDecrement(&ref_);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+        CTsfTextService* obj = new (std::nothrow) CTsfTextService();
+        if (!obj) return E_OUTOFMEMORY;
+        HRESULT hr = obj->QueryInterface(riid, ppv);
+        obj->Release();
+        return hr;
+    }
+    STDMETHODIMP LockServer(BOOL fLock) override {
+        if (fLock) InterlockedIncrement(&g_lock_count);
+        else InterlockedDecrement(&g_lock_count);
+        return S_OK;
+    }
+
+private:
+    volatile LONG ref_;
+};
+
+/* ------------------------------------------------------------------ */
+/* DLL 导出                                                            */
+/* ------------------------------------------------------------------ */
+
+extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (!IsEqualGuidSafe(rclsid, CLSID_LocalPinyinIme)) return CLASS_E_CLASSNOTAVAILABLE;
+    CClassFactory* factory = new (std::nothrow) CClassFactory();
+    if (!factory) return E_OUTOFMEMORY;
+    HRESULT hr = factory->QueryInterface(riid, ppv);
+    factory->Release();
+    return hr;
+}
+
+extern "C" HRESULT WINAPI DllCanUnloadNow() {
+    return g_lock_count == 0 ? S_OK : S_FALSE;
+}
+
+static HRESULT RegSetString(HKEY parent, const wchar_t* subkey, const wchar_t* value, const wchar_t* data) {
+    HKEY hk = nullptr;
+    LONG r = RegCreateKeyExW(parent, subkey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hk, nullptr);
+    if (r != ERROR_SUCCESS) return HRESULT_FROM_WIN32(r);
+    r = RegSetValueExW(hk, value, 0, REG_SZ, (const BYTE*)data,
+                       (DWORD)((wcslen(data) + 1) * sizeof(wchar_t)));
+    RegCloseKey(hk);
+    return HRESULT_FROM_WIN32(r);
+}
+
+static HRESULT RegisterTsf() {
+    CoInitialize(nullptr);
+
+    wchar_t dll_path[MAX_PATH] = {0};
+    GetModuleFileNameW(g_hinst, dll_path, MAX_PATH);
+
+    /* COM 类注册 */
+    wchar_t subkey[256];
+    swprintf(subkey, 256, L"CLSID\\%s", kClsidString);
+    RegSetString(HKEY_CLASSES_ROOT, subkey, nullptr, DisplayName());
+    wchar_t inproc[256];
+    swprintf(inproc, 256, L"CLSID\\%s\\InprocServer32", kClsidString);
+    RegSetString(HKEY_CLASSES_ROOT, inproc, nullptr, dll_path);
+    RegSetString(HKEY_CLASSES_ROOT, inproc, L"ThreadingModel", L"Apartment");
+
+    HRESULT hr = S_OK;
+    ITfInputProcessorProfiles* profiles = nullptr;
+    hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                          IID_ITfInputProcessorProfiles, (void**)&profiles);
+    if (FAILED(hr) || !profiles) { CoUninitialize(); return hr; }
+
+    hr = profiles->Register(CLSID_LocalPinyinIme);
+    if (SUCCEEDED(hr)) {
+        const wchar_t* name = DisplayName();
+        hr = profiles->AddLanguageProfile(CLSID_LocalPinyinIme, 0x0804,
+                                          GUID_LocalPinyinProfile,
+                                          name, (ULONG)wcslen(name),
+                                          nullptr, 0, 0);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = profiles->EnableLanguageProfile(CLSID_LocalPinyinIme, 0x0804,
+                                             GUID_LocalPinyinProfile, TRUE);
+    }
+    profiles->Release();
+
+    ITfCategoryMgr* catmgr = nullptr;
+    if (SUCCEEDED(hr)) {
+        hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_ITfCategoryMgr, (void**)&catmgr);
+    }
+    if (SUCCEEDED(hr) && catmgr) {
+        catmgr->RegisterCategory(CLSID_LocalPinyinIme, GUID_TFCAT_TIP_KEYBOARD, CLSID_LocalPinyinIme);
+        catmgr->RegisterCategory(CLSID_LocalPinyinIme, GUID_TFCAT_CATEGORY_OF_TIP_LOCAL, CLSID_LocalPinyinIme);
+        catmgr->RegisterCategory(CLSID_LocalPinyinIme, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_LOCAL, CLSID_LocalPinyinIme);
+        catmgr->RegisterCategory(CLSID_LocalPinyinIme, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_LOCAL, CLSID_LocalPinyinIme);
+        catmgr->RegisterCategory(CLSID_LocalPinyinIme, GUID_TFCAT_TIPCAP_UIELEMENTENABLED_LOCAL, CLSID_LocalPinyinIme);
+        catmgr->Release();
+    }
+
+    CoUninitialize();
+    return hr;
+}
+
+static HRESULT UnregisterTsf() {
+    /* 卸载要"干净"：注册时写过的每一处都要在这里清掉。
+     * 注册时写了 4 类东西：
+     *   1) HKCR\CLSID\{...}      COM 组件
+     *   2) InputProcessorProfiles 的 Register + AddLanguageProfile
+     *   3) CategoryMgr 的 5 个 RegisterCategory
+     *   4) 每个用户 profile 的启用状态（在 HKCU 下）
+     * 顺序：先断 TSF 关联，再删 COM 注册，最后删 HKCU 残留。 */
+    CoInitialize(nullptr);
+
+    /* 1) 语言 profile + 输入法注册 */
+    ITfInputProcessorProfiles* profiles = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_ITfInputProcessorProfiles, (void**)&profiles);
+    if (SUCCEEDED(hr) && profiles) {
+        profiles->EnableLanguageProfile(CLSID_LocalPinyinIme, 0x0804,
+                                        GUID_LocalPinyinProfile, FALSE);
+        profiles->RemoveLanguageProfile(CLSID_LocalPinyinIme, 0x0804, GUID_LocalPinyinProfile);
+        profiles->Unregister(CLSID_LocalPinyinIme);
+        profiles->Release();
+    }
+
+    /* 2) 类别注册——注册时 RegisterCategory 了 5 个，这里逐个 Unregister */
+    ITfCategoryMgr* catmgr = nullptr;
+    hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                          IID_ITfCategoryMgr, (void**)&catmgr);
+    if (SUCCEEDED(hr) && catmgr) {
+        const GUID* cats[] = {
+            &GUID_TFCAT_TIP_KEYBOARD,
+            &GUID_TFCAT_CATEGORY_OF_TIP_LOCAL,
+            &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_LOCAL,
+            &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_LOCAL,
+            &GUID_TFCAT_TIPCAP_UIELEMENTENABLED_LOCAL,
+        };
+        for (const GUID* cat : cats) {
+            catmgr->UnregisterCategory(CLSID_LocalPinyinIme, *cat, CLSID_LocalPinyinIme);
+        }
+        catmgr->Release();
+    }
+
+    CoUninitialize();
+
+    /* 3) COM 注册表项 */
+    wchar_t subkey[256];
+    swprintf(subkey, 256, L"CLSID\\%s", kClsidString);
+    RegDeleteTreeW(HKEY_CLASSES_ROOT, subkey);
+
+    /* 4) HKCU 下的 TSF 残留（启用状态、提示缓存等）。
+     * TSF 会在 HKCU\Software\Microsoft\CTF 下按 CLSID 缓存 profile 状态，
+     * 逐个删除已知位置；不存在的键忽略即可。 */
+    const wchar_t* hkcu_keys[] = {
+        L"Software\\Microsoft\\CTF\\TIP\\%s",
+        L"Software\\Microsoft\\CTF\\Associations\\%s",
+        L"Software\\Microsoft\\CTF\\InputProcessorProfiles\\%s",
+        L"Software\\Classes\\CLSID\\%s",
+    };
+    for (const wchar_t* fmt : hkcu_keys) {
+        wchar_t path[512];
+        swprintf(path, 512, fmt, kClsidString);
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
+    return S_OK;
+}
+
+extern "C" HRESULT WINAPI DllRegisterServer() { return RegisterTsf(); }
+extern "C" HRESULT WINAPI DllUnregisterServer() { return UnregisterTsf(); }
+
+extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_hinst = hinst;
+        DisableThreadLibraryCalls(hinst);
+    }
+    return TRUE;
+}
+
+/* 供 CEditSession 调用（定义在类之后） */
+HRESULT CEditSession::DoEditSession(TfEditCookie ec) {
+    if (!svc_) return E_FAIL;
+    return svc_->DoEditSessionInternal(ec, op_, text_);
+}
