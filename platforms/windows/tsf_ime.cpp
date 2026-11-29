@@ -822,14 +822,15 @@ static HRESULT RegisterTsf() {
     wchar_t dll_path[MAX_PATH] = {0};
     GetModuleFileNameW(g_hinst, dll_path, MAX_PATH);
 
-    /* COM 类注册 */
-    wchar_t subkey[256];
-    swprintf(subkey, 256, L"CLSID\\%s", kClsidString);
-    RegSetString(HKEY_CLASSES_ROOT, subkey, nullptr, DisplayName());
-    wchar_t inproc[256];
-    swprintf(inproc, 256, L"CLSID\\%s\\InprocServer32", kClsidString);
-    RegSetString(HKEY_CLASSES_ROOT, inproc, nullptr, dll_path);
-    RegSetString(HKEY_CLASSES_ROOT, inproc, L"ThreadingModel", L"Apartment");
+    /* COM 类注册。
+     * 注意：MinGW 的 swprintf 里 %s 按窄字符串处理，传 wchar_t* 会被截断成
+     * "CLSID\{"，导致 COM 类注册缺失——TSF 能列出输入法却无法激活/打字。
+     * 这里直接用 std::wstring 拼接，彻底避开格式化说明符的坑。 */
+    std::wstring clsid_key = std::wstring(L"CLSID\\") + kClsidString;
+    std::wstring inproc_key = clsid_key + L"\\InprocServer32";
+    RegSetString(HKEY_CLASSES_ROOT, clsid_key.c_str(), nullptr, DisplayName());
+    RegSetString(HKEY_CLASSES_ROOT, inproc_key.c_str(), nullptr, dll_path);
+    RegSetString(HKEY_CLASSES_ROOT, inproc_key.c_str(), L"ThreadingModel", L"Apartment");
 
     HRESULT hr = S_OK;
     ITfInputProcessorProfiles* profiles = nullptr;
@@ -911,24 +912,22 @@ static HRESULT UnregisterTsf() {
 
     CoUninitialize();
 
-    /* 3) COM 注册表项 */
-    wchar_t subkey[256];
-    swprintf(subkey, 256, L"CLSID\\%s", kClsidString);
-    RegDeleteTreeW(HKEY_CLASSES_ROOT, subkey);
+    /* 3) COM 注册表项（同样用 wstring 拼接，避免 %s 截断） */
+    std::wstring clsid_key = std::wstring(L"CLSID\\") + kClsidString;
+    RegDeleteTreeW(HKEY_CLASSES_ROOT, clsid_key.c_str());
 
     /* 4) HKCU 下的 TSF 残留（启用状态、提示缓存等）。
      * TSF 会在 HKCU\Software\Microsoft\CTF 下按 CLSID 缓存 profile 状态，
      * 逐个删除已知位置；不存在的键忽略即可。 */
-    const wchar_t* hkcu_keys[] = {
-        L"Software\\Microsoft\\CTF\\TIP\\%s",
-        L"Software\\Microsoft\\CTF\\Associations\\%s",
-        L"Software\\Microsoft\\CTF\\InputProcessorProfiles\\%s",
-        L"Software\\Classes\\CLSID\\%s",
+    const wchar_t* hkcu_prefixes[] = {
+        L"Software\\Microsoft\\CTF\\TIP\\",
+        L"Software\\Microsoft\\CTF\\Associations\\",
+        L"Software\\Microsoft\\CTF\\InputProcessorProfiles\\",
+        L"Software\\Classes\\CLSID\\",
     };
-    for (const wchar_t* fmt : hkcu_keys) {
-        wchar_t path[512];
-        swprintf(path, 512, fmt, kClsidString);
-        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    for (const wchar_t* prefix : hkcu_prefixes) {
+        std::wstring path = std::wstring(prefix) + kClsidString;
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
     }
 
     return S_OK;
