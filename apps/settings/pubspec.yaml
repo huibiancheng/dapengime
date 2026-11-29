@@ -1,0 +1,26 @@
+name: dapeng_settings
+description: "大鹏输入法 · 设置"
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Flutter 3.47 起 Material 组件从 flutter/material.dart 迁到了独立包，
+  # 这里跟新模板保持一致，避免满屏 deprecation。
+  material_ui: ^1.11.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+# 不引入任何带原生代码的插件（path_provider 之类），
+# 这样 Windows 上不需要打开"开发者模式"也能构建，
+# 移动端的沙盒路径改用 --dart-define=DAPENG_DATA_DIR 传入。
+
+flutter:
+  uses-material-design: true

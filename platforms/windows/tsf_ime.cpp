@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../../core/include/ime_core.h"
+#include "../../core/include/ime_config.h"
 
 /* ------------------------------------------------------------------ */
 /* GUID 定义                                                           */
@@ -196,12 +197,14 @@ public:
     HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text);
 
     /* 供候选窗口绘制/点击（横排分页：页码 + 每页候选数） */
-    static const int kPageSize = 9;          /* 每页 9 个，对应数字键 1-9 */
+    /* 每页候选数来自配置文件（默认 9，范围 3-9，受数字键 1-9 限制） */
+    int PageSize() const { return page_size_; }
     /* 右侧页码导航区宽度（‹ 3/10 ›），绘制与点击命中共用 */
     static const int kPageNavWidth = 82;
     int CandidateCount() const { return (int)candidates_.size(); }
     int PageCount() const {
-        return candidates_.empty() ? 1 : ((int)candidates_.size() + kPageSize - 1) / kPageSize;
+        const int ps = page_size_ > 0 ? page_size_ : IME_PAGE_SIZE_DEFAULT;
+        return candidates_.empty() ? 1 : ((int)candidates_.size() + ps - 1) / ps;
     }
     int PageIndex() const { return page_; }
     std::wstring CandidateText(int i) const {
@@ -210,8 +213,8 @@ public:
     }
     int SelectedIndex() const { return selected_; }
     int CellWidth() const { return cell_width_; }
-    /* 把屏幕格子序号(0..kPageSize-1)换算成候选数组下标 */
-    int CellToIndex(int cell) const { return page_ * kPageSize + cell; }
+    /* 把屏幕格子序号(0..PageSize()-1)换算成候选数组下标 */
+    int CellToIndex(int cell) const { return page_ * page_size_ + cell; }
     void OnCandidateClicked(int index);
     /* 候选窗页码区点击翻页：delta = -1 上一页 / +1 下一页 */
     void OnPageNavClicked(int delta);
@@ -224,6 +227,10 @@ private:
     void RepositionCandidate();
     void UpdateCaretRect(TfEditCookie ec);
     bool ShouldEatKey(WPARAM wp) const;
+    /* 配置：读取 config.json（候选数、翻页键），激活与重新获得焦点时刷新 */
+    void ReloadConfig();
+    bool IsPagePrevKey(WPARAM wp) const;
+    bool IsPageNextKey(WPARAM wp) const;
     void CommitCurrent();
     void EnterCharStage();
     void CancelComposition();
@@ -253,6 +260,9 @@ private:
     std::vector<ImeCandidate> candidates_;
     int selected_;
     int page_;                 /* 当前页码（0 起） */
+    int page_size_;            /* 每页候选数，来自配置文件（默认 9） */
+    ImeConfig cfg_;            /* 用户配置：候选数 + 翻页键 */
+    std::string config_path_;  /* config.json 完整路径，Activate 时解析一次 */
 
     HWND candidate_hwnd_;
     RECT caret_rect_;
@@ -263,6 +273,7 @@ CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
+      page_size_(IME_PAGE_SIZE_DEFAULT),
       stage_(STAGE_PHRASE), fuzzy_mode_(false),
       candidate_hwnd_(nullptr), cell_width_(60) {
     caret_rect_ = {0, 0, 0, 0};
@@ -317,20 +328,16 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     std::wstring keys = dir + L"keys.bin";
     std::wstring cand = dir + L"candidates.bin";
 
-    std::wstring user_dir;
-    {
-        wchar_t env[MAX_PATH] = {0};
-        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) {
-            user_dir = env;
-            user_dir += L"\\DapengIme";
-            CreateDirectoryW(user_dir.c_str(), nullptr);
-            user_dir += L"\\";
-        } else {
-            user_dir = dir;
-        }
+    /* 用户词库要可写，放 %LOCALAPPDATA%\DapengIme（Program Files 下普通用户没有写权限）。
+       路径规则与配置文件共用 core 的 ime_config_* 助手，
+       保证 Flutter 设置页写配置的目录，和这里读写词库的目录是同一个。 */
+    char user_a[512] = {0};
+    if (ime_config_user_dict_path(user_a, (int)sizeof user_a) <= 0) {
+        /* 环境变量异常时退回 DLL 同目录：只读目录下学不到词，但不影响打字 */
+        const int n = WideCharToMultiByte(CP_ACP, 0, (dir + L"user.txt").c_str(), -1,
+                                          user_a, (int)sizeof user_a, nullptr, nullptr);
+        if (n <= 0) user_a[0] = '\0';
     }
-    std::wstring user = user_dir + L"user.txt";
 
     int wlen = WideCharToMultiByte(CP_ACP, 0, fst.c_str(), -1, nullptr, 0, nullptr, nullptr);
     std::string fst_a((size_t)wlen, '\0');
@@ -341,17 +348,13 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     wlen = WideCharToMultiByte(CP_ACP, 0, cand.c_str(), -1, nullptr, 0, nullptr, nullptr);
     std::string cand_a((size_t)wlen, '\0');
     WideCharToMultiByte(CP_ACP, 0, cand.c_str(), -1, &cand_a[0], wlen, nullptr, nullptr);
-    wlen = WideCharToMultiByte(CP_ACP, 0, user.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string user_a((size_t)wlen, '\0');
-    WideCharToMultiByte(CP_ACP, 0, user.c_str(), -1, &user_a[0], wlen, nullptr, nullptr);
 
     /* WideCharToMultiByte 会把结尾 '\0' 也写进去，去掉它 */
     if (!fst_a.empty() && fst_a.back() == '\0') fst_a.pop_back();
     if (!keys_a.empty() && keys_a.back() == '\0') keys_a.pop_back();
     if (!cand_a.empty() && cand_a.back() == '\0') cand_a.pop_back();
-    if (!user_a.empty() && user_a.back() == '\0') user_a.pop_back();
 
-    engine_ = ime_open(fst_a.c_str(), keys_a.c_str(), cand_a.c_str(), user_a.c_str());
+    engine_ = ime_open(fst_a.c_str(), keys_a.c_str(), cand_a.c_str(), user_a);
     if (!engine_) {
         /* 词典缺失时仍然激活键盘拦截没有意义，直接失败 */
         const char* err = ime_last_error();
@@ -360,6 +363,9 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         OutputDebugStringA("\n");
         return E_FAIL;
     }
+
+    /* 读用户配置：每页候选数 + 翻页键。文件不存在就用默认值（9 个 / - =） */
+    ReloadConfig();
 
     /* 注册键盘事件接收器 */
     ITfKeystrokeMgr* kmgr = nullptr;
@@ -404,7 +410,18 @@ STDMETHODIMP CTsfTextService::Deactivate() {
 }
 
 STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
-    if (!fForeground) HideCandidate();
+    if (!fForeground) {
+        HideCandidate();
+    } else {
+        /* 回到前台时重读配置：用户在设置页改完保存，切回编辑器立刻生效，
+           不用重启进程或重新切换输入法。文件很小，开销可忽略。 */
+        const int old_size = page_size_;
+        ReloadConfig();
+        if (page_size_ != old_size && composing_) {
+            RefreshCandidates();
+            ShowCandidate();
+        }
+    }
     return S_OK;
 }
 
@@ -417,6 +434,110 @@ static bool IsLetterKey(WPARAM wp) {
     return wp >= 'A' && wp <= 'Z';
 }
 
+/* 中性键名（配置文件里存的）→ Windows 虚拟键码。
+   配置存名字而不是 VK，同一份 config.json 才能在 Linux/macOS/Android 上复用。 */
+static bool KeyNameEq(const char* a, const char* b) {
+    while (*a && *b) {
+        char x = *a++;
+        char y = *b++;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static WPARAM VkOfKeyName(const char* name) {
+    struct Pair { const char* name; WPARAM vk; };
+    static const Pair kMap[] = {
+        { "Minus",        VK_OEM_MINUS  },   /* - */
+        { "Equal",        VK_OEM_PLUS   },   /* = */
+        { "LeftBracket",  VK_OEM_4      },   /* [ */
+        { "RightBracket", VK_OEM_6      },   /* ] */
+        { "Comma",        VK_OEM_COMMA  },   /* , */
+        { "Period",       VK_OEM_PERIOD },   /* . */
+        { "Slash",        VK_OEM_2      },   /* / */
+        { "Semicolon",    VK_OEM_1      },   /* ; */
+        { "Quote",        VK_OEM_7      },   /* ' */
+        { "Backslash",    VK_OEM_5      },   /* \ */
+        { "PageUp",       VK_PRIOR      },
+        { "PageDown",     VK_NEXT       },
+        { "LeftArrow",    VK_LEFT       },
+        { "RightArrow",   VK_RIGHT      },
+    };
+    for (const Pair& p : kMap) {
+        if (KeyNameEq(name, p.name)) return p.vk;
+    }
+    return 0;
+}
+
+/* 逗号分隔的键名列表里有没有映射到 wp 的键 */
+static bool ListHasVk(const char* list, WPARAM wp) {
+    if (!list || !*list || wp == 0) return false;
+    char token[32];
+    const char* p = list;
+    while (*p) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        size_t n = 0;
+        while (*p && *p != ',' && n + 1 < sizeof token) token[n++] = *p++;
+        token[n] = '\0';
+        while (*p && *p != ',') ++p;
+        if (VkOfKeyName(token) == wp) return true;
+    }
+    return false;
+}
+
+void CTsfTextService::ReloadConfig() {
+    if (config_path_.empty()) {
+        char buf[512] = {0};
+        if (ime_config_path(buf, (int)sizeof buf) <= 0) return;
+        config_path_ = buf;
+    }
+
+    ime_config_load(config_path_.c_str(), &cfg_);
+
+    int ps = cfg_.candidates_per_page;
+    if (ps < IME_PAGE_SIZE_MIN) ps = IME_PAGE_SIZE_MIN;
+    if (ps > IME_PAGE_SIZE_MAX) ps = IME_PAGE_SIZE_MAX;
+
+    if (ps != page_size_) {
+        const int old = page_size_;
+        page_size_ = ps;
+        /* 每页数变了：把高亮/页码夹回合法范围，别停在不存在的页上 */
+        if (!candidates_.empty()) {
+            const int pages = PageCount();
+            if (page_ >= pages) page_ = pages - 1;
+            if (page_ < 0) page_ = 0;
+            const int base = page_ * page_size_;
+            if (selected_ < base || selected_ >= base + page_size_) selected_ = base;
+            if (old == 0) selected_ = 0;
+        }
+    }
+
+    OutputDebugStringA("[LocalPinyinIME] config: page_size=");
+    {
+        char num[8];
+        std::snprintf(num, sizeof num, "%d", page_size_);
+        OutputDebugStringA(num);
+    }
+    OutputDebugStringA(" prev=");
+    OutputDebugStringA(cfg_.page_prev_keys);
+    OutputDebugStringA(" next=");
+    OutputDebugStringA(cfg_.page_next_keys);
+    OutputDebugStringA("\n");
+}
+
+bool CTsfTextService::IsPagePrevKey(WPARAM wp) const {
+    if (wp == VK_PRIOR) return true;        /* PageUp 永远保留，不受配置影响 */
+    return ListHasVk(cfg_.page_prev_keys, wp);
+}
+
+bool CTsfTextService::IsPageNextKey(WPARAM wp) const {
+    if (wp == VK_NEXT) return true;         /* PageDown 同理 */
+    return ListHasVk(cfg_.page_next_keys, wp);
+}
+
 bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
     if (CtrlOrAltDown()) return false;
     if (IsLetterKey(wp)) return true;          /* 未组成时开始拼音，组成时追加 */
@@ -425,9 +546,7 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
         wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
         wp == VK_OEM_3 ||                            /* ` 切换模糊搜索 */
         wp == VK_UP || wp == VK_DOWN ||
-        wp == VK_LEFT || wp == VK_RIGHT ||
-        wp == VK_PRIOR || wp == VK_NEXT ||            /* PageUp / PageDown 翻页 */
-        wp == VK_OEM_MINUS || wp == VK_OEM_PLUS ||   /* - / = 翻页 */
+        IsPagePrevKey(wp) || IsPageNextKey(wp) ||    /* 配置的翻页键 + PageUp/PageDown */
         (wp >= '0' && wp <= '9')) {
         return true;
     }
@@ -480,6 +599,17 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         return S_OK;
     }
 
+    /* 翻页：键位来自配置（默认 - / =），PageUp/PageDown 始终保留。
+       放在 switch 之前，这样把翻页键配成 ←/→ 时也不会先走到"移动选中"分支。 */
+    if (IsPagePrevKey(wp)) {
+        if (page_ > 0) { --page_; selected_ = page_ * page_size_; ShowCandidate(); }
+        return S_OK;
+    }
+    if (IsPageNextKey(wp)) {
+        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * page_size_; ShowCandidate(); }
+        return S_OK;
+    }
+
     switch (wp) {
     case VK_BACK:
         if (!history_.empty()) {
@@ -511,26 +641,16 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     case VK_UP:
         if (!candidates_.empty()) {
             selected_ = (selected_ - 1 + (int)candidates_.size()) % (int)candidates_.size();
-            page_ = selected_ / kPageSize;   /* 跟随选中项翻页 */
+            page_ = selected_ / page_size_;   /* 跟随选中项翻页 */
             ShowCandidate();
         }
         break;
     case VK_DOWN:
         if (!candidates_.empty()) {
             selected_ = (selected_ + 1) % (int)candidates_.size();
-            page_ = selected_ / kPageSize;
+            page_ = selected_ / page_size_;
             ShowCandidate();
         }
-        break;
-    case VK_LEFT:
-    case VK_OEM_MINUS:          /* - 上一页 */
-    case VK_PRIOR:              /* PageUp 上一页 */
-        if (page_ > 0) { --page_; selected_ = page_ * kPageSize; ShowCandidate(); }
-        break;
-    case VK_RIGHT:
-    case VK_OEM_PLUS:           /* = 下一页 */
-    case VK_NEXT:               /* PageDown 下一页 */
-        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
     case VK_TAB:
         /* Tab 强制首音节单字列表；选完一个字后自动回到词组优先流程 */
@@ -804,22 +924,23 @@ void CTsfTextService::ResetCompositionState() {
     page_ = 0;
 }
 
-/* 横排候选窗尺寸：一行显示当前页最多 kPageSize 个候选。
+/* 横排候选窗尺寸：一行显示当前页最多 page_size 个候选。
  * 每格宽度按当前页最长候选自适应，但限制在 48~160px，
  * 总宽超出显示器可用宽度时整体收缩。 */
-static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page,
+static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page, int page_size,
                                 int* out_cell_w, int* out_width, int* out_height,
                                 HDC dc, HFONT font) {
+    if (page_size <= 0) page_size = IME_PAGE_SIZE_DEFAULT;
     int count = 0;
-    for (int i = 0; i < CTsfTextService::kPageSize; ++i) {
-        if (page * CTsfTextService::kPageSize + i < (int)cand.size()) ++count;
+    for (int i = 0; i < page_size; ++i) {
+        if (page * page_size + i < (int)cand.size()) ++count;
     }
     if (count == 0) count = 1;
 
     HFONT old = (HFONT)SelectObject(dc, font);
     int max_w = 40;   /* "1." 前缀 + 边距 */
     for (int i = 0; i < count; ++i) {
-        int idx = page * CTsfTextService::kPageSize + i;
+        int idx = page * page_size + i;
         if (idx >= (int)cand.size()) break;
         std::wstring w = Utf8ToWide(cand[idx].word);
         SIZE sz = {};
@@ -831,7 +952,7 @@ static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page,
     int cell_w = std::min(std::max(max_w, 48), 160);
     *out_cell_w = cell_w;
     /* 为右侧页码预留独立空间，避免与最后一个候选格子重叠 */
-    int pages = cand.empty() ? 1 : ((int)cand.size() + CTsfTextService::kPageSize - 1) / CTsfTextService::kPageSize;
+    int pages = cand.empty() ? 1 : ((int)cand.size() + page_size - 1) / page_size;
     int page_w = pages > 1 ? CTsfTextService::kPageNavWidth : 0;
     *out_width = cell_w * count + 16 + page_w;
     *out_height = 46;   /* 单行高度 */
@@ -847,7 +968,7 @@ void CTsfTextService::RepositionCandidate() {
                              CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
                              DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei");
     int cell_w = 60, width = 360, height = 46;
-    CalcCandidateLayout(candidates_, page_, &cell_w, &width, &height, dc, font);
+    CalcCandidateLayout(candidates_, page_, PageSize(), &cell_w, &width, &height, dc, font);
     DeleteObject(font);
     ReleaseDC(candidate_hwnd_, dc);
 
@@ -861,7 +982,7 @@ void CTsfTextService::RepositionCandidate() {
             width = avail;
             int pages = PageCount();
             int page_w = pages > 1 ? kPageNavWidth : 0;
-            int visible = std::max(1, std::min(kPageSize, (int)candidates_.size() - page_ * kPageSize));
+            int visible = std::max(1, std::min(PageSize(), (int)candidates_.size() - page_ * PageSize()));
             cell_w = (width - 16 - page_w) / visible;
             if (cell_w < 24) cell_w = 24;
         }
@@ -910,9 +1031,9 @@ void CTsfTextService::OnCandidateClicked(int index) {
 
 void CTsfTextService::OnPageNavClicked(int delta) {
     if (delta < 0) {
-        if (page_ > 0) { --page_; selected_ = page_ * kPageSize; ShowCandidate(); }
+        if (page_ > 0) { --page_; selected_ = page_ * PageSize(); ShowCandidate(); }
     } else if (delta > 0) {
-        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
+        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * PageSize(); ShowCandidate(); }
     }
 }
 
@@ -949,7 +1070,7 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             int cell_w = svc->CellWidth();
             int page = svc->PageIndex();
             /* 一排横排格子：每格画序号 + 候选词，选中格高亮 */
-            for (int cell = 0; cell < CTsfTextService::kPageSize; ++cell) {
+            for (int cell = 0; cell < svc->PageSize(); ++cell) {
                 int idx = svc->CellToIndex(cell);
                 if (idx >= svc->CandidateCount()) break;
                 RECT box = {8 + cell * cell_w, 6, 8 + (cell + 1) * cell_w, 40};
@@ -1020,7 +1141,7 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         int cell_w = svc->CellWidth();
         if (cell_w <= 0) return 0;
         int cell = (x - 8) / cell_w;   /* 横排：按 x 坐标命中格子 */
-        if (cell < 0 || cell >= CTsfTextService::kPageSize) return 0;
+        if (cell < 0 || cell >= svc->PageSize()) return 0;
         int idx = svc->CellToIndex(cell);
         if (idx < svc->CandidateCount()) svc->OnCandidateClicked(idx);
         return 0;

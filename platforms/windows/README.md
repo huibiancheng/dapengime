@@ -124,13 +124,36 @@ Tab  → 强制显示首音节单字；选完一个字后自动回到词组优�
 数字 1-9 → 选中候选 → ime_learn() → RequestEditSession(OP_COMMIT/UPDATE)
 回车 → 把"已选中文 + 剩余拼音"原样上屏（如"有wenti"），方便直接打英文
 Back → 回退上次选中的词，把消耗的拼音还回来
-翻页 → ← / → 、- / = 、PageUp / PageDown，或点击候选窗右侧 ◀ ▶ 箭头
+翻页 → 默认 - / =（可在设置页改成 [ ]、, .、← →），PageUp / PageDown 始终可用；
+       也可以直接点候选窗右侧的 ◀ ▶ 箭头
        （右侧显示 "3/10" 表示共 10 页，当前第 3 页；到边界时箭头灰显）
+       每页候选数默认 9，可在设置页改成 3-9，候选窗宽度和页码分母跟着变
 `    → 切换模糊搜索（编辑距离 ≤ 3）：ninap → 你好、zhogwen → 中文；
        选完一个词后自动退出模糊模式；整串无法切分出合法音节时也会自动兜底
 
 Esc / 焦点丢失 → RequestEditSession(OP_CANCEL) → SetText("") → EndComposition
 ```
+
+## 用户配置
+
+`%LOCALAPPDATA%\DapengIme\config.json`，由 Flutter 设置页（`apps/settings`）写入，
+TSF 外壳在 `Activate()` 和 `OnSetFocus(TRUE)` 时读取——改完设置切回编辑窗口就生效。
+
+```json
+{ "version": 1, "candidates_per_page": 9, "page_prev_keys": ["Minus"], "page_next_keys": ["Equal"] }
+```
+
+| 字段 | 含义 |
+|---|---|
+| `candidates_per_page` | 每页候选数，3-9（数字键 1-9 上限），越界自动夹取 |
+| `page_prev_keys` / `page_next_keys` | 翻页键的**中性键名**数组，不是虚拟键码 |
+
+键名 → 虚拟键码的映射在 `tsf_ime.cpp` 的 `VkOfKeyName()`：
+`Minus`→`-`、`Equal`→`=`、`LeftBracket`/`RightBracket`→`[`/`]`、`Comma`/`Period`→`,`/`.`、
+`LeftArrow`/`RightArrow`→`←`/`→`、`PageUp`/`PageDown`。文件不存在或写坏了都按默认值跑。
+
+构建设置页：装好 Visual Studio 的「使用 C++ 的桌面开发」工作负载后，
+在 `apps/settings/` 下执行 `build_windows.bat`，产物会复制到 `release/settings/`。
 
 用户词频写在 `%LOCALAPPDATA%\DapengIme\` 下，由双数组 Trie（DAT）承载：
 

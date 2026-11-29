@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 setlocal
 cd /d "%~dp0."
 
@@ -27,7 +27,7 @@ echo [1/4] Compiling TSF DLL...
     -I"%ROOT%\core\include" ^
     tsf_ime.cpp ^
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" ^
-    "%ROOT%\core\src\ime_user_trie.cpp" ^
+    "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
     tsf_ime.def ^
     -shared -o "%OUT%\ime_tsf.dll" ^
     -static ^
