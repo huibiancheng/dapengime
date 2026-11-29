@@ -303,9 +303,10 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
 }
 
 namespace {
-/* 拼音能否完整切成合法音节；能则填充 parts 并返回 true。
+/* 把输入切成"音节单位"：能完整切分就用音节；否则前面尽量切出合法音节，
+ * 剩余字母作为一个"半个音节"单位。例：went → wen|t，hello → he|llo。
  * 定义在后面与 SplitRec 一起实现，这里先声明给 ime_query_phrase 用。 */
-static bool SplitFull(const std::string& pinyin, std::vector<std::string>& parts);
+static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& parts);
 }
 
 static int Utf8CharCount(const std::string& s) {
@@ -320,97 +321,85 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                              int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
 
-    std::vector<std::string> syllables;
-    if (!SplitFull(pinyin, syllables)) {
-        /* 拼音还没切完整（如 kaif）：整串当一个音节兜底 */
-        std::string clean;
-        for (const char* q = pinyin; *q; ++q) {
-            if (*q >= 'a' && *q <= 'z') clean.push_back(*q);
-        }
-        if (clean.empty()) return 0;
-        syllables.push_back(clean);
-    }
+    std::vector<std::string> units;
+    if (!SplitUnits(pinyin, units)) return 0;
+    int nunit = (int)units.size();
 
-    /* 找"可完美匹配的音节前缀"。不能单纯取最长：
-         youwenti     → youwen 的 优文(301) 远弱于 you 的 有(463)，应出 you 的单字
-         yiranyouwenti→ yiran  的 依然(461) 强于 yi 的 一(410)，应出 依然
-         kaifa        → kaifa  的 开发(301) 与 kai 的 开(320) 接近，仍应出整词
-       规则：从最长往下找，要求该前缀最高词权 >= 首音节最高字权 * 0.75。 */
-    int nsyl = (int)syllables.size();
-    std::vector<std::string> prefixes(nsyl + 1);
-    std::vector<std::vector<ImeCandidate>> exacts(nsyl + 1);
-    std::vector<float> top_w(nsyl + 1, 0.0f);
-    for (int k = 1; k <= nsyl; ++k) {
+    /* "匹配"的判据是字数，不是拼音完全相等：
+         went  → 二字词 问题(wenti) / 问陶(wentao) 都算匹配
+         kaifa → 二字词 开发；yiran → 二字词 依然
+       对每个前缀长度 k，用 PREFIX 查询并只保留恰好 k 个汉字的词。
+       不能单纯取最长：youwen 的 优文 弱于 you 的 有，应出 you 的单字。
+       规则：从长到短取第一个 top_w[k] >= top_w[1] * 0.75。 */
+    std::vector<std::string> prefixes(nunit + 1);
+    std::vector<std::vector<ImeCandidate>> groups(nunit + 1);
+    std::vector<float> top_w(nunit + 1, 0.0f);
+    for (int k = 1; k <= nunit; ++k) {
         std::string p;
-        for (int i = 0; i < k; ++i) p += syllables[i];
+        for (int i = 0; i < k; ++i) p += units[i];
         prefixes[k] = p;
-        std::vector<ImeCandidate> buf(256);
-        int n = ime_query(eng, p.c_str(), IME_QUERY_EXACT, 0, 256, buf.data());
-        if (n > 0) {
-            exacts[k].assign(buf.begin(), buf.begin() + n);
+        std::vector<ImeCandidate> buf(512);
+        int n = ime_query(eng, p.c_str(), IME_QUERY_PREFIX, 0, 512, buf.data());
+        for (int i = 0; i < n; ++i) {
+            if (Utf8CharCount(buf[i].word) != k) continue;
+            ImeCandidate c = buf[i];
+            c.pinyin_len = (int)p.size();
+            groups[k].push_back(c);
+        }
+        if (!groups[k].empty()) {
             /* ime_query 给精确块加 10000 置顶常数，比较时扣掉 */
-            top_w[k] = buf[0].weight > 10000.0f ? buf[0].weight - 10000.0f : buf[0].weight;
+            float w = groups[k][0].weight;
+            top_w[k] = w > 10000.0f ? w - 10000.0f : w;
         }
     }
 
     float threshold = top_w[1] * 0.75f;
     int match_k = 0;
-    for (int k = nsyl; k >= 1; --k) {
-        if (!exacts[k].empty() && top_w[k] >= threshold) { match_k = k; break; }
+    for (int k = nunit; k >= 1; --k) {
+        if (!groups[k].empty() && top_w[k] >= threshold) { match_k = k; break; }
     }
-    std::string match_py;
-    std::vector<ImeCandidate> exact;
+    int match_len = 0;
+    std::vector<ImeCandidate> words;
     if (match_k > 0) {
-        match_py = prefixes[match_k];
-        exact = exacts[match_k];
+        match_len = (int)prefixes[match_k].size();
+        words = groups[match_k];
     } else {
-        /* 连首音节都没有精确词：用首音节前缀查询兜底 */
+        /* 连首个单位都没有匹配词：用首个单位的前缀查询兜底 */
         match_k = 1;
-        match_py = prefixes[1];
+        match_len = (int)prefixes[1].size();
         std::vector<ImeCandidate> buf(256);
-        int n = ime_query(eng, match_py.c_str(), IME_QUERY_PREFIX, 0, 256, buf.data());
-        exact.assign(buf.begin(), buf.begin() + n);
-    }
-    int match_len = (int)match_py.size();
-
-    std::unordered_set<std::string> seen;
-    std::vector<ImeCandidate> result;
-    auto append = [&](const ImeCandidate& c, int plen) {
-        if ((int)result.size() >= max_results) return;
-        if (!seen.insert(c.word).second) return;
-        ImeCandidate v = c;
-        v.pinyin_len = plen;
-        result.push_back(v);
-    };
-
-    /* 1) 完美匹配前缀的词：置顶，选中后消耗该前缀的拼音 */
-    for (const auto& c : exact) append(c, match_len);
-
-    /* 2) 同字数前缀词（非完美匹配）：按权重取前 3，排在其后 */
-    if (match_k > 1) {
-        std::unordered_set<std::string> exact_words;
-        for (const auto& c : exact) exact_words.insert(c.word);
-        std::vector<ImeCandidate> pre(512);
-        int pn = ime_query(eng, match_py.c_str(), IME_QUERY_PREFIX, 0, 512, pre.data());
-        int added = 0;
-        for (int i = 0; i < pn && added < 3; ++i) {
-            if (exact_words.count(pre[i].word)) continue;
-            if (Utf8CharCount(pre[i].word) != match_k) continue;
-            append(pre[i], match_len);
-            ++added;
+        int n = ime_query(eng, prefixes[1].c_str(), IME_QUERY_PREFIX, 0, 256, buf.data());
+        for (int i = 0; i < n; ++i) {
+            if (Utf8CharCount(buf[i].word) != 1) continue;
+            ImeCandidate c = buf[i];
+            c.pinyin_len = match_len;
+            words.push_back(c);
         }
     }
 
-    /* 3) 最后追加首音节的单字列表 */
+    std::unordered_set<std::string> seen;
+    std::vector<ImeCandidate> result;
+    auto append = [&](const ImeCandidate& c) {
+        if ((int)result.size() >= max_results) return;
+        if (!seen.insert(c.word).second) return;
+        result.push_back(c);
+    };
+
+    /* 1) 匹配字数的前缀词：置顶，选中后消耗匹配前缀的拼音 */
+    for (const auto& c : words) append(c);
+
+    /* 2) 最后追加首个音节单位的单字列表 */
     std::vector<ImeCandidate> first(256);
-    int fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
-    int first_len = (int)syllables[0].size();
+    int fn = ime_query(eng, units[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
+    int first_len = (int)units[0].size();
     if (fn == 0) {
-        fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_PREFIX, 0, 256, first.data());
+        fn = ime_query(eng, units[0].c_str(), IME_QUERY_PREFIX, 0, 256, first.data());
     }
     for (int i = 0; i < fn; ++i) {
         if (Utf8CharCount(first[i].word) != 1) continue;
-        append(first[i], first_len);
+        ImeCandidate c = first[i];
+        c.pinyin_len = first_len;
+        append(c);
     }
 
     int n = (int)result.size();
@@ -464,14 +453,25 @@ static bool SplitRec(const std::string& s, size_t pos,
     return false;
 }
 
-/* 若能完整切分成合法音节，返回 true 并填充 parts；否则 false。 */
-static bool SplitFull(const std::string& pinyin, std::vector<std::string>& parts) {
+/* 切成音节单位：能完整切分就全是合法音节；否则前面尽量切出合法音节，
+ * 剩余字母作为一个"半个音节"单位。went → wen|t，hello → he|llo。 */
+static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& parts) {
     std::string clean;
     for (char c : pinyin) {
         if (c >= 'a' && c <= 'z') clean.push_back(c);
     }
     if (clean.empty()) return false;
-    return SplitRec(clean, 0, parts, 32);
+    if (SplitRec(clean, 0, parts, 32)) return true;
+    for (size_t len = clean.size() - 1; len >= 1; --len) {
+        std::vector<std::string> pre;
+        if (SplitRec(clean.substr(0, len), 0, pre, 32)) {
+            parts = pre;
+            parts.push_back(clean.substr(len));
+            return true;
+        }
+    }
+    parts.push_back(clean);
+    return true;
 }
 
 }  // namespace
