@@ -1,0 +1,85 @@
+#ifndef IME_CORE_H
+#define IME_CORE_H
+
+/*
+ * IME Core - C ABI
+ * 跨平台的中文输入法核心引擎：FST 词典查询 + 用户词频覆盖 + 排序
+ *
+ * 只暴露纯 C 接口，Windows TSF / Android JNI / iOS Swift 均可直接调用。
+ */
+
+#ifdef _WIN32
+#  define IME_API __declspec(dllexport)
+#else
+#  define IME_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 查询模式 */
+#define IME_QUERY_PREFIX 0   /* 前缀查询：按输入拼音逐步收集候选（输入法默认） */
+#define IME_QUERY_EXACT  1   /* 精确查询：只返回完整拼音对应的候选 */
+#define IME_QUERY_FUZZY  2   /* 模糊查询：编辑距离 <= max_edit 的所有候选 */
+
+/* 候选词结构（纯 C 布局，固定大小，方便跨语言传递） */
+typedef struct ImeCandidate {
+    char  word[64];     /* UTF-8 编码的候选词 */
+    float weight;       /* 最终权重（已合并用户词频），越大越靠前 */
+    int   is_user;      /* 1 = 用户词频覆盖过 */
+} ImeCandidate;
+
+/* 不透明引擎句柄 */
+typedef struct ImeEngine ImeEngine;
+
+/*
+ * 打开引擎
+ *   fst_path   : 不可变词典 base.fst（FST 结构）
+ *   keys_path  : 拼音 key 索引 candidates.bin.keys
+ *   cand_path  : 候选表 candidates.bin
+ *   user_path  : 用户词频文件（可写，UTF-8 文本，每行 "拼音\t词\t次数"）；
+ *                传 NULL 表示不启用用户词典
+ * 返回 NULL 表示失败，可用 ime_last_error() 查看原因
+ */
+IME_API ImeEngine* ime_open(const char* fst_path,
+                            const char* keys_path,
+                            const char* cand_path,
+                            const char* user_path);
+
+/*
+ * 查询候选
+ *   pinyin      : 输入拼音（ASCII，如 "zhongwen"）
+ *   mode        : IME_QUERY_*
+ *   max_edit    : 仅 FUZZY 模式有效，0/1/2
+ *   max_results : 最多返回多少条
+ *   out         : 调用者分配的数组
+ * 返回实际写入 out 的条数（<= max_results）
+ */
+IME_API int ime_query(ImeEngine* eng,
+                      const char* pinyin,
+                      int mode,
+                      int max_edit,
+                      int max_results,
+                      ImeCandidate* out);
+
+/*
+ * 学习：用户选择了某个候选词，累加词频
+ *   delta : 通常传 1.0f
+ */
+IME_API void ime_learn(ImeEngine* eng,
+                       const char* pinyin,
+                       const char* word,
+                       float delta);
+
+/* 取上次错误（线程内静态，仅用于诊断） */
+IME_API const char* ime_last_error(void);
+
+/* 关闭引擎并释放所有映射/内存 */
+IME_API void ime_close(ImeEngine* eng);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IME_CORE_H */
