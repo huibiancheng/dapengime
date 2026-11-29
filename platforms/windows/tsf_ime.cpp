@@ -69,6 +69,15 @@ static bool IsEqualGuidSafe(REFIID a, REFIID b) {
     return IsEqualIID(a, b) != FALSE;
 }
 
+/* UTF-8 串是否为单个字符（只数首字节） */
+static bool IsSingleCharUtf8(const std::string& s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n == 1;
+}
+
 static std::wstring Utf8ToWide(const char* s) {
     if (!s || !*s) return std::wstring();
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
@@ -506,9 +515,11 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         if (stage_ == STAGE_PHRASE) EnterCharStage();
         break;
     case VK_SPACE:
-        /* 词组阶段空格 → 进入逐字；逐字阶段空格 → 提交当前字 */
-        if (stage_ == STAGE_PHRASE) EnterCharStage();
-        else CommitCurrent();
+        /* 空格：直接选第一个候选并提交（词组词/逐字单字都一样）。
+           想逐字选择请按 Tab，空格不再用于进入逐字阶段。 */
+        selected_ = 0;
+        page_ = 0;
+        CommitCurrent();
         break;
     case VK_RETURN:
         /* 回车：词组阶段提交整词；逐字阶段提交已选字串 */
@@ -717,6 +728,25 @@ void CTsfTextService::CommitCurrent() {
             RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
         }
         return;
+    }
+
+    /* 词组阶段：选中词候选后面的单字时，转入逐字流程并把该字作为第一个音节的选字 */
+    if (IsSingleCharUtf8(word)) {
+        char syl[32][32];
+        int n = ime_split_syllables(pinyin_.c_str(), syl, 32);
+        if (n > 1) {
+            EnterCharStage();
+            if (stage_ == STAGE_CHAR) {
+                for (int i = 0; i < (int)candidates_.size(); ++i) {
+                    if (candidates_[i].word == word) {
+                        selected_ = i;
+                        page_ = selected_ / kPageSize;
+                        CommitCurrent();   /* 逐字阶段：固化该字并进入下一个音节 */
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /* 词组阶段：正常提交整词 */
