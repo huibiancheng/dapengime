@@ -297,6 +297,7 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         out[i].word[sizeof(out[i].word) - 1] = '\0';
         out[i].weight = vec[i].second.weight;
         out[i].is_user = vec[i].second.is_user;
+        out[i].pinyin_len = 0;   /* 只有 ime_query_phrase 会填有效值 */
     }
     return n;
 }
@@ -319,64 +320,97 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                              int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
 
-    /* 词候选只取与"完美匹配字数"等长的词：输入两个音节就只显示二字词，
-       不出现"开发者"这类三字以上的词。拼音还没切完整时（如 kaif）不限制，
-       避免打字中途候选闪烁。单字候选另行追加在词候选之后。 */
     std::vector<std::string> syllables;
-    bool full = SplitFull(pinyin, syllables);
-    int target_chars = full ? (int)syllables.size() : 0;
-    auto word_len_ok = [&](const char* word) {
-        return target_chars == 0 || Utf8CharCount(word) == target_chars;
-    };
+    if (!SplitFull(pinyin, syllables)) {
+        /* 拼音还没切完整（如 kaif）：整串当一个音节兜底 */
+        std::string clean;
+        for (const char* q = pinyin; *q; ++q) {
+            if (*q >= 'a' && *q <= 'z') clean.push_back(*q);
+        }
+        if (clean.empty()) return 0;
+        syllables.push_back(clean);
+    }
 
-    /* 用 PREFIX 查询拿全部候选：ime_query 内部已给精确拼音块的词加 boost 置顶。
-       这样 kaifa→开发 会排在 楷法 前面，与逐字/普通查询保持一致。 */
-    std::vector<ImeCandidate> all(512);
-    int pn = ime_query(eng, pinyin, IME_QUERY_PREFIX, 0, 512, all.data());
+    /* 找"可完美匹配的音节前缀"。不能单纯取最长：
+         youwenti     → youwen 的 优文(301) 远弱于 you 的 有(463)，应出 you 的单字
+         yiranyouwenti→ yiran  的 依然(461) 强于 yi 的 一(410)，应出 依然
+         kaifa        → kaifa  的 开发(301) 与 kai 的 开(320) 接近，仍应出整词
+       规则：从最长往下找，要求该前缀最高词权 >= 首音节最高字权 * 0.75。 */
+    int nsyl = (int)syllables.size();
+    std::vector<std::string> prefixes(nsyl + 1);
+    std::vector<std::vector<ImeCandidate>> exacts(nsyl + 1);
+    std::vector<float> top_w(nsyl + 1, 0.0f);
+    for (int k = 1; k <= nsyl; ++k) {
+        std::string p;
+        for (int i = 0; i < k; ++i) p += syllables[i];
+        prefixes[k] = p;
+        std::vector<ImeCandidate> buf(256);
+        int n = ime_query(eng, p.c_str(), IME_QUERY_EXACT, 0, 256, buf.data());
+        if (n > 0) {
+            exacts[k].assign(buf.begin(), buf.begin() + n);
+            /* ime_query 给精确块加 10000 置顶常数，比较时扣掉 */
+            top_w[k] = buf[0].weight > 10000.0f ? buf[0].weight - 10000.0f : buf[0].weight;
+        }
+    }
 
-    /* 用 EXACT 确定"哪些词属于完美匹配"（完整拼音直接对应） */
-    std::vector<ImeCandidate> exact_buf(256);
-    int en = ime_query(eng, pinyin, IME_QUERY_EXACT, 0, 256, exact_buf.data());
-    std::vector<std::string> exact_words;
-    for (int i = 0; i < en; ++i) exact_words.push_back(exact_buf[i].word);
-
-    auto is_exact = [&](const char* w) {
-        for (const auto& ew : exact_words) if (ew == w) return true;
-        return false;
-    };
+    float threshold = top_w[1] * 0.75f;
+    int match_k = 0;
+    for (int k = nsyl; k >= 1; --k) {
+        if (!exacts[k].empty() && top_w[k] >= threshold) { match_k = k; break; }
+    }
+    std::string match_py;
+    std::vector<ImeCandidate> exact;
+    if (match_k > 0) {
+        match_py = prefixes[match_k];
+        exact = exacts[match_k];
+    } else {
+        /* 连首音节都没有精确词：用首音节前缀查询兜底 */
+        match_k = 1;
+        match_py = prefixes[1];
+        std::vector<ImeCandidate> buf(256);
+        int n = ime_query(eng, match_py.c_str(), IME_QUERY_PREFIX, 0, 256, buf.data());
+        exact.assign(buf.begin(), buf.begin() + n);
+    }
+    int match_len = (int)match_py.size();
 
     std::unordered_set<std::string> seen;
     std::vector<ImeCandidate> result;
-    auto append = [&](const ImeCandidate& c) {
+    auto append = [&](const ImeCandidate& c, int plen) {
         if ((int)result.size() >= max_results) return;
         if (!seen.insert(c.word).second) return;
-        result.push_back(c);
+        ImeCandidate v = c;
+        v.pinyin_len = plen;
+        result.push_back(v);
     };
 
-    /* 1) 完美匹配词：按 PREFIX 结果的顺序（已 boost 置顶） */
-    for (int i = 0; i < pn; ++i) {
-        if (is_exact(all[i].word) && word_len_ok(all[i].word)) append(all[i]);
-    }
+    /* 1) 完美匹配前缀的词：置顶，选中后消耗该前缀的拼音 */
+    for (const auto& c : exact) append(c, match_len);
 
-    /* 2) 同字数的前缀词（非完美匹配）：按权重取前 3，排在完美匹配之后 */
-    int same_len_added = 0;
-    for (int i = 0; i < pn && same_len_added < 3; ++i) {
-        if (is_exact(all[i].word)) continue;
-        if (target_chars <= 1) continue;              /* 单字走第 3 步 */
-        if (Utf8CharCount(all[i].word) != target_chars) continue;
-        append(all[i]);
-        ++same_len_added;
-    }
-
-    /* 3) 词候选后面追加单字列表：用第一个音节的精确查询，
-       例如 kaifa → 开发 / 开饭 … / 开 / 凯 / 慨 … */
-    if (full && !syllables.empty()) {
-        std::vector<ImeCandidate> first(256);
-        int fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
-        for (int i = 0; i < fn; ++i) {
-            if (Utf8CharCount(first[i].word) != 1) continue;
-            append(first[i]);
+    /* 2) 同字数前缀词（非完美匹配）：按权重取前 3，排在其后 */
+    if (match_k > 1) {
+        std::unordered_set<std::string> exact_words;
+        for (const auto& c : exact) exact_words.insert(c.word);
+        std::vector<ImeCandidate> pre(512);
+        int pn = ime_query(eng, match_py.c_str(), IME_QUERY_PREFIX, 0, 512, pre.data());
+        int added = 0;
+        for (int i = 0; i < pn && added < 3; ++i) {
+            if (exact_words.count(pre[i].word)) continue;
+            if (Utf8CharCount(pre[i].word) != match_k) continue;
+            append(pre[i], match_len);
+            ++added;
         }
+    }
+
+    /* 3) 最后追加首音节的单字列表 */
+    std::vector<ImeCandidate> first(256);
+    int fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
+    int first_len = (int)syllables[0].size();
+    if (fn == 0) {
+        fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_PREFIX, 0, 256, first.data());
+    }
+    for (int i = 0; i < fn; ++i) {
+        if (Utf8CharCount(first[i].word) != 1) continue;
+        append(first[i], first_len);
     }
 
     int n = (int)result.size();

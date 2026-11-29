@@ -12,7 +12,7 @@ Windows 输入法通过 **TSF (Text Services Framework)** 接入。核心是一�
 | 键盘拦截 | `ITfKeyEventSink`（OnTestKeyDown / OnKeyDown / OnKeyUp） |
 | 预编辑串 | `ITfComposition` + `ITfContextComposition::StartComposition` |
 | 合成终止 | `ITfCompositionSink::OnCompositionTerminated` |
-| 候选窗口 | GDI 自绘 `WS_EX_NOACTIVATE` popup；先列同字数词再追加单字，空格直接选第一个，Tab 进逐字模式，数字/回车选词，方向键切换，Esc 取消 |
+| 候选窗口 | GDI 自绘 `WS_EX_NOACTIVATE` popup；最长完美匹配前缀词优先、其后追加单字，空格直选第一个并继续剩余拼音，Tab 强制逐字，方向键切换，Esc 取消 |
 | 词典访问 | 直接调用 `core/` 的 C ABI（`ime_open/query/learn/close`） |
 | COM 导出 | `DllGetClassObject` / `DllCanUnloadNow` / `DllRegisterServer` / `DllUnregisterServer` |
 | TSF 注册 | `ITfInputProcessorProfiles::Register/AddLanguageProfile/EnableLanguageProfile` + `ITfCategoryMgr::RegisterCategory` |
@@ -109,13 +109,15 @@ build\test_setup.exe
 
 ```
 按键 a-z → 构造拼音串 → RequestEditSession(OP_START/OP_UPDATE)
-         → composition 显示拼音 → ime_query_phrase() → GDI 候选窗
-           （同字数词：完美匹配 → 前缀词；随后追加首音节的单字列表）
+         → composition 显示"已选字 + 剩余拼音" → ime_query_phrase() → GDI 候选窗
+           （找最长的可靠完美匹配音节前缀：先列该前缀的词，再列同字数前缀词，
+             最后追加首音节的单字；每个候选带 pinyin_len 表示消耗的拼音数）
 
-空格 → 直接提交第一个候选
-Tab  → 进入逐字模式（依次选每个音节的单字）
-数字 1-9 / 回车 → 选中候选 → ime_learn() → RequestEditSession(OP_COMMIT)
-         → SetText(候选词) → EndComposition
+空格 → 直接提交第一个候选，消耗 pinyin_len 个字符；
+       剩余拼音继续按"完美匹配前缀优先"查询（如 youwenti → 有 → 问题）
+Tab  → 强制显示首音节单字；选完一个字后自动回到词组优先流程
+数字 1-9 / 回车 → 选中候选 → ime_learn() → RequestEditSession(OP_COMMIT/UPDATE)
+Back → 回退上次选中的词，把消耗的拼音还回来
 
 Esc / 焦点丢失 → RequestEditSession(OP_CANCEL) → SetText("") → EndComposition
 ```

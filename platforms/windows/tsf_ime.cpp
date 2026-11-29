@@ -23,6 +23,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../core/include/ime_core.h"
@@ -234,12 +235,11 @@ private:
     bool activated_;
     bool composing_;
 
-    /* 分阶段候选：STAGE_PHRASE 先出词，空格/Tab 进 STAGE_CHAR 逐字选 */
+    /* STAGE_PHRASE = 默认：最长完美匹配前缀的词优先；STAGE_CHAR = Tab 强制首音节单字 */
     enum Stage { STAGE_PHRASE = 0, STAGE_CHAR = 1 };
     Stage stage_;
-    std::vector<std::string> syllables_;   /* 逐字阶段：切分出的音节 */
-    int syllable_idx_;                     /* 当前音节索引 */
-    std::string committed_prefix_;         /* 逐字阶段：已选字（已固化到 composition 前缀） */
+    std::string committed_prefix_;         /* 已选字，保留在 composition 前缀 */
+    std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音) */
 
     ImeEngine* engine_;
     std::string pinyin_;
@@ -256,7 +256,7 @@ CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
-      stage_(STAGE_PHRASE), syllable_idx_(0),
+      stage_(STAGE_PHRASE),
       candidate_hwnd_(nullptr), cell_width_(60) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
@@ -436,6 +436,7 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     if (!composing_) {
         if (!IsLetterKey(wp)) return S_OK;
+        ResetCompositionState();
         pinyin_.clear();
         pinyin_.push_back((char)(wp - 'A' + 'a'));
         composing_ = true;
@@ -445,13 +446,11 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     }
 
     if (IsLetterKey(wp)) {
-        /* 逐字阶段：拼音已固定切分，字母键不再追加（忽略） */
-        if (stage_ == STAGE_CHAR) return S_OK;
+        /* 继续输入剩余拼音；composition 文本 = 已选字 + 剩余拼音 */
         if (pinyin_.size() < 32) {
             pinyin_.push_back((char)(wp - 'A' + 'a'));
-            /* 拼音变化即重置回词组阶段 */
             stage_ = STAGE_PHRASE;
-            RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
+            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
             RefreshCandidates();
         }
         return S_OK;
@@ -459,25 +458,20 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     switch (wp) {
     case VK_BACK:
-        if (stage_ == STAGE_CHAR && syllable_idx_ > 0) {
-            /* 逐字阶段：回退一个已选字，回到上一个音节 */
-            --syllable_idx_;
-            if (!committed_prefix_.empty()) {
-                /* 去掉 UTF-8 最后一个字（汉字 3 字节） */
-                size_t sz = committed_prefix_.size();
-                size_t cut = sz >= 3 ? sz - 3 : 0;
-                committed_prefix_.erase(cut);
+        if (!history_.empty()) {
+            /* 回退上一次选中的词：把词从前缀去掉，把消耗的拼音还回来 */
+            const std::pair<std::string, std::string>& last = history_.back();
+            if (committed_prefix_.size() >= last.first.size()) {
+                committed_prefix_.erase(committed_prefix_.size() - last.first.size());
             }
-            std::string rest;
-            for (size_t i = syllable_idx_; i < syllables_.size(); ++i) rest += syllables_[i];
-            pinyin_ = rest;
+            pinyin_ = last.second + pinyin_;
+            history_.pop_back();
+            stage_ = STAGE_PHRASE;
             selected_ = 0;
             page_ = 0;
-            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + rest).c_str()));
+            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
             RefreshCandidates();
-        } else if (pinyin_.empty()) {
-            CancelComposition();
-        } else {
+        } else if (!pinyin_.empty()) {
             pinyin_.pop_back();
             stage_ = STAGE_PHRASE;
             if (pinyin_.empty()) {
@@ -486,6 +480,8 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
                 RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
                 RefreshCandidates();
             }
+        } else {
+            CancelComposition();
         }
         break;
     case VK_UP:
@@ -511,8 +507,8 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
     case VK_TAB:
-        /* Tab 进入逐字阶段（无候选时不响应） */
-        if (stage_ == STAGE_PHRASE) EnterCharStage();
+        /* Tab 强制首音节单字列表；选完一个字后自动回到词组优先流程 */
+        if (!pinyin_.empty()) EnterCharStage();
         break;
     case VK_SPACE:
         /* 空格：直接选第一个候选并提交（词组词/逐字单字都一样）。
@@ -522,8 +518,8 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         CommitCurrent();
         break;
     case VK_RETURN:
-        /* 回车：词组阶段提交整词；逐字阶段提交已选字串 */
-        if (stage_ == STAGE_CHAR && !committed_prefix_.empty()) {
+        /* 回车：有已选字串就提交它（剩余拼音丢弃）；否则提交当前候选 */
+        if (!committed_prefix_.empty()) {
             RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
         } else {
             CommitCurrent();
@@ -685,17 +681,21 @@ void CTsfTextService::RefreshCandidates() {
 
     int n = 0;
     ImeCandidate buf[256];
-    if (stage_ == STAGE_CHAR && syllable_idx_ < (int)syllables_.size()) {
-        /* 逐字阶段：当前音节的单字候选（EXACT，只取单字） */
-        n = ime_query(engine_, syllables_[syllable_idx_].c_str(), IME_QUERY_EXACT, 0, 256, buf);
-        /* 过滤掉多字词，只留单字（UTF-8 汉字 3 字节） */
+    if (stage_ == STAGE_CHAR) {
+        /* Tab 强制首音节单字列表 */
+        char syl[32][32];
+        int sn = ime_split_syllables(pinyin_.c_str(), syl, 32);
+        const char* first = sn > 0 ? syl[0] : pinyin_.c_str();
+        n = ime_query(engine_, first, IME_QUERY_EXACT, 0, 256, buf);
         int m = 0;
         for (int i = 0; i < n; ++i) {
-            if (std::strlen(buf[i].word) <= 3) buf[m++] = buf[i];
+            if (!IsSingleCharUtf8(buf[i].word)) continue;
+            buf[i].pinyin_len = (int)std::strlen(first);
+            buf[m++] = buf[i];
         }
         n = m;
     } else {
-        /* 词组阶段：完美匹配 + top3 前缀多字词 */
+        /* 默认：最长完美匹配前缀的词优先，再追加单字 */
         n = ime_query_phrase(engine_, pinyin_.c_str(), 256, buf);
     }
     if (n > 0) candidates_.assign(buf, buf + n);
@@ -706,64 +706,39 @@ void CTsfTextService::RefreshCandidates() {
 void CTsfTextService::CommitCurrent() {
     if (candidates_.empty()) return;
     if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
-    std::string word = candidates_[selected_].word;
+    ImeCandidate pick = candidates_[selected_];
+    std::string word = pick.word;
 
-    if (stage_ == STAGE_CHAR && syllable_idx_ < (int)syllables_.size()) {
-        /* 逐字阶段：把选中的字固化到 composition 前缀，学习该音节的词频 */
-        ime_learn(engine_, syllables_[syllable_idx_].c_str(), word.c_str(), 1.0f);
-        committed_prefix_ += word;
-        ++syllable_idx_;
-
-        if (syllable_idx_ < (int)syllables_.size()) {
-            /* 还有音节：composition 文本 = 已选字 + 剩余拼音，继续逐字 */
-            std::string rest;
-            for (size_t i = syllable_idx_; i < syllables_.size(); ++i) rest += syllables_[i];
-            pinyin_ = rest;
-            selected_ = 0;
-            page_ = 0;
-            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + rest).c_str()));
-            RefreshCandidates();
-        } else {
-            /* 最后一个字：提交整个 composition（已选字串） */
-            RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
-        }
-        return;
+    /* 候选自带"应消耗多少拼音"：词=完美匹配前缀长度，单字=首音节长度 */
+    int consumed = pick.pinyin_len;
+    if (consumed <= 0 || consumed > (int)pinyin_.size()) {
+        consumed = (int)pinyin_.size();
     }
+    std::string py = pinyin_.substr(0, consumed);
+    std::string rest = pinyin_.substr(consumed);
 
-    /* 词组阶段：选中词候选后面的单字时，转入逐字流程并把该字作为第一个音节的选字 */
-    if (IsSingleCharUtf8(word)) {
-        char syl[32][32];
-        int n = ime_split_syllables(pinyin_.c_str(), syl, 32);
-        if (n > 1) {
-            EnterCharStage();
-            if (stage_ == STAGE_CHAR) {
-                for (int i = 0; i < (int)candidates_.size(); ++i) {
-                    if (candidates_[i].word == word) {
-                        selected_ = i;
-                        page_ = selected_ / kPageSize;
-                        CommitCurrent();   /* 逐字阶段：固化该字并进入下一个音节 */
-                        return;
-                    }
-                }
-            }
-        }
+    ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+    history_.push_back(std::make_pair(word, py));
+    committed_prefix_ += word;
+    pinyin_ = rest;
+    /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
+    stage_ = STAGE_PHRASE;
+    selected_ = 0;
+    page_ = 0;
+
+    if (pinyin_.empty()) {
+        RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
+    } else {
+        RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+        RefreshCandidates();
     }
-
-    /* 词组阶段：正常提交整词 */
-    ime_learn(engine_, pinyin_.c_str(), word.c_str(), 1.0f);
-    RequestEdit(OP_COMMIT, Utf8ToWide(word.c_str()));
 }
 
 void CTsfTextService::EnterCharStage() {
-    /* 从词组阶段进入逐字阶段：切分拼音，显示第一个音节的候选 */
-    if (stage_ == STAGE_CHAR) return;
+    /* Tab：只显示首音节单字；选完一个字后 CommitCurrent 会回到词组优先 */
     char syl[32][32];
     int n = ime_split_syllables(pinyin_.c_str(), syl, 32);
     if (n <= 0) return;
-    syllables_.clear();
-    for (int i = 0; i < n; ++i) syllables_.push_back(syl[i]);
-    syllable_idx_ = 0;
-    committed_prefix_.clear();
     stage_ = STAGE_CHAR;
     selected_ = 0;
     page_ = 0;
@@ -776,9 +751,8 @@ void CTsfTextService::CancelComposition() {
 
 void CTsfTextService::ResetCompositionState() {
     stage_ = STAGE_PHRASE;
-    syllables_.clear();
     committed_prefix_.clear();
-    syllable_idx_ = 0;
+    history_.clear();
     pinyin_.clear();
     candidates_.clear();
     selected_ = 0;

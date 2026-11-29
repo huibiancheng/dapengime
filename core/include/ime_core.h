@@ -28,6 +28,7 @@ typedef struct ImeCandidate {
     char  word[64];     /* UTF-8 编码的候选词 */
     float weight;       /* 最终权重（已合并用户词频），越大越靠前 */
     int   is_user;      /* 1 = 用户词频覆盖过 */
+    int   pinyin_len;   /* 选中该词应消耗的拼音字符数（ime_query_phrase 返回） */
 } ImeCandidate;
 
 /* 不透明引擎句柄 */
@@ -63,12 +64,14 @@ IME_API int ime_query(ImeEngine* eng,
                       int max_results,
                       ImeCandidate* out);
 
-/* 词组阶段查询：完美匹配优先 + 前缀匹配多字词按词频取前 3。
- *   用于输入法"先出词，再逐字"的第一阶段候选。
- *   pinyin : 完整输入拼音
+/* 分阶段候选查询：
+ *   在已输入拼音中找"最长的可完美匹配音节前缀"，先列该前缀的词，
+ *   再列同字数前缀词（最多 3 个），最后追加首音节的单字。
+ *   每个返回候选的 pinyin_len 表示选中后应消耗的拼音字符数。
+ *   pinyin : 当前剩余输入拼音
  *   out    : 调用者分配数组
  *   max    : 最多返回条数（建议 >= 6）
- * 返回实际条数。排序：完美匹配词在前，其后是前缀多字词（按权重）。
+ * 返回实际条数。
  */
 IME_API int ime_query_phrase(ImeEngine* eng,
                              const char* pinyin,

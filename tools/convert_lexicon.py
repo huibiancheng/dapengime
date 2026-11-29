@@ -118,19 +118,6 @@ def main():
     phrase_py = load_phrase_pinyin(phrase_py_path) if os.path.exists(phrase_py_path) else {}
     print(f'词级拼音表: {phrase_py_path} ({len(phrase_py)} 条)')
 
-    # large_pinyin.txt 按频率降序排列，行号即频率排名。
-    # 用排名给兜底词赋频率信号：开发(132603) > 开法(132900) > 慨发(149625)。
-    phrase_rank = {}
-    if os.path.exists(phrase_py_path):
-        with open(phrase_py_path, encoding='utf-8') as f:
-            for idx, line in enumerate(f):
-                line = line.strip()
-                if not line or line.startswith('#') or ':' not in line:
-                    continue
-                word = line.split(':', 1)[0]
-                if word not in phrase_rank:
-                    phrase_rank[word] = idx
-
     # 汉字常用度基线：统计每个字在词库词条里出现时的累计权重。
     # rime-essay 的单字频率不可靠（"页"频率为0，生僻字"倻"却有449），
     # 用"该字出现在多少高频词里"来修正单字权重，让常用字排在生僻字前。
@@ -141,6 +128,17 @@ def main():
         for ch in wd:
             if '\u4e00' <= ch <= '\u9fff':
                 char_word_weight[ch] += wt
+
+    # THUOCL 词条多为复合词（"软件开发/安全问题"），单独词本身常常缺权重。
+    # 统计二字子串在复合词里的累计权重，作为该二字词真实常用度的代理：
+    #   问题（出现在"安全问题/问题分析/…"）远高于 文体（只出现在"文体局"）。
+    # 注意：large_pinyin.txt 是按 Unicode 码点排序，不是频率排序，不能用行号当词频。
+    word_in_compound = defaultdict(float)
+    for (py, wd), wt in entries.items():
+        for i in range(len(wd) - 1):
+            sub = wd[i:i + 2]
+            if all('\u4e00' <= ch <= '\u9fff' for ch in sub):
+                word_in_compound[sub] += wt
 
     rime_total = 0
     rime_phrase = 0
@@ -191,11 +189,10 @@ def main():
                         weight = max(weight, baseline)
                 add(py_key, word, weight)
 
-    # 2.5. large_pinyin 全量词级拼音兜底：很多常用词（如"开发"）不在 THUOCL/rime
+    # 2.5. large_pinyin 全量词级拼音兜底：很多常用词（如"开发/问题"）不在 THUOCL/rime
     #      词频表里，但有准确的词级拼音。放在 rime 之后，只补缺、不覆盖已有词频。
-    #      兜底权重按组成字的"词内累计权重"计算：常用字组成的词(开发=开+发)
-    #      得高分，生僻字组成的词得低分。这样既不会让生僻词(vs 页)反超，
-    #      也不会让"开发"被低频生僻词"楷法"压过。
+    #      该文件按 Unicode 码点排序（不是频率），行号不能当词频用。
+    #      兜底权重 = 二字词在 THUOCL 复合词里的累计频率信号 + 字频基线。
     phrase_total = 0
     phrase_added = 0
     for word, py_key in phrase_py.items():
@@ -206,20 +203,21 @@ def main():
         phrase_total += 1
         key = (py_key, word)
         if key not in entries:
-            # 权重 = 词频排名信号 + 字频基线。
-            # large_pinyin 按频率降序，排名越靠前越高频：
-            #   开发(132603) > 开法(132900) > 慨发(149625)。
-            # 排名信号: log10(总行数-排名+1)*40，覆盖 300~150 区间；
-            # 字频基线: 常用字组成的词额外加权，避免生僻词反超。
-            rank = phrase_rank.get(word, len(phrase_rank))
-            rank_signal = math.log10(max(1, len(phrase_rank) - rank + 1)) * 40.0
+            # 权重 = 复合词频率信号 + 字频基线。
+            # 二字词用"在 THUOCL 复合词里出现的累计权重"当真实词频：
+            #   问题 >> 文体，开发 >> 开法，避免生僻词靠 Unicode 排序冒充高频。
+            # 字频基线只作次要修正，保证常用字组成的词不被生僻字反超。
+            compound = word_in_compound.get(word, 0.0) if len(word) == 2 else 0.0
+            # 系数取 100：让真实词频信号压过字频基线（~70~85），
+            # 使"问题(110→440)"稳居"文体(70→282)"与"优文(0)"之前。
+            compound_signal = math.log10(compound + 1) * 100.0
             chars = [c for c in word if '\u4e00' <= c <= '\u9fff']
             if chars:
                 avg_cww = sum(char_word_weight.get(c, 0.0) for c in chars) / len(chars)
                 char_bonus = math.log10(avg_cww + 1) * 15.0 if avg_cww > 0 else 0.0
             else:
                 char_bonus = 0.0
-            weight = rank_signal + char_bonus
+            weight = compound_signal + char_bonus
             add(py_key, word, weight)
             phrase_added += 1
 
