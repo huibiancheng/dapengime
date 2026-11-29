@@ -33,12 +33,15 @@ ime/
 ├── core/
 │   ├── include/ime_core.h      # C ABI 接口（跨平台唯一契约）
 │   ├── include/ime_fst.h       # FST 构建器与只读 reader (v2)
+│   ├── include/ime_config.h    # 用户配置：JSON 读取 + 跨平台数据目录
 │   └── src/
 │       ├── ime_fst.cpp         # DAWG 最小化 + mmap 加载 + 三种查询
 │       ├── ime_user_trie.cpp   # 用户词库：双数组 Trie + 快照/WAL
+│       ├── ime_config.cpp      # 极简 JSON 解析 + 默认值回落
 │       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
+│   ├── test_config.cpp         # 配置模块自检（默认值/坏文件/路径推导）
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
@@ -53,12 +56,18 @@ ime/
 │   ├── base.fst                # 压缩 FST 结构（6.7 MB）
 │   ├── keys.bin                # key -> 候选表偏移索引（5.5 MB）
 │   └── candidates.bin          # 候选词表（6.1 MB）
-└── platforms/windows/
+├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
     ├── test_tsf.cpp            # COM 冒烟测试（不注册系统输入法）
     ├── build_ts.bat            # MinGW 一键构建 + 生成安装脚本
     └── build/                  # 输出：ime_tsf.dll + 三个词典文件 + 安装脚本
+
+└── apps/settings/              # Flutter 设置页（Windows/Linux/macOS/Android/iOS）
+    ├── lib/src/config.dart     # 配置模型（与 ime_config.cpp 逐字段对应）
+    ├── lib/src/config_store.dart  # 路径推导 + JSON 读写
+    ├── lib/src/pages/          # 设置页 UI
+    └── build_windows.bat       # 构建并复制到 release/settings
 ```
 
 ## FST v2：为什么压缩率从 0% 提到 75.9%
@@ -146,6 +155,28 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 - 模糊命中按 `1 / (1 + d²)` 衰减（d=1→1/2, d=2→1/5, d=5→1/26），
   平方衰减保证"打错一个键"稳赢"高频但差得远"的词。
 
+## 用户配置（config.json）
+
+用户偏好由 Flutter 设置页（`apps/settings`）写入，输入法在**激活**和**重新获得焦点**时读取，
+所以改完设置切回编辑窗口就生效，不用重启进程或重切输入法。
+
+| 平台 | 路径 |
+|---|---|
+| Windows | `%LOCALAPPDATA%\DapengIme\config.json` |
+| macOS | `$HOME/Library/Application Support/dapengime/config.json` |
+| Linux | `$XDG_DATA_HOME/dapengime/config.json`（回退 `~/.local/share/dapengime`） |
+
+```json
+{ "version": 1, "candidates_per_page": 9, "page_prev_keys": ["Minus"], "page_next_keys": ["Equal"] }
+```
+
+- `candidates_per_page`：每页候选数，3–9（受数字键 1-9 限制），默认 9。候选窗宽度、页码分母都跟着变。
+- `page_prev_keys` / `page_next_keys`：翻页键的**中性键名**，不是虚拟键码——同一份配置能在
+  Windows / Linux / macOS 通用，各平台接入层自己映射（Windows 见 `tsf_ime.cpp` 的 `VkOfKeyName()`）。
+  默认 `-` / `=`，可选 `LeftBracket`/`RightBracket`、`Comma`/`Period`、`LeftArrow`/`RightArrow`。
+- `PageUp` / `PageDown` 始终可用，不吃配置。
+- 文件缺失、字段缺失、类型不对、JSON 损坏，一律回落默认值，不会让输入法起不来。
+
 ## 构建
 
 ### 方式一：纯 Python，从原始词库完整重建（当前可用）
@@ -214,6 +245,8 @@ TSF 外壳已实现：
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
+| 用户配置（候选数 / 翻页键 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
+| Flutter 设置页（五平台工程） | ✅ 代码完成，`analyze` 与 20 个测试全绿；Windows 出包需装 VS 的 C++ 工作负载 |
 
 ## 后续平台接入
 
@@ -223,3 +256,6 @@ TSF 外壳已实现：
 | Linux | Fcitx5 addon | C ABI 静态链接 |
 | Android | InputMethodService | JNI 加载 .so |
 | iOS | 键盘扩展 + App Group | C ABI / `@_silgen_name` |
+
+配置层已经跨平台：`core/src/ime_config.cpp` 负责路径与解析，Flutter 设置页一套代码覆盖五端，
+各平台接入层只要把 `ImeConfig` 读出来，管住候选窗的页大小和翻页键即可。
