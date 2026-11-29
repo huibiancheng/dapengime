@@ -117,7 +117,8 @@ build\test_setup.exe
                haibushi  → 海|不是  （2 段，胜过 海捕|是）
              每个候选带 pinyin_len 表示消耗的拼音数）
 
-空格 → 直接提交第一个候选，消耗 pinyin_len 个字符；
+空格 → 提交当前高亮的候选（未翻页时即第一个），消耗 pinyin_len 个字符；
+       翻页后高亮落在该页首格，所以"翻页 + 空格"提交的是当前页第一个；
        剩余拼音继续按"字数匹配优先"查询（如 youwenti → 有 → 问题）
 Tab  → 强制显示首音节单字；选完一个字后自动回到词组优先流程
 数字 1-9 → 选中候选 → ime_learn() → RequestEditSession(OP_COMMIT/UPDATE)
