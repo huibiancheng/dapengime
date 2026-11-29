@@ -21,6 +21,15 @@ static void print_candidates(const char* label, ImeEngine* eng,
     }
 }
 
+static void print_phrase(const char* py, ImeEngine* eng) {
+    ImeCandidate out[20];
+    int n = ime_query_phrase(eng, py, 20, out);
+    std::printf("\n[分阶段候选] 拼音='%s' -> %d 条\n", py, n);
+    for (int i = 0; i < n; ++i) {
+        std::printf("  %2d. %-12s w=%.2f\n", i + 1, out[i].word, out[i].weight);
+    }
+}
+
 static std::string read_line(const char* prompt) {
     std::printf("%s", prompt);
     std::string s;
@@ -48,6 +57,16 @@ int main(int argc, char** argv) {
     print_candidates("模糊 d=1", eng, "zhogwen", IME_QUERY_FUZZY, 1);
     print_candidates("模糊 d=1", eng, "xiexie", IME_QUERY_FUZZY, 1);
     print_candidates("模糊 d=2", eng, "zhongguoren", IME_QUERY_FUZZY, 2);
+
+    /* 分阶段候选：同字数词优先 + 追加单字列表 */
+    print_phrase("kaifa", eng);
+    print_phrase("zhongguo", eng);
+    print_phrase("ye", eng);
+    char syl[32][32];
+    int sn = ime_split_syllables("kaifa", syl, 32);
+    std::printf("\n[音节切分] kaifa -> %d:", sn);
+    for (int i = 0; i < sn; ++i) std::printf(" %s", syl[i]);
+    std::printf("\n");
 
     /* 验证用户词频覆盖 */
     std::printf("\n--- 学习：用户选择 '种' 作为 zhong 的候选 ---\n");

@@ -12,6 +12,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -300,9 +301,33 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     return n;
 }
 
+namespace {
+/* 拼音能否完整切成合法音节；能则填充 parts 并返回 true。
+ * 定义在后面与 SplitRec 一起实现，这里先声明给 ime_query_phrase 用。 */
+static bool SplitFull(const std::string& pinyin, std::vector<std::string>& parts);
+}
+
+static int Utf8CharCount(const std::string& s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;   /* 只数 UTF-8 首字节 */
+    }
+    return n;
+}
+
 IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                              int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
+
+    /* 词候选只取与"完美匹配字数"等长的词：输入两个音节就只显示二字词，
+       不出现"开发者"这类三字以上的词。拼音还没切完整时（如 kaif）不限制，
+       避免打字中途候选闪烁。单字候选另行追加在词候选之后。 */
+    std::vector<std::string> syllables;
+    bool full = SplitFull(pinyin, syllables);
+    int target_chars = full ? (int)syllables.size() : 0;
+    auto word_len_ok = [&](const char* word) {
+        return target_chars == 0 || Utf8CharCount(word) == target_chars;
+    };
 
     /* 用 PREFIX 查询拿全部候选：ime_query 内部已给精确拼音块的词加 boost 置顶。
        这样 kaifa→开发 会排在 楷法 前面，与逐字/普通查询保持一致。 */
@@ -320,19 +345,38 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
         return false;
     };
 
-    /* 1) 完美匹配词：按 PREFIX 结果的顺序（已 boost 置顶） */
+    std::unordered_set<std::string> seen;
     std::vector<ImeCandidate> result;
-    for (int i = 0; i < pn && (int)result.size() < max_results; ++i) {
-        if (is_exact(all[i].word)) result.push_back(all[i]);
+    auto append = [&](const ImeCandidate& c) {
+        if ((int)result.size() >= max_results) return;
+        if (!seen.insert(c.word).second) return;
+        result.push_back(c);
+    };
+
+    /* 1) 完美匹配词：按 PREFIX 结果的顺序（已 boost 置顶） */
+    for (int i = 0; i < pn; ++i) {
+        if (is_exact(all[i].word) && word_len_ok(all[i].word)) append(all[i]);
     }
 
-    /* 2) 前缀多字词（>1 汉字，非完美匹配）：按权重取前 3 */
-    int multi_added = 0;
-    for (int i = 0; i < pn && (int)result.size() < max_results && multi_added < 3; ++i) {
+    /* 2) 同字数的前缀词（非完美匹配）：按权重取前 3，排在完美匹配之后 */
+    int same_len_added = 0;
+    for (int i = 0; i < pn && same_len_added < 3; ++i) {
         if (is_exact(all[i].word)) continue;
-        if (std::strlen(all[i].word) <= 3) continue;  /* 单字跳过 */
-        result.push_back(all[i]);
-        ++multi_added;
+        if (target_chars <= 1) continue;              /* 单字走第 3 步 */
+        if (Utf8CharCount(all[i].word) != target_chars) continue;
+        append(all[i]);
+        ++same_len_added;
+    }
+
+    /* 3) 词候选后面追加单字列表：用第一个音节的精确查询，
+       例如 kaifa → 开发 / 开饭 … / 开 / 凯 / 慨 … */
+    if (full && !syllables.empty()) {
+        std::vector<ImeCandidate> first(256);
+        int fn = ime_query(eng, syllables[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
+        for (int i = 0; i < fn; ++i) {
+            if (Utf8CharCount(first[i].word) != 1) continue;
+            append(first[i]);
+        }
     }
 
     int n = (int)result.size();
@@ -384,6 +428,16 @@ static bool SplitRec(const std::string& s, size_t pos,
         cur.pop_back();
     }
     return false;
+}
+
+/* 若能完整切分成合法音节，返回 true 并填充 parts；否则 false。 */
+static bool SplitFull(const std::string& pinyin, std::vector<std::string>& parts) {
+    std::string clean;
+    for (char c : pinyin) {
+        if (c >= 'a' && c <= 'z') clean.push_back(c);
+    }
+    if (clean.empty()) return false;
+    return SplitRec(clean, 0, parts, 32);
 }
 
 }  // namespace
