@@ -1155,37 +1155,9 @@ void CTsfTextService::RefreshCandidates() {
                 }
             }
         }
-        /* 拼错纠正：整串打完却只拼出一屏单字，说明某个音节的字母打错/漏打
-           （fenghangling → 凤凰岭，真词是 fenghuangling）。
-           条件是"全是单字"：只要有一个词命中，就当用户没打错，不插手。
-           实测一次 0~30 us（正确输入直接返回，一个字节都不扫），
-           只在异常输入上付钱。 */
-        {
-            bool all_single = n > 0;
-            for (int j = 0; j < n && all_single; ++j) {
-                if (!IsSingleCharUtf8(buf[j].word)) all_single = false;
-            }
-            if (all_single && pinyin_.size() >= 4) {
-                ImeCandidate extra[16];
-                const int m = ime_query_correct(engine_, pinyin_.c_str(), 16, extra);
-                if (m > 0) {
-                    std::vector<ImeCandidate> merged;
-                    merged.reserve((size_t)n + m);
-                    auto push_unique = [&merged](const ImeCandidate& c) {
-                        for (const auto& d : merged) {
-                            if (std::strcmp(d.word, c.word) == 0) return;
-                        }
-                        merged.push_back(c);
-                    };
-                    /* 纠正出的整词压在单字前面：用户本来就想打这个词 */
-                    for (int i = 0; i < m; ++i) push_unique(extra[i]);
-                    for (int j = 0; j < n; ++j) push_unique(buf[j]);
-                    n = (int)merged.size();
-                    if (n > 256) n = 256;
-                    for (int i = 0; i < n; ++i) buf[i] = merged[i];
-                }
-            }
-        }
+        /* 拼错纠正放在 ime_query_phrase 里做（它知道"整串有没有被词吃干净"），
+           这里不再重复判断：全拼已经把纠正词排在候选最前，简拼/混拼若命中
+           词会再被提到前面。 */
         /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
         if (n == 0 && pinyin_.size() >= 3) {

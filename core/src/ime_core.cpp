@@ -731,6 +731,26 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
         result.push_back(c);
     };
 
+    /* 整串没有任何词把它完整吃掉时（封航只吃了前 8 个字母 fenghang，
+       末尾 ling 还悬着），多半是某个音节的字母打错/漏打了：按编辑距离找回
+       整词压到最前。正常输入不会进来——kaifa→开发(consume 5/5)、
+       nihao→你好(5/5)、xianzai→现在(7/7) 都算被完整覆盖。 */
+    {
+        const int total = (int)std::strlen(pinyin);
+        bool whole_covered = false;
+        for (const auto& c : words) {
+            if (c.pinyin_len == total && Utf8CharCount(c.word) >= 2) {
+                whole_covered = true;
+                break;
+            }
+        }
+        if (!whole_covered) {
+            ImeCandidate fixed[16];
+            const int fcn = ime_query_correct(eng, pinyin, 16, fixed);
+            for (int i = 0; i < fcn; ++i) append(fixed[i]);
+        }
+    }
+
     /* 置顶：匹配段的词 */
     for (const auto& c : words) append(c);
 
