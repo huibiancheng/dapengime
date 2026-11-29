@@ -898,8 +898,15 @@ const float kSentLowFreq   = 4.30f;   /* 二字词的可信词频下限（log10�
 const float kSentLowPen    = 1.20f;   /* 低于门槛时每 0.01 个 log10 罚 0.012 */
 const int   kSentTopW     = 24;      /* 每个区间最多取几条词 */
 const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
-const int   kSentStates   = 16;      /* 每个位置最多保留几个状态 */
+const int   kSentStates   = 20;      /* 每个位置最多保留几个状态 */
+const int   kSentPerWord  = 2;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
 const int   kSentMaxChars = 6;       /* 单个词最多 6 字 */
+/* 备选断句的分数门槛：比最优差超过这个分数就不给。
+   差 2 分以上基本是"硬凑出来的另一种切法"——jintianbangnizuodianshenme
+   的最优是「今天帮你做点什么」，第二名「今天帮你做的按什么」差 2.04，
+   属于靠 的/按 拼出来的病句。真歧义（这是/这时、吃饭吧/吃饭把）差值
+   都在 0.1~0.8，不会被这条挡掉。 */
+const float kSentAltMargin = 1.80f;
 
 /* s 能否恰好切成 n 个完整音节。带 (位置, 剩余个数) 记忆化：
    "xian" 既能当 1 个音节（先），也能当 2 个（西安），两个字数的词都合法，
@@ -938,9 +945,13 @@ struct SentState {
    1.35），不压住的话"几点了"会被拆成"给的按了"——因为"的"把分数拉满了。
    只罚这一类，不动"是/我/不"这些真能独立成词的高频字。 */
 bool IsCliticChar(const std::string& w) {
+    /* 只放"结构性附着成分"：的/了/着/地/得/们 几乎不独立成词，
+       而字频极高（的 5.35），不压住就会把句子拆散。
+       句末语气词（吧/吗/呢/啊…）不在这里——它们本来就在句尾，
+       再罚一次会和 IsTailParticle 的加分互相抵消，
+       实测「吃饭吧」就这样输给「吃饭把」。 */
     static const char* kClitics[] = {
-        "的", "了", "着", "地", "得", "们", "吧", "吗", "呢", "啊",
-        "呀", "哦", "嘛", "么", "咯", "啦",
+        "的", "了", "着", "地", "得", "们",
     };
     for (const char* c : kClitics) {
         if (w == c) return true;
@@ -1078,6 +1089,24 @@ namespace {
 /* 组句调试开关：设 DAPENG_SENT_DEBUG=1 打印每条边与汇总，调打分参数时用 */
 bool g_sent_debug = std::getenv("DAPENG_SENT_DEBUG") != nullptr;
 
+/* 只查词典（不含用户词库）的 log10 词频，查不到返回 -1。
+   为什么需要它：用户词库里每条词的权重被换成 100000+log(次数)，那是"排序用
+   的置顶常数"，原始词频被覆盖掉了。组句要按词频打分，就必须回词典拿原值——
+   否则凡是学过的单字（用户打字多了，常用字全被学一遍）都会变成同一个分数，
+   「是/时」「几/机」的差别消失，整句反而比不学还差（实测 86% → 67%）。 */
+float DictLogFreq(ImeEngine* eng, const std::string& key, const std::string& word) {
+    uint64_t value = 0;
+    if (!eng->fst.exact(key, &value)) return -1.0f;
+    float best = -1.0f;
+    eng->cand.for_each(value, [&](const char* w, uint16_t len, float wt) {
+        if (word.size() == (size_t)len &&
+            std::memcmp(w, word.data(), (size_t)len) == 0 && wt > best) {
+            best = wt;
+        }
+    });
+    return best < 0 ? -1.0f : best / 100.0f;
+}
+
 /* 一条解码结果：词序列 + 总分 */
 struct DecodedSentence {
     std::vector<std::string> words;
@@ -1130,8 +1159,24 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                 if (!CanSplitN(key, chars)) continue;
 
                 float w = buf[k].weight;
-                if (w > 10000.0f) w -= 10000.0f;      /* 去掉用户词置顶常数 */
-                const float wl = w / 100.0f;      /* log10(freq) */
+                /* 字典词的权重是 10000 + log10(词频)*100（所以普遍 >10000）；
+                   用户词额外带 +100000 的置顶常数。判"学过"必须用 50000 这条线，
+                   用 10000 会把整本字典都当成用户词。 */
+                const bool learned = w > 50000.0f;
+                float wl;
+                if (learned) {
+                    /* 用户词的 100000+ 是排序常数，不是词频，当词频用会变成 900 分，
+                       "今天帮你做点什么"会输给"今天帮你做的按什么"（的/按 都被学过）。
+                       所以回词典取原始词频，取不到（纯自造词）才给中性值。 */
+                    float dw = DictLogFreq(eng, key, buf[k].word);
+                    if (dw < 0) dw = (chars >= 2) ? 4.30f : 4.00f;
+                    else dw += 0.20f;      /* 学过 = 用户常用，给一点点加成 */
+                    wl = dw;
+                } else {
+                    if (w > 10000.0f) w -= 10000.0f;   /* 去掉精确命中的置顶常数 */
+                    wl = w / 100.0f;                   /* log10(freq) */
+                }
+                if (wl > 6.00f) wl = 6.00f;           /* 字典最高频词约 5.5，再高是异常值 */
                 float uni = wl - kSentSegCost + kSentLenBonus * (chars - 1);
                 if (chars == 1) {
                     uni -= kSentSinglePen;
@@ -1154,32 +1199,44 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                                  i, j, buf[k].word, (double)w, chars, (double)uni);
                 }
 
-                /* 每个前词状态试一次，留分最高的；上下文加分就在这里生效 */
-                float best = -1e30f;
-                int best_ps = -1;
+                /* 前驱取前 kSentPerWord 条，而不是只取最优的那一条。
+                   只留最优前驱，K-best 就只能"换最后一个词"：zheshiwodezeren
+                   的「这是我的责任」和「这时我的责任」结尾都是「责任」，
+                   选最优前驱后只留下「这时」，另一条被无声删掉。 */
+                std::vector<std::pair<float, int>> tops;
+                tops.reserve(dp[i].size());
                 for (int ps = 0; ps < (int)dp[i].size(); ++ps) {
                     float sc = dp[i][ps].score + uni;
                     if (dp[i][ps].word_id >= 0) {
                         sc += ContextBonus(eng, pool_word[dp[i][ps].word_id],
                                            buf[k].word);
                     }
-                    if (sc > best) { best = sc; best_ps = ps; }
+                    tops.push_back(std::make_pair(sc, ps));
                 }
+                const size_t take = std::min(tops.size(), (size_t)kSentPerWord);
+                std::partial_sort(tops.begin(), tops.begin() + take, tops.end(),
+                                  [](const std::pair<float, int>& a,
+                                     const std::pair<float, int>& b) {
+                                      return a.first > b.first;
+                                  });
 
-                /* 插入 dp[j]：同一个词只留最优前词，位置状态数截断 */
                 std::vector<SentState>& vec = dp[j];
-                bool replaced = false;
-                for (auto& st : vec) {
-                    if (st.word_id == wid) {
-                        if (best > st.score) {
-                            st.score = best;
-                            st.prev_state = best_ps;
-                        }
-                        replaced = true;
-                        break;
+                for (size_t t = 0; t < take; ++t) {
+                    const float sc = tops[t].first;
+                    const int ps = tops[t].second;
+                    /* 每个词最多留 kSentPerWord 条（同词不同前驱），超了替换最差的 */
+                    int same = 0, worst = -1;
+                    for (int s = 0; s < (int)vec.size(); ++s) {
+                        if (vec[s].word_id != wid) continue;
+                        ++same;
+                        if (worst < 0 || vec[s].score < vec[worst].score) worst = s;
+                    }
+                    if (same < kSentPerWord) {
+                        vec.push_back(SentState{sc, wid, i, ps});
+                    } else if (worst >= 0 && sc > vec[worst].score) {
+                        vec[worst] = SentState{sc, wid, i, ps};
                     }
                 }
-                if (!replaced) vec.push_back(SentState{best, wid, i, best_ps});
                 if ((int)vec.size() > kSentStates) {
                     std::partial_sort(vec.begin(), vec.begin() + kSentStates, vec.end(),
                                       [](const SentState& a, const SentState& b) {
@@ -1194,10 +1251,11 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
 
     if (dp[L].empty()) return false;
 
-    /* K-best：dp[L] 的每个状态是一种结尾，各自回溯一条完整路径。
-       这样"这是我的责任"和"这时我的责任"能同时出现在候选里，
-       用户翻页就能选另一种断句，不必重打。 */
-    std::unordered_set<std::string> seen;
+    /* 同一个句子可能有多种切分（做点什么 = 整词，也可以 做|点|什么），
+       文本相同就该只留一条，而且要留**分数最高**的那条。
+       原来按"先到先留"去重，先遍历到的往往是分数更低的那一种，
+       于是「今天帮你坐垫什么」赢了「今天帮你做点什么」。 */
+    std::unordered_map<std::string, size_t> seen;
     std::vector<DecodedSentence> cands;
     for (int e = 0; e < (int)dp[L].size(); ++e) {
         std::vector<int> path;
@@ -1229,12 +1287,17 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
             d.words.push_back(pool_word[wid]);
             joined += pool_word[wid];
         }
-        if (!seen.insert(joined).second) continue;
+        auto it = seen.find(joined);
+        if (it != seen.end()) {
+            if (d.score > cands[it->second].score) cands[it->second] = d;
+            continue;
+        }
         if (g_sent_debug) {
             std::fprintf(stderr, "  path score=%.2f :", (double)d.score);
             for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
             std::fprintf(stderr, "\n");
         }
+        seen.emplace(joined, cands.size());
         cands.push_back(d);
     }
     if (cands.empty()) return false;
@@ -1243,6 +1306,15 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
               [](const DecodedSentence& a, const DecodedSentence& b) {
                   return a.score > b.score;
               });
+    /* 丢掉明显更差的断句：留着只会让候选窗里塞满病句，用户还得一条条看 */
+    if (!cands.empty()) {
+        size_t keep = 1;
+        while (keep < cands.size() &&
+               cands[0].score - cands[keep].score <= kSentAltMargin) {
+            ++keep;
+        }
+        cands.resize(keep);
+    }
     if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize(max_paths);
     out->swap(cands);
     return true;
@@ -1259,13 +1331,18 @@ IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
     }
 
     std::vector<DecodedSentence> cands;
-    if (!DecodeSentence(eng, s, max_results, &cands)) return 0;
+    /* 多要几条：下面会过滤掉 3 字以下的短句，不预留余地会把好候选顶掉 */
+    if (!DecodeSentence(eng, s, max_results + 4, &cands)) return 0;
 
     int n = 0;
     for (const auto& c : cands) {
         std::string joined;
         for (const auto& w : c.words) joined += w;
         if (joined.size() >= sizeof(out[0].word)) continue;
+        /* 少于 3 个字不叫句子：wukai 会被解成「舞慨」这种两个字的东西，
+           它一插到候选最前就把词组路径辛苦排好的「五开」挤到后面去了。
+           两个字以内的输入，词组候选本来就够用，不需要整句。 */
+        if (Utf8CharCount(joined) < 3) continue;
         std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
         out[n].word[sizeof(out[n].word) - 1] = '\0';
         out[n].weight = c.score;
