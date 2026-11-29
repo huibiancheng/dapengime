@@ -144,6 +144,27 @@ static void DeleteFileSafe(const std::wstring& path) {
     MoveFileExW(path.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
+/* 覆盖文件：TSF DLL 被 explorer/msedge 等进程常驻加载，CopyFile 会失败。
+ * Windows 允许重命名已加载的 DLL（只是不能改写其内容），
+ * 所以策略是：先直接覆盖；失败则把旧文件改名 .old 再放新的，
+ * 旧文件标记重启后删除。新 DLL 立即对随后启动的进程生效。 */
+static bool ReplaceFileSafe(const std::wstring& src, const std::wstring& dst) {
+    SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+
+    std::wstring old = dst + L".old";
+    DeleteFileW(old.c_str());                 /* 清掉上次的残留 */
+    if (MoveFileW(dst.c_str(), old.c_str())) {
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            /* 新文件就位，旧 DLL 重启后再删（此刻可能仍被占用） */
+            MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            return true;
+        }
+        MoveFileW(old.c_str(), dst.c_str());  /* 复制失败，回滚 */
+    }
+    return false;
+}
+
 static bool CallDllEntry(const std::wstring& dll, const char* export_name) {
     HMODULE h = LoadLibraryW(dll.c_str());
     if (!h) return false;
@@ -189,8 +210,7 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
         std::wstring src = src_dir + name;
         std::wstring dst = dst_dir + name;
         if (_wcsicmp(src.c_str(), dst.c_str()) == 0) continue;
-        SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
-        if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return false;
+        if (!ReplaceFileSafe(src, dst)) return false;
     }
 
     std::wstring dll = dst_dir + L"ime_tsf.dll";
@@ -213,7 +233,10 @@ static bool DoUninstall() {
     if (DirExists(dst_dir)) {
         std::wstring dll = dst_dir + L"ime_tsf.dll";
         if (FileExists(dll)) CallDllEntry(dll, "DllUnregisterServer");
-        for (const wchar_t* name : kPayload) DeleteFileSafe(dst_dir + name);
+        for (const wchar_t* name : kPayload) {
+            DeleteFileSafe(dst_dir + name);
+            DeleteFileSafe(dst_dir + name + L".old");   /* 重启替换留下的旧 DLL */
+        }
         DeleteFileSafe(dst_dir + L"user.txt");
         RemoveDirectoryW(dst_dir.c_str());
     }

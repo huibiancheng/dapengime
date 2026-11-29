@@ -228,9 +228,13 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     std::string py(pinyin);
     std::vector<ime::QueryResult> hits;
 
+    /* 精确匹配的候选块偏移：前缀/模糊查询时用它给完全匹配的词加权置顶。
+       例：输入 kaifa，精确键 kaifa(开发) 应排在 kaifazhe(开发者) 之前。 */
+    uint64_t exact_value = 0;
+    bool has_exact = eng->fst.exact(py, &exact_value);
+
     if (mode == IME_QUERY_EXACT) {
-        uint64_t v = 0;
-        if (eng->fst.exact(py, &v)) hits.push_back({ v, 0 });
+        if (has_exact) hits.push_back({ exact_value, 0 });
     } else if (mode == IME_QUERY_FUZZY) {
         eng->fst.fuzzy(py, max_edit, &hits);
     } else {
@@ -251,9 +255,13 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         if (mode == IME_QUERY_FUZZY && hit.edit_dist > 0) {
             decay = 1.0f / (1.0f + (float)hit.edit_dist);
         }
+        /* 来自精确拼音块的候选：加一个大常数置顶。
+           用 e.weight 本身不加常数，而是靠这个 boost，保证
+           "开发"(kaifa 精确) 排在 "开发者"(kaifazhe 前缀) 前面。 */
+        bool from_exact = has_exact && hit.value == exact_value;
         for (const auto& e : entries) {
             auto it = merged.find(e.word);
-            float w = e.weight * decay;
+            float w = e.weight * decay + (from_exact ? 10000.0f : 0.0f);
             if (it == merged.end()) {
                 merged[e.word] = { w, 0 };
             } else if (w > it->second.weight) {
