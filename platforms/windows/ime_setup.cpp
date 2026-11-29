@@ -409,8 +409,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         s = g_wiz;
         s->hwnd = hwnd;
         SetFonts(s);
-        s->hInstall   = AddControl(s, L"Button", L"安装 (I)", ID_BTN_INSTALL, 60, 175, 160, 40, BS_DEFPUSHBUTTON);
-        s->hUninstall = AddControl(s, L"Button", L"卸载 (U)", ID_BTN_UNINSTALL, 250, 175, 160, 40, 0);
+        /* 安装/卸载按钮放在正文 Static 下方，避免被正文区域遮挡 */
+        s->hInstall   = AddControl(s, L"Button", L"安装 (I)", ID_BTN_INSTALL, 60, 240, 160, 40, BS_DEFPUSHBUTTON);
+        s->hUninstall = AddControl(s, L"Button", L"卸载 (U)", ID_BTN_UNINSTALL, 250, 240, 160, 40, 0);
         s->hEdit      = AddControl(s, L"Edit", L"", ID_EDIT, 40, 155, 350, 24, WS_BORDER | ES_AUTOHSCROLL);
         s->hBrowse    = AddControl(s, L"Button", L"浏览...", ID_BROWSE, 400, 155, 90, 24, 0);
         s->hProgress  = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
