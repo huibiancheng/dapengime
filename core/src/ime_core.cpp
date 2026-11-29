@@ -1,5 +1,6 @@
 #include "ime_core.h"
 #include "ime_fst.h"
+#include "ime_syllables.h"
 
 #include <algorithm>
 #include <cmath>
@@ -295,6 +296,120 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         out[i].word[sizeof(out[i].word) - 1] = '\0';
         out[i].weight = vec[i].second.weight;
         out[i].is_user = vec[i].second.is_user;
+    }
+    return n;
+}
+
+IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
+                             int max_results, ImeCandidate* out) {
+    if (!eng || !pinyin || !out || max_results <= 0) return 0;
+
+    /* 用 PREFIX 查询拿全部候选：ime_query 内部已给精确拼音块的词加 boost 置顶。
+       这样 kaifa→开发 会排在 楷法 前面，与逐字/普通查询保持一致。 */
+    std::vector<ImeCandidate> all(512);
+    int pn = ime_query(eng, pinyin, IME_QUERY_PREFIX, 0, 512, all.data());
+
+    /* 用 EXACT 确定"哪些词属于完美匹配"（完整拼音直接对应） */
+    std::vector<ImeCandidate> exact_buf(256);
+    int en = ime_query(eng, pinyin, IME_QUERY_EXACT, 0, 256, exact_buf.data());
+    std::vector<std::string> exact_words;
+    for (int i = 0; i < en; ++i) exact_words.push_back(exact_buf[i].word);
+
+    auto is_exact = [&](const char* w) {
+        for (const auto& ew : exact_words) if (ew == w) return true;
+        return false;
+    };
+
+    /* 1) 完美匹配词：按 PREFIX 结果的顺序（已 boost 置顶） */
+    std::vector<ImeCandidate> result;
+    for (int i = 0; i < pn && (int)result.size() < max_results; ++i) {
+        if (is_exact(all[i].word)) result.push_back(all[i]);
+    }
+
+    /* 2) 前缀多字词（>1 汉字，非完美匹配）：按权重取前 3 */
+    int multi_added = 0;
+    for (int i = 0; i < pn && (int)result.size() < max_results && multi_added < 3; ++i) {
+        if (is_exact(all[i].word)) continue;
+        if (std::strlen(all[i].word) <= 3) continue;  /* 单字跳过 */
+        result.push_back(all[i]);
+        ++multi_added;
+    }
+
+    int n = (int)result.size();
+    for (int i = 0; i < n; ++i) out[i] = result[i];
+    return n;
+}
+
+namespace {
+
+/* 音节表按长度降序排列，贪心最长匹配时优先尝试长音节 */
+struct SyllableIndex {
+    std::vector<std::string> by_len;  /* 所有音节，构建时按长度降序 */
+    SyllableIndex() {
+        by_len.assign(kImeSyllables, kImeSyllables + kImeSyllableCount);
+        std::sort(by_len.begin(), by_len.end(),
+                  [](const std::string& a, const std::string& b) {
+                      if (a.size() != b.size()) return a.size() > b.size();
+                      return a < b;
+                  });
+    }
+    /* 判断 s[0..len) 是否为合法音节 */
+    static bool IsSyllable(const std::string& s, size_t pos, size_t len) {
+        for (int i = 0; i < kImeSyllableCount; ++i) {
+            const char* sy = kImeSyllables[i];
+            if (std::strlen(sy) == len && s.compare(pos, len, sy) == 0) return true;
+        }
+        return false;
+    }
+};
+
+static const SyllableIndex& GetSyllableIndex() {
+    static SyllableIndex idx;
+    return idx;
+}
+
+/* 回溯切分：pos 为当前位置，尝试所有合法音节前缀，递归切剩余串。
+ * 成功返回 true 并填充 out；失败返回 false。*/
+static bool SplitRec(const std::string& s, size_t pos,
+                     std::vector<std::string>& cur, int max_count) {
+    if (pos >= s.size()) return true;
+    if ((int)cur.size() >= max_count) return false;
+    const SyllableIndex& idx = GetSyllableIndex();
+    /* 按长度降序尝试（最长匹配优先） */
+    for (size_t len = 6; len >= 1; --len) {
+        if (pos + len > s.size()) continue;
+        if (!SyllableIndex::IsSyllable(s, pos, len)) continue;
+        cur.push_back(s.substr(pos, len));
+        if (SplitRec(s, pos + len, cur, max_count)) return true;
+        cur.pop_back();
+    }
+    return false;
+}
+
+}  // namespace
+
+IME_API int ime_split_syllables(const char* pinyin,
+                                char out[][32], int max_syllables) {
+    if (!pinyin || !out || max_syllables <= 0) return 0;
+    std::string s(pinyin);
+    /* 只保留 a-z，过滤非字母 */
+    std::string clean;
+    for (char c : s) if (c >= 'a' && c <= 'z') clean.push_back(c);
+    if (clean.empty()) return 0;
+
+    std::vector<std::string> parts;
+    if (!SplitRec(clean, 0, parts, max_syllables)) {
+        /* 完全无法切分：把整串作为一个音节返回，交给调用方兜底 */
+        if (max_syllables >= 1) {
+            std::strncpy(out[0], clean.c_str(), 31);
+            out[0][31] = '\0';
+        }
+        return 1;
+    }
+    int n = (int)parts.size();
+    for (int i = 0; i < n; ++i) {
+        std::strncpy(out[i], parts[i].c_str(), 31);
+        out[i][31] = '\0';
     }
     return n;
 }

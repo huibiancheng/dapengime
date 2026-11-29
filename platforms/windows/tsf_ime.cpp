@@ -211,7 +211,9 @@ private:
     void UpdateCaretRect(TfEditCookie ec);
     bool ShouldEatKey(WPARAM wp) const;
     void CommitCurrent();
+    void EnterCharStage();
     void CancelComposition();
+    void ResetCompositionState();
 
 private:
     volatile LONG ref_;
@@ -222,6 +224,13 @@ private:
     DWORD thread_cookie_;
     bool activated_;
     bool composing_;
+
+    /* 分阶段候选：STAGE_PHRASE 先出词，空格/Tab 进 STAGE_CHAR 逐字选 */
+    enum Stage { STAGE_PHRASE = 0, STAGE_CHAR = 1 };
+    Stage stage_;
+    std::vector<std::string> syllables_;   /* 逐字阶段：切分出的音节 */
+    int syllable_idx_;                     /* 当前音节索引 */
+    std::string committed_prefix_;         /* 逐字阶段：已选字（已固化到 composition 前缀） */
 
     ImeEngine* engine_;
     std::string pinyin_;
@@ -238,6 +247,7 @@ CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
+      stage_(STAGE_PHRASE), syllable_idx_(0),
       candidate_hwnd_(nullptr), cell_width_(60) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
@@ -358,8 +368,7 @@ STDMETHODIMP CTsfTextService::Deactivate() {
 
     activated_ = false;
     composing_ = false;
-    pinyin_.clear();
-    candidates_.clear();
+    ResetCompositionState();
     return S_OK;
 }
 
@@ -382,7 +391,8 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
     if (IsLetterKey(wp)) return true;          /* 未组成时开始拼音，组成时追加 */
     if (!composing_) return false;
     if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
-        wp == VK_SPACE || wp == VK_UP || wp == VK_DOWN ||
+        wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
+        wp == VK_UP || wp == VK_DOWN ||
         wp == VK_LEFT || wp == VK_RIGHT ||
         wp == VK_OEM_MINUS || wp == VK_OEM_PLUS ||   /* - / = 翻页 */
         (wp >= '0' && wp <= '9')) {
@@ -426,8 +436,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     }
 
     if (IsLetterKey(wp)) {
+        /* 逐字阶段：拼音已固定切分，字母键不再追加（忽略） */
+        if (stage_ == STAGE_CHAR) return S_OK;
         if (pinyin_.size() < 32) {
             pinyin_.push_back((char)(wp - 'A' + 'a'));
+            /* 拼音变化即重置回词组阶段 */
+            stage_ = STAGE_PHRASE;
             RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
             RefreshCandidates();
         }
@@ -436,10 +450,27 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     switch (wp) {
     case VK_BACK:
-        if (pinyin_.empty()) {
+        if (stage_ == STAGE_CHAR && syllable_idx_ > 0) {
+            /* 逐字阶段：回退一个已选字，回到上一个音节 */
+            --syllable_idx_;
+            if (!committed_prefix_.empty()) {
+                /* 去掉 UTF-8 最后一个字（汉字 3 字节） */
+                size_t sz = committed_prefix_.size();
+                size_t cut = sz >= 3 ? sz - 3 : 0;
+                committed_prefix_.erase(cut);
+            }
+            std::string rest;
+            for (size_t i = syllable_idx_; i < syllables_.size(); ++i) rest += syllables_[i];
+            pinyin_ = rest;
+            selected_ = 0;
+            page_ = 0;
+            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + rest).c_str()));
+            RefreshCandidates();
+        } else if (pinyin_.empty()) {
             CancelComposition();
         } else {
             pinyin_.pop_back();
+            stage_ = STAGE_PHRASE;
             if (pinyin_.empty()) {
                 CancelComposition();
             } else {
@@ -470,9 +501,22 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     case VK_OEM_PLUS:           /* = 下一页 */
         if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
-    case VK_RETURN:
+    case VK_TAB:
+        /* Tab 进入逐字阶段（无候选时不响应） */
+        if (stage_ == STAGE_PHRASE) EnterCharStage();
+        break;
     case VK_SPACE:
-        CommitCurrent();
+        /* 词组阶段空格 → 进入逐字；逐字阶段空格 → 提交当前字 */
+        if (stage_ == STAGE_PHRASE) EnterCharStage();
+        else CommitCurrent();
+        break;
+    case VK_RETURN:
+        /* 回车：词组阶段提交整词；逐字阶段提交已选字串 */
+        if (stage_ == STAGE_CHAR && !committed_prefix_.empty()) {
+            RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
+        } else {
+            CommitCurrent();
+        }
         break;
     case VK_ESCAPE:
         CancelComposition();
@@ -508,9 +552,7 @@ STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfCompositi
         composition_ = nullptr;
     }
     composing_ = false;
-    pinyin_.clear();
-    candidates_.clear();
-    page_ = 0;
+    ResetCompositionState();
     HideCandidate();
     return S_OK;
 }
@@ -581,8 +623,7 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const
         comp->EndComposition(ec);
         comp->Release();
         composing_ = false;
-        pinyin_.clear();
-        candidates_.clear();
+        ResetCompositionState();
         HideCandidate();
         return S_OK;
     }
@@ -598,8 +639,7 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const
         comp->EndComposition(ec);
         comp->Release();
         composing_ = false;
-        pinyin_.clear();
-        candidates_.clear();
+        ResetCompositionState();
         HideCandidate();
         return S_OK;
     }
@@ -632,10 +672,21 @@ void CTsfTextService::RefreshCandidates() {
     page_ = 0;
     if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
 
-    /* 查询上限放宽到 256：像 ye/kaifa 这类拼音候选远超 24 个，
-       之前 24 的上限会把"页"(第25) 等常用字直接截掉。 */
+    int n = 0;
     ImeCandidate buf[256];
-    int n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_PREFIX, 0, 256, buf);
+    if (stage_ == STAGE_CHAR && syllable_idx_ < (int)syllables_.size()) {
+        /* 逐字阶段：当前音节的单字候选（EXACT，只取单字） */
+        n = ime_query(engine_, syllables_[syllable_idx_].c_str(), IME_QUERY_EXACT, 0, 256, buf);
+        /* 过滤掉多字词，只留单字（UTF-8 汉字 3 字节） */
+        int m = 0;
+        for (int i = 0; i < n; ++i) {
+            if (std::strlen(buf[i].word) <= 3) buf[m++] = buf[i];
+        }
+        n = m;
+    } else {
+        /* 词组阶段：完美匹配 + top3 前缀多字词 */
+        n = ime_query_phrase(engine_, pinyin_.c_str(), 256, buf);
+    }
     if (n > 0) candidates_.assign(buf, buf + n);
     if (candidates_.empty()) { HideCandidate(); return; }
     ShowCandidate();
@@ -645,12 +696,63 @@ void CTsfTextService::CommitCurrent() {
     if (candidates_.empty()) return;
     if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
     std::string word = candidates_[selected_].word;
+
+    if (stage_ == STAGE_CHAR && syllable_idx_ < (int)syllables_.size()) {
+        /* 逐字阶段：把选中的字固化到 composition 前缀，学习该音节的词频 */
+        ime_learn(engine_, syllables_[syllable_idx_].c_str(), word.c_str(), 1.0f);
+        committed_prefix_ += word;
+        ++syllable_idx_;
+
+        if (syllable_idx_ < (int)syllables_.size()) {
+            /* 还有音节：composition 文本 = 已选字 + 剩余拼音，继续逐字 */
+            std::string rest;
+            for (size_t i = syllable_idx_; i < syllables_.size(); ++i) rest += syllables_[i];
+            pinyin_ = rest;
+            selected_ = 0;
+            page_ = 0;
+            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + rest).c_str()));
+            RefreshCandidates();
+        } else {
+            /* 最后一个字：提交整个 composition（已选字串） */
+            RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
+        }
+        return;
+    }
+
+    /* 词组阶段：正常提交整词 */
     ime_learn(engine_, pinyin_.c_str(), word.c_str(), 1.0f);
     RequestEdit(OP_COMMIT, Utf8ToWide(word.c_str()));
 }
 
+void CTsfTextService::EnterCharStage() {
+    /* 从词组阶段进入逐字阶段：切分拼音，显示第一个音节的候选 */
+    if (stage_ == STAGE_CHAR) return;
+    char syl[32][32];
+    int n = ime_split_syllables(pinyin_.c_str(), syl, 32);
+    if (n <= 0) return;
+    syllables_.clear();
+    for (int i = 0; i < n; ++i) syllables_.push_back(syl[i]);
+    syllable_idx_ = 0;
+    committed_prefix_.clear();
+    stage_ = STAGE_CHAR;
+    selected_ = 0;
+    page_ = 0;
+    RefreshCandidates();
+}
+
 void CTsfTextService::CancelComposition() {
     RequestEdit(OP_CANCEL, std::wstring());
+}
+
+void CTsfTextService::ResetCompositionState() {
+    stage_ = STAGE_PHRASE;
+    syllables_.clear();
+    committed_prefix_.clear();
+    syllable_idx_ = 0;
+    pinyin_.clear();
+    candidates_.clear();
+    selected_ = 0;
+    page_ = 0;
 }
 
 /* 横排候选窗尺寸：一行显示当前页最多 kPageSize 个候选。

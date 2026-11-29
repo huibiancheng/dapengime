@@ -63,6 +63,28 @@ IME_API int ime_query(ImeEngine* eng,
                       int max_results,
                       ImeCandidate* out);
 
+/* 词组阶段查询：完美匹配优先 + 前缀匹配多字词按词频取前 3。
+ *   用于输入法"先出词，再逐字"的第一阶段候选。
+ *   pinyin : 完整输入拼音
+ *   out    : 调用者分配数组
+ *   max    : 最多返回条数（建议 >= 6）
+ * 返回实际条数。排序：完美匹配词在前，其后是前缀多字词（按权重）。
+ */
+IME_API int ime_query_phrase(ImeEngine* eng,
+                             const char* pinyin,
+                             int max_results,
+                             ImeCandidate* out);
+
+/* 切分拼音流为音节序列（逐字选字用）
+ *   pinyin      : 连续拼音（ASCII，如 "zhongguo"）
+ *   out         : 调用者分配的字符串数组，每个元素拷贝一个音节（需 >=32 字节）
+ *   max_syllables : out 最多容纳多少个音节
+ * 返回实际切出的音节数。贪心最长匹配 + 回溯，处理 xian→xian 与 xi+an 歧义。
+ */
+IME_API int ime_split_syllables(const char* pinyin,
+                                char out[][32],
+                                int max_syllables);
+
 /*
  * 学习：用户选择了某个候选词，累加词频
  *   delta : 通常传 1.0f
