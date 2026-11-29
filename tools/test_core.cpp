@@ -26,8 +26,27 @@ static void print_phrase(const char* py, ImeEngine* eng) {
     int n = ime_query_phrase(eng, py, 20, out);
     std::printf("\n[分阶段候选] 拼音='%s' -> %d 条\n", py, n);
     for (int i = 0; i < n; ++i) {
-        std::printf("  %2d. %-12s w=%.2f\n", i + 1, out[i].word, out[i].weight);
+        std::printf("  %2d. %-12s w=%.2f plen=%d\n",
+                    i + 1, out[i].word, out[i].weight, out[i].pinyin_len);
     }
+}
+
+/* 模拟 TSF 的连续提交：每次取第一个候选，按 pinyin_len 消费剩余拼音 */
+static void simulate(const char* py, ImeEngine* eng) {
+    std::string rest(py), committed;
+    std::printf("\n[连续提交模拟] %s\n", py);
+    for (int step = 0; step < 12 && !rest.empty(); ++step) {
+        ImeCandidate out[32];
+        int n = ime_query_phrase(eng, rest.c_str(), 32, out);
+        if (n <= 0) { std::printf("  无候选，剩余=%s\n", rest.c_str()); break; }
+        int used = out[0].pinyin_len > 0 ? out[0].pinyin_len : (int)rest.size();
+        if (used > (int)rest.size()) used = (int)rest.size();
+        std::printf("  第%d次: 剩余=%-16s 选=%-8s plen=%d\n",
+                    step + 1, rest.c_str(), out[0].word, used);
+        committed += out[0].word;
+        rest = rest.substr(used);
+    }
+    std::printf("  => %s\n", committed.c_str());
 }
 
 static std::string read_line(const char* prompt) {
@@ -62,6 +81,12 @@ int main(int argc, char** argv) {
     print_phrase("kaifa", eng);
     print_phrase("zhongguo", eng);
     print_phrase("ye", eng);
+    print_phrase("youwenti", eng);       /* 无整串完美匹配 → you 的单字 */
+    print_phrase("wenti", eng);          /* 剩余拼音 → 问题 完美匹配 */
+    print_phrase("yiranyouwenti", eng);  /* 前缀 yiran 完美匹配 → 依然 等 */
+    simulate("youwenti", eng);
+    simulate("yiranyouwenti", eng);
+    simulate("zhongguo", eng);
     char syl[32][32];
     int sn = ime_split_syllables("kaifa", syl, 32);
     std::printf("\n[音节切分] kaifa -> %d:", sn);
