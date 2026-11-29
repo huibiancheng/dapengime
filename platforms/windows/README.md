@@ -94,7 +94,7 @@ build\test_setup.exe
 
 1. 从注册表读回安装目录
 2. **先注销 TSF**（在 DLL 还在时调用 `DllUnregisterServer`）— 补上了之前漏掉的 `UnregisterCategory` 5 个类别，并关闭语言 profile 启用状态
-3. 删除所有 DLL、词典、用户词频 `user.txt`
+3. 删除所有 DLL、词典；用户词频需手动删 `%LOCALAPPDATA%\DapengIme\`
 4. 若文件被占用（输入法正在运行）则标记重启后删除（`MOVEFILE_DELAY_UNTIL_REBOOT`），保证最终干净
 5. 删除 `HKCU\Software\Microsoft\CTF` 下按 CLSID 缓存的 TSF 残留
 6. 删除 Uninstall 注册表项，并清理早期版本遗留文件
@@ -124,7 +124,14 @@ Back → 回退上次选中的词，把消耗的拼音还回来
 Esc / 焦点丢失 → RequestEditSession(OP_CANCEL) → SetText("") → EndComposition
 ```
 
-用户词频写在 DLL 同目录的 `user.txt`（UTF-8 文本，每行 `拼音<TAB>词<TAB>次数`）。没有网络、账号、遥测。
+用户词频写在 `%LOCALAPPDATA%\DapengIme\` 下，由双数组 Trie（DAT）承载：
+
+- `user.dat`：快照，`[header][DatUnit×cap][Entry×n][词池]`，加载后直接可用
+- `user.txt`：WAL，每行 `拼音<TAB>词<TAB>次数`，沿用旧格式
+- 启动时「快照 + 重放 WAL」；累积 2000 条日志后自动整理成新快照并清空 WAL
+- 改权重只改 `Entry.count` 一个 float，O(1)，不需要重建结构
+
+没有网络、账号、遥测。
 
 ## 已知限制
 

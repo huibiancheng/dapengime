@@ -302,13 +302,28 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     thread_mgr_->AddRef();
     client_id_ = tid;
 
-    /* 打开本地词典；文件放在 DLL 同目录 */
+    /* 词典是只读资源，放 DLL 同目录；用户词库要可写，
+       放 %LOCALAPPDATA%\DapengIme（Program Files 下普通用户没有写权限） */
     std::wstring dir;
     GetModuleDir(&dir);
     std::wstring fst = dir + L"base.fst";
     std::wstring keys = dir + L"keys.bin";
     std::wstring cand = dir + L"candidates.bin";
-    std::wstring user = dir + L"user.txt";
+
+    std::wstring user_dir;
+    {
+        wchar_t env[MAX_PATH] = {0};
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            user_dir = env;
+            user_dir += L"\\DapengIme";
+            CreateDirectoryW(user_dir.c_str(), nullptr);
+            user_dir += L"\\";
+        } else {
+            user_dir = dir;
+        }
+    }
+    std::wstring user = user_dir + L"user.txt";
 
     int wlen = WideCharToMultiByte(CP_ACP, 0, fst.c_str(), -1, nullptr, 0, nullptr, nullptr);
     std::string fst_a((size_t)wlen, '\0');

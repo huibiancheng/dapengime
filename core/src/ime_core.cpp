@@ -1,6 +1,7 @@
 #include "ime_core.h"
 #include "ime_fst.h"
 #include "ime_syllables.h"
+#include "ime_user_trie.h"
 
 #include <algorithm>
 #include <cmath>
@@ -143,41 +144,6 @@ std::vector<CandEntry> CandTable::get(uint64_t offset) const {
     return out;
 }
 
-/* ------------------------------------------------------------------ */
-/* 用户词频：本地 UTF-8 文本，每行 "拼音<TAB>词<TAB>次数"                */
-/* ------------------------------------------------------------------ */
-
-typedef std::unordered_map<std::string, std::unordered_map<std::string, float>>
-    UserDict;
-
-bool load_user_dict(const char* path, UserDict* dict) {
-    if (!path) return true;
-    std::ifstream f(path);
-    if (!f) return true;   /* 不存在是正常的 */
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        std::istringstream ss(line);
-        std::string py, word, cnt;
-        if (!std::getline(ss, py, '\t')) continue;
-        if (!std::getline(ss, word, '\t')) continue;
-        if (!std::getline(ss, cnt, '\t')) continue;
-        float c = std::atof(cnt.c_str());
-        if (c <= 0) continue;
-        (*dict)[py][word] += c;
-    }
-    return true;
-}
-
-bool append_user_record(const char* path, const std::string& py,
-                        const std::string& word, float delta) {
-    if (!path) return false;
-    std::ofstream f(path, std::ios::app);
-    if (!f) return false;
-    f << py << "\t" << word << "\t" << delta << "\n";
-    return f.good();
-}
-
 /* 用户权重：大常数 + log(1+count)，确保用户选过的词稳定置顶 */
 float user_boost(float count) {
     return 100000.0f + std::log(1.0f + count);
@@ -192,10 +158,23 @@ float user_boost(float count) {
 struct ImeEngine {
     ime::FstReader fst;
     CandTable cand;
-    UserDict user;
+    ime::UserTrie user;
     std::string user_path;
+    std::string user_dat;
     bool has_user_path = false;
 };
+
+namespace {
+/* user.txt → 同目录同名的 user.dat 快照，原 txt 直接当 WAL 用，零迁移 */
+std::string DatPathOf(const std::string& user_path) {
+    size_t dot = user_path.find_last_of('.');
+    size_t sep = user_path.find_last_of("\\/");
+    if (dot != std::string::npos && (sep == std::string::npos || dot > sep)) {
+        return user_path.substr(0, dot) + ".dat";
+    }
+    return user_path + ".dat";
+}
+}  // namespace
 
 extern "C" {
 
@@ -217,7 +196,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     if (user_path) {
         eng->user_path = user_path;
         eng->has_user_path = true;
-        load_user_dict(user_path, &eng->user);
+        eng->user_dat = DatPathOf(eng->user_path);
+        eng->user.Open(eng->user_dat, eng->user_path);
     }
     return eng;
 }
@@ -272,11 +252,19 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         }
     }
 
-    /* 用户词频覆盖（按完整拼音键查） */
-    auto uit = eng->user.find(py);
-    if (uit != eng->user.end()) {
-        for (const auto& kv : uit->second) {
-            merged[kv.first] = { user_boost(kv.second), 1 };
+    /* 用户词：精确命中必出；前缀模式下把用户学过的词也纳入补全 */
+    {
+        std::vector<ime::UserHit> uh;
+        eng->user.Exact(py, uh);
+        if (mode == IME_QUERY_PREFIX) {
+            eng->user.Prefix(py, uh);
+        }
+        for (const auto& h : uh) {
+            float w = user_boost(h.count);
+            auto it = merged.find(h.word);
+            if (it == merged.end() || w > it->second.weight) {
+                merged[h.word] = { w, 1 };
+            }
         }
     }
 
@@ -506,10 +494,7 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
-    eng->user[py][w] += delta;
-    if (eng->has_user_path) {
-        append_user_record(eng->user_path.c_str(), py, w, delta);
-    }
+    eng->user.Add(py, w, delta);
 }
 
 IME_API const char* ime_last_error(void) {
