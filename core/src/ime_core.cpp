@@ -986,6 +986,89 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
     return n;
 }
 
+IME_API int ime_query_correct(ImeEngine* eng, const char* input,
+                              int max_results, ImeCandidate* out) {
+    if (!eng || !input || !out || max_results <= 0) return 0;
+    const std::string py(input);
+    if (py.size() < 4 || py.size() > 32) return 0;
+    for (char c : py) {
+        if (c < 'a' || c > 'z') return 0;
+    }
+
+    /* 整串已经是词典里的键（词或字都有）：没打错，纠正只会添乱 */
+    uint64_t exact_off = 0;
+    if (eng->fst.exact(py, &exact_off)) {
+        bool has_any = false;
+        eng->cand.for_each(exact_off, [&](const char*, uint16_t, float) {
+            has_any = true;
+        });
+        if (has_any) return 0;
+    }
+
+    /* 切音节，同时判断"这是打错了字"还是"还在打字"：
+       - 全部单位都是完整音节      → 打错（fenghangling：三个音节都对，就是漏了 u）
+       - 末尾单位不完整但它不是任何音节的前缀 → 打错（beijng 的 jng、renmmin 的 mmin）
+       - 末尾单位是音节前缀（fenghangl 的 l 可以长成 ling）→ 还在打字，不纠正 */
+    std::vector<std::string> units;
+    SplitUnits(py, units);
+    if (units.size() < 2 || units.size() > 6) return 0;
+    for (size_t i = 0; i < units.size(); ++i) {
+        if (IsWholeSyllable(units[i])) continue;
+        if (i + 1 != units.size()) return 0;      /* 只有末尾允许不完整 */
+        std::vector<std::string> expand;
+        ExpandPartialSyllable(units[i], expand);
+        if (!expand.empty()) return 0;            /* 能长大 = 正在输入 */
+    }
+    const int want_chars = (int)units.size();
+
+    struct Pick { std::string word; float weight; int dist; };
+    std::vector<Pick> picked;
+    /* 距离从 1 递进：d=1 覆盖"漏打/多打/打错一个字母"（实测 8~35 us），
+       d=2 覆盖"错两个字母 / 相邻两键换位"（0.1~0.5 ms），
+       d=3 只在完全打不出东西时兜底（1~3 ms）。前一级有结果就不再往下试。 */
+    for (int k = 1; k <= 3 && picked.empty(); ++k) {
+        std::vector<ime::QueryResult> hits;
+        eng->fst.fuzzy(py, k, &hits);
+        for (const auto& h : hits) {
+            float d = (float)h.edit_dist;
+            float decay = 1.0f / (1.0f + d * d);
+            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
+                /* 词的字数必须等于音节数：3 音节只收 3 字词。
+                   少了这条，fenghangling 会被"分光镜/凤凰亭"这类 2~3 字杂项塞满。 */
+                int chars = 0;
+                for (uint16_t i = 0; i < len; ++i) {
+                    if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
+                }
+                if (chars != want_chars) return;
+                picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist });
+            });
+        }
+    }
+    if (picked.empty()) return 0;
+
+    /* 距离近的优先；同距离按衰减后权重。同词只留最强的一条。 */
+    std::sort(picked.begin(), picked.end(), [](const Pick& a, const Pick& b) {
+        if (a.dist != b.dist) return a.dist < b.dist;
+        if (a.weight != b.weight) return a.weight > b.weight;
+        return a.word < b.word;
+    });
+    std::unordered_set<std::string> seen;
+    int n = 0;
+    for (const auto& p : picked) {
+        if (n >= max_results) break;
+        if (!seen.insert(p.word).second) continue;
+        size_t len = std::min(p.word.size(), sizeof(out[n].word) - 1);
+        std::memcpy(out[n].word, p.word.data(), len);
+        out[n].word[len] = '\0';
+        out[n].weight = p.weight;
+        out[n].is_user = 0;
+        /* 纠正命中是"整词"：选中后吃掉整串输入 */
+        out[n].pinyin_len = (int)py.size();
+        ++n;
+    }
+    return n;
+}
+
 IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
