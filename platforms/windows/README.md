@@ -181,7 +181,7 @@ TSF 外壳在 `Activate()` 和 `OnSetFocus(TRUE)` 时读取——改完设置切
 
 **修复**：双击 `platforms\windows\repair_ime_display.bat`。它只改 HKCU，
 不需要管理员权限：补回 `Enable=1`、`ShowStatus=1`，然后重启 ctfmon。
-如果任务栏仍未恢复，注销重登一次。
+如果任务栏仍未恢复，先看下一节的"只剩一个输入法"，再考虑注销重登。
 
 **已内置自愈**：`RegisterTsf()`（安装/自注册时）和 `CTsfTextService::Activate()`
 （每次激活时）都会调用 `EnsureUserProfileEnabled()`，发现这两处被改坏就补回，
@@ -193,6 +193,61 @@ TSF 外壳在 `Activate()` 和 `OnSetFocus(TRUE)` 时读取——改完设置切
 reg query "HKCU\Software\Microsoft\CTF\LangBar" /v ShowStatus
 reg query "HKCU\Software\Microsoft\CTF\TIP\{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}\LanguageProfile\0x00000804\{8B1F4D62-7C3A-4E59-B0D1-6F2A3C4D5E90}" /v Enable
 ```
+
+如果这两个值都已经是 1、任务栏却还是空的，那多半不是注册表被改坏，
+而是**系统里只剩一个输入法**——见下一节。
+
+## 切换输入法 / 热键按了没反应
+
+**症状**：Win+Space、Ctrl+Shift、Alt+Shift 全都没反应，任务栏右下角也看不到输入法指示器，
+但输入法其实已经装好、能打字。
+
+**原因**：Windows 的"切换输入法"是**在一个列表里的多个输入法之间轮换**，
+列表来源是 `HKCU\Control Panel\International\User Profile\<语言>`。
+删掉微软拼音后，简体中文下只剩大鹏输入法**一个**条目，于是：
+
+1. 热键没有第二个目标可切，系统直接忽略按键；
+2. 输入指示器没有"可切换状态"可表达，干脆不显示。
+
+所以这不是装没装上的问题，而是"只有一个输入法"在 Windows 里等于隐形。
+（`ShowStatus=1`、profile `Enable=1` 都只能让它"存在"，不能让它"显示"。）
+
+**确认**（`InputMethodTips` 只有 1 条就是本症）：
+
+```powershell
+Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag; $_.InputMethodTips }
+```
+
+**修复**：给中文加一个"美式键盘"作为第二输入法（打英文、输密码用，不干扰中文候选）：
+
+```powershell
+$l  = Get-WinUserLanguageList
+$zh = $l | Where-Object { $_.LanguageTag -eq 'zh-Hans-CN' }
+if ($zh.InputMethodTips -notcontains '0409:00000409') {
+    $zh.InputMethodTips.Add('0409:00000409')
+    Set-WinUserLanguageList $l -Force
+}
+```
+
+等价的鼠标路径：设置 → 时间和语言 → 语言和区域 → 中文(简体，中国) → `…` → 添加键盘 → 美式键盘。
+加完立刻生效：Win+Space 弹出列表、任务栏显示"中/英"指示器。
+
+**常用热键**：
+
+| 热键 | 作用 |
+|---|---|
+| Win+Space | 输入法列表，按住 Win 连按 Space 轮换（只有一个输入法时无效） |
+| Ctrl+Shift | 在输入语言之间切换（同一语言内多个键盘时也用它） |
+| Alt+Shift | 切换键盘布局，Win11 多数情况与 Ctrl+Shift 等价 |
+| Win+Space → 方向键 | 列表打开后可用方向键选，Enter 确认 |
+
+改热键：设置 → 时间和语言 → 输入 → 高级键盘设置 → 输入语言热键。
+
+**关于中文/英文模式**：大鹏输入法目前**没有内部中英模式**（没有微软拼音那种 Shift 切换），
+要打英文就 Win+Space 切到美式键盘；在中文候选状态下按 `Enter` 也能把
+"已选中文 + 剩余拼音"原样上屏（例如选"有"再打 `wenti` 回车 → `有wenti`）。
+
+**撤销**：设置里删掉"美式键盘"，或 `$zh.InputMethodTips.Remove('0409:00000409')` 后重新 `Set-WinUserLanguageList`。
 
 ## 已知限制
 
