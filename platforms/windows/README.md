@@ -18,6 +18,7 @@ Windows 输入法通过 **TSF (Text Services Framework)** 接入。核心是一�
 | TSF 注册 | `ITfInputProcessorProfiles::Register/AddLanguageProfile/EnableLanguageProfile` + `ITfCategoryMgr::RegisterCategory` |
 | 托盘菜单 | 独立进程 `dapeng_tray.exe`（Shell_NotifyIcon）：右键「配置/打开配置目录/开机自启/关于/退出」 |
 | 多音字 | 571 个多音字全读音入库（`data/polyphone.txt`），打 `tan` 能出「弹」 |
+| 简拼 | 只打声母也出词：`nh`→你好、`zg`→中国、`wsm`→为什么（`data/abbrev.bin` 独立索引，缺文件自动降级为全拼） |
 
 没有实现 `ITfThreadMgrEventSink` / `ITfTextEditSink` / `ITfCandidateListUIElement`：当前原型用自绘窗口代替 TSF 候选 UI，焦点丢失时只隐藏候选窗，不主动取消 composition。这些不影响基本打字，但属于后续需要补齐的健壮性特性。
 

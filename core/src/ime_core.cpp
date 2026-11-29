@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <new>
 #include <sstream>
 #include <string_view>
@@ -154,6 +155,129 @@ float user_boost(float count) {
     return 100000.0f + std::log(1.0f + count);
 }
 
+/* ------------------------------------------------------------------ */
+/* 简拼索引：声母串 -> 词（nh -> 你好），由 tools/build_abbrev.py 生成    */
+/*                                                                     */
+/* 文件布局：                                                           */
+/*   [u32 magic 'ABBR'][u32 count][u32 offsets[count]]  按 key 字典序     */
+/*   块: [u16 keylen][key][u32 n][ n x {u16 len, word, f32 weight} ]    */
+/* ------------------------------------------------------------------ */
+
+static const uint32_t kAbbrevMagic = 0x52424241u;  // 'ABBR'
+
+class AbbrevTable {
+public:
+    bool open(const char* path);
+    /* 返回词条块偏移（指向 n），没找到返回 false */
+    bool find(const std::string& key, uint64_t* out_offset) const;
+    bool valid() const { return base_ != nullptr && count_ > 0; }
+    void for_each(uint64_t offset, const std::function<void(const char*, uint16_t, float)>& fn) const;
+    ~AbbrevTable();
+
+private:
+    const char* key_at(uint32_t i, uint16_t* len) const;
+
+    const void* base_ = nullptr;
+    size_t size_ = 0;
+    bool owns_ = false;
+    uint32_t count_ = 0;
+    const uint32_t* offsets_ = nullptr;
+};
+
+bool AbbrevTable::open(const char* path) {
+#ifdef _WIN32
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 8) { CloseHandle(file); return false; }
+    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!map) return false;
+    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(map);
+    if (!base) return false;
+    base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
+#else
+    int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 8) { ::close(fd); return false; }
+    size_ = (size_t)st.st_size;
+    void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (base == MAP_FAILED) return false;
+    base_ = base; owns_ = true;
+#endif
+    const uint32_t* head = (const uint32_t*)base_;
+    if (head[0] != kAbbrevMagic) return false;
+    count_ = head[1];
+    if (size_ < 8 + (size_t)count_ * 4) return false;
+    offsets_ = head + 2;
+    return true;
+}
+
+AbbrevTable::~AbbrevTable() {
+    if (base_ && owns_) {
+#ifdef _WIN32
+        UnmapViewOfFile(base_);
+#else
+        munmap((void*)base_, size_);
+#endif
+    }
+}
+
+const char* AbbrevTable::key_at(uint32_t i, uint16_t* len) const {
+    const char* base = (const char*)base_;
+    uint64_t off = offsets_[i];
+    if (off + 2 > size_) { *len = 0; return nullptr; }
+    uint16_t n = 0;
+    std::memcpy(&n, base + off, 2);
+    if (off + 2 + n > size_) { *len = 0; return nullptr; }
+    *len = n;
+    return base + off + 2;
+}
+
+bool AbbrevTable::find(const std::string& key, uint64_t* out_offset) const {
+    if (!valid() || key.empty() || key.size() > 64) return false;
+    uint32_t lo = 0, hi = count_;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        uint16_t len = 0;
+        const char* k = key_at(mid, &len);
+        if (!k) return false;
+        int cmp = key.compare(0, std::string::npos, k, len);
+        if (cmp == 0) {
+            *out_offset = offsets_[mid] + 2 + len;  /* 指向候选条数 n */
+            return true;
+        }
+        if (cmp < 0) hi = mid; else lo = mid + 1;
+    }
+    return false;
+}
+
+void AbbrevTable::for_each(uint64_t offset,
+                           const std::function<void(const char*, uint16_t, float)>& fn) const {
+    const char* base = (const char*)base_;
+    const char* end = base + size_;
+    if (base + offset > end - 4) return;
+    uint32_t n = 0;
+    std::memcpy(&n, base + offset, 4);
+    if (n > 10000) return;
+    const char* q = base + offset + 4;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (q + 2 > end) return;
+        uint16_t len = 0;
+        std::memcpy(&len, q, 2);
+        q += 2;
+        if (q + len + 4 > end) return;
+        float w = 0.0f;
+        std::memcpy(&w, q + len, 4);
+        fn(q, len, w);
+        q += len + 4;
+    }
+}
+
 }  // namespace
 
 /* =================================================================== */
@@ -163,6 +287,7 @@ float user_boost(float count) {
 struct ImeEngine {
     ime::FstReader fst;
     CandTable cand;
+    AbbrevTable abbrev;      /* 简拼索引，缺文件时 valid()=false，功能自动关闭 */
     ime::UserTrie user;
     std::string user_path;
     std::string user_dat;
@@ -178,6 +303,14 @@ std::string DatPathOf(const std::string& user_path) {
         return user_path.substr(0, dot) + ".dat";
     }
     return user_path + ".dat";
+}
+
+/* 简拼索引与候选表同目录，固定叫 abbrev.bin —— 不需要改打开参数 */
+std::string AbbrevPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "abbrev.bin";
+    return p.substr(0, sep + 1) + "abbrev.bin";
 }
 }  // namespace
 
@@ -204,7 +337,76 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         eng->user_dat = DatPathOf(eng->user_path);
         eng->user.Open(eng->user_dat, eng->user_path);
     }
+    /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
+    eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     return eng;
+}
+
+IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
+                             int max_results, ImeCandidate* out) {
+    if (!eng || !abbrev || !out || max_results <= 0) return 0;
+    std::string key(abbrev);
+    if (key.size() < 2 || key.size() > 12) return 0;
+    for (char c : key) {
+        if (c < 'a' || c > 'z') return 0;   /* 简拼只认纯小写声母串 */
+    }
+
+    struct Merged {
+        float weight;
+        int is_user;
+        int chars;
+    };
+    std::unordered_map<std::string, Merged> merged;
+
+    uint64_t off = 0;
+    if (eng->abbrev.find(key, &off)) {
+        eng->abbrev.for_each(off, [&](const char* w, uint16_t len, float wt) {
+            std::string word(w, len);
+            int chars = 0;
+            for (unsigned char c : word) if ((c & 0xC0) != 0x80) ++chars;
+            auto it = merged.find(word);
+            if (it == merged.end() || wt > it->second.weight) {
+                merged[word] = Merged{ wt, 0, chars };
+            }
+        });
+    }
+
+    /* 简拼学过的词（选过"你好"就会记在键 nh 下）同样置顶 */
+    {
+        std::vector<ime::UserHit> uh;
+        eng->user.Exact(key, uh);
+        for (const auto& h : uh) {
+            float w = user_boost(h.count);
+            int chars = 0;
+            for (unsigned char c : h.word) if ((c & 0xC0) != 0x80) ++chars;
+            auto it = merged.find(h.word);
+            if (it == merged.end() || w > it->second.weight) {
+                merged[h.word] = Merged{ w, 1, chars };
+            }
+        }
+    }
+
+    /* 输入几个字母就消耗几个字母：候选的字数即消耗量，
+       打 nhma 时 你好(2) 之后还能继续拼 吗(ma) */
+    std::vector<std::pair<std::string, Merged>> vec(merged.begin(), merged.end());
+    int n = (int)std::min((size_t)max_results, vec.size());
+    std::partial_sort(vec.begin(), vec.begin() + n, vec.end(),
+                      [](const std::pair<std::string, Merged>& a,
+                         const std::pair<std::string, Merged>& b) {
+                          if (a.second.weight != b.second.weight)
+                              return a.second.weight > b.second.weight;
+                          return a.first < b.first;
+                      });
+    for (int i = 0; i < n; ++i) {
+        const std::string& word = vec[i].first;
+        size_t len = std::min(word.size(), sizeof(out[i].word) - 1);
+        std::memcpy(out[i].word, word.data(), len);
+        out[i].word[len] = '\0';
+        out[i].weight = vec[i].second.weight;
+        out[i].is_user = vec[i].second.is_user;
+        out[i].pinyin_len = vec[i].second.chars;
+    }
+    return n;
 }
 
 IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,

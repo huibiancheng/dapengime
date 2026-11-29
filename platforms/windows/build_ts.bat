@@ -70,6 +70,7 @@ echo [4/5] Copying dictionaries...
 copy /Y "%ROOT%\data\base.fst"       "%PKG%\base.fst"       >nul
 copy /Y "%ROOT%\data\keys.bin"       "%PKG%\keys.bin"       >nul
 copy /Y "%ROOT%\data\candidates.bin" "%PKG%\candidates.bin" >nul
+if exist "%ROOT%\data\abbrev.bin" copy /Y "%ROOT%\data\abbrev.bin" "%PKG%\abbrev.bin" >nul
 copy /Y "%OUT%\ime_tsf.dll"          "%PKG%\ime_tsf.dll"    >nul
 
 echo [5/5] Creating launchers...

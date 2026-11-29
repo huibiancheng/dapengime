@@ -161,6 +161,16 @@ static bool IsSingleCharUtf8(const std::string& s) {
     return n == 1;
 }
 
+/* 是否可能是简拼（只打了声母）：纯小写字母、2~12 个。
+   单字母不查——一个字母当声母能对上成千上万个词，只会污染首屏。 */
+static bool IsAbbrevInput(const std::string& s) {
+    if (s.size() < 2 || s.size() > 12) return false;
+    for (char c : s) {
+        if (c < 'a' || c > 'z') return false;
+    }
+    return true;
+}
+
 static std::wstring Utf8ToWide(const char* s) {
     if (!s || !*s) return std::wstring();
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
@@ -1071,6 +1081,41 @@ void CTsfTextService::RefreshCandidates() {
     } else {
         /* 默认：最长完美匹配前缀的词优先，再追加单字 */
         n = ime_query_phrase(engine_, pinyin_.c_str(), 256, buf);
+        /* 简拼：整串只打了声母（nh → 你好、zg → 中国）。
+           只在整串拼音基本没命中时才补（n < 4）：全拼已经给出半屏候选时，
+           "ma" 追加「民膏/马鞍」这种简拼噪声只会碍事；而 "nh" 这种根本不是
+           合法拼音的输入，全拼必然 0 条，简拼就是唯一来源。 */
+        if (IsAbbrevInput(pinyin_) && n < 4) {
+            ImeCandidate extra[64];
+            const int m = ime_query_abbrev(engine_, pinyin_.c_str(), 64, extra);
+            if (m > 0) {
+                /* 全拼只凑出几个单字（"sh" → 是/说/上）时，声母对应的词
+                   （上海/时候/生活）才是用户想要的，放前面；否则全拼结果在前 */
+                bool all_single = n > 0;
+                for (int j = 0; j < n && all_single; ++j) {
+                    if (!IsSingleCharUtf8(buf[j].word)) all_single = false;
+                }
+                const bool abbr_first = (n == 0) || all_single;
+                std::vector<ImeCandidate> merged;
+                merged.reserve((size_t)n + m);
+                auto push_unique = [&merged](const ImeCandidate& c) {
+                    for (const auto& d : merged) {
+                        if (std::strcmp(d.word, c.word) == 0) return;
+                    }
+                    merged.push_back(c);
+                };
+                if (abbr_first) {
+                    for (int i = 0; i < m; ++i) push_unique(extra[i]);
+                    for (int j = 0; j < n; ++j) push_unique(buf[j]);
+                } else {
+                    for (int j = 0; j < n; ++j) push_unique(buf[j]);
+                    for (int i = 0; i < m; ++i) push_unique(extra[i]);
+                }
+                n = (int)merged.size();
+                if (n > 256) n = 256;
+                for (int i = 0; i < n; ++i) buf[i] = merged[i];
+            }
+        }
         /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
         if (n == 0 && pinyin_.size() >= 3) {
