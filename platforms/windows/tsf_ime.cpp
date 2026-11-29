@@ -52,6 +52,52 @@ DEFINE_GUID(GUID_TFCAT_TIPCAP_UIELEMENTENABLED_LOCAL,
     0x49d2f9cf, 0x1f5e, 0x11d7, 0xa6, 0xd3, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c);
 
 static const wchar_t* kClsidString = L"{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}";
+static const wchar_t* kProfileString = L"{8B1F4D62-7C3A-4E59-B0D1-6F2A3C4D5E90}";
+
+/* ------------------------------------------------------------------ */
+/* 注册自愈                                                            */
+/* ------------------------------------------------------------------ */
+
+/* 若 HKCU 下某 DWORD 不等于 want 就写进去；已经正确则不碰。
+   返回 true 表示这次真的写盘了。 */
+static bool EnsureRegDword(HKEY root, const wchar_t* subkey, const wchar_t* name, DWORD want) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(root, subkey, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE,
+                        nullptr, &hk, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD cur = 0, sz = sizeof(cur), type = 0;
+    bool need = true;
+    if (RegQueryValueExW(hk, name, nullptr, &type, (BYTE*)&cur, &sz) == ERROR_SUCCESS &&
+        type == REG_DWORD && cur == want) {
+        need = false;
+    }
+    bool wrote = false;
+    if (need) {
+        wrote = RegSetValueExW(hk, name, 0, REG_DWORD,
+                               (const BYTE*)&want, sizeof(want)) == ERROR_SUCCESS;
+    }
+    RegCloseKey(hk);
+    return wrote;
+}
+
+/* 在"语言"设置里删除其他输入法（例如卸掉微软拼音）时，Windows 会重建用户
+   输入法配置：把 HKCU\Software\Microsoft\CTF\TIP 下所有"每用户启用"记录
+   清空，还会把 LangBar\ShowStatus 置 0。结果是本输入法在注册表里存在、
+   但被判定为未启用，任务栏的输入法指示器就整片消失——用户表现为
+   "删了微软拼音之后，大鹏输入法在任务栏里没了"。
+
+   这里补两处，且只在状态不对时才写：
+     1) 本 profile 的 Enable = 1（每用户启用标志，TSF 靠它决定是否列出）
+     2) 输入指示器被关掉时重新打开（ShowStatus = 1）
+   注册（安装）时调一次；每次 Activate 再兜一次，因为用户完全可能在装完
+   之后才去删别的输入法。 */
+static void EnsureUserProfileEnabled() {
+    std::wstring prof = std::wstring(L"Software\\Microsoft\\CTF\\TIP\\") + kClsidString +
+                        L"\\LanguageProfile\\0x00000804\\" + kProfileString;
+    EnsureRegDword(HKEY_CURRENT_USER, prof.c_str(), L"Enable", 1);
+    EnsureRegDword(HKEY_CURRENT_USER, L"Software\\Microsoft\\CTF\\LangBar", L"ShowStatus", 1);
+}
 
 /* 显示名：中文系统显示"大鹏输入法"，英文系统显示"dapeng" */
 static const wchar_t* DisplayName() {
@@ -315,6 +361,10 @@ STDMETHODIMP_(ULONG) CTsfTextService::Release() {
 STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     if (!ptim) return E_INVALIDARG;
     if (activated_) return S_OK;
+
+    /* 每次激活都自查一次启用状态。用户可能在安装之后才去删别的输入法，
+       那种操作会把这里的 Enable 一起清掉，下次切回来就再也切不进来。 */
+    EnsureUserProfileEnabled();
 
     thread_mgr_ = ptim;
     thread_mgr_->AddRef();
@@ -1275,6 +1325,10 @@ static HRESULT RegisterTsf() {
     }
 
     CoUninitialize();
+
+    /* 注册完再自查一遍：有些机器上 AddLanguageProfile 只写了 HKLM，
+       每用户的 Enable 需要单独落盘，否则装完任务栏仍不显示。 */
+    EnsureUserProfileEnabled();
     return hr;
 }
 
