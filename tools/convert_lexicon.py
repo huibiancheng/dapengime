@@ -21,13 +21,18 @@ import unicodedata
 from collections import defaultdict
 
 TONE_MAP = str.maketrans(
-    'āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ',
-    'aaaaeeeeiiiioooouuuuvvvv'
+    'āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü',
+    'aaaaeeeeiiiioooouuuuvvvvv'
 )
 
 
 def strip_tone(s):
-    """去声调符号, ü->v"""
+    """去声调符号, ü->v
+
+    注意 ü 单独出现（不带调，如 lüe / nüe）也要转：早期只映射了带调的
+    ǖǘǚǜ，结果 1102 个含「略/虐」的词键留在字典里是 lüe/nüe，
+    用户按 lve/nve 永远查不到。
+    """
     return s.translate(TONE_MAP).lower()
 
 

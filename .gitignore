@@ -1,0 +1,9 @@
+# 构建产物与临时文件
+data/*.old
+platforms/windows/build/*.o
+platforms/windows/assets/_*.png
+
+# Flutter 设置程序的运行时（27MB，由 apps/settings/build_windows.bat 现场生成）
+platforms/windows/release/settings/
+apps/settings/build/
+apps/settings/.dart_tool/

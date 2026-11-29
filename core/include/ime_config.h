@@ -18,7 +18,8 @@
  *     "version": 1,
  *     "candidates_per_page": 9,
  *     "page_prev_keys": ["Minus"],
- *     "page_next_keys": ["Equal"]
+ *     "page_next_keys": ["Equal"],
+ *     "fullwidth_punct": true
  *   }
  *
  * 键名用"中性名"而不是 VK 码，平台层自己映射，这样同一份配置能跨系统：
@@ -41,6 +42,7 @@ typedef struct ImeConfig {
     int  candidates_per_page;                  /* 每页候选数 */
     char page_prev_keys[IME_CONFIG_MAX_KEYS];  /* 逗号分隔的键名，如 "Minus" */
     char page_next_keys[IME_CONFIG_MAX_KEYS];  /* 逗号分隔的键名，如 "Equal" */
+    int  fullwidth_punct;                      /* 1 = 中文模式下标点自动转全角（默认） */
 } ImeConfig;
 
 /* 填默认值：9 个候选、- / = 翻页 */

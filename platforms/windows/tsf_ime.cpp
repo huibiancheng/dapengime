@@ -206,7 +206,8 @@ enum EditOp {
     OP_START = 1,
     OP_UPDATE,
     OP_COMMIT,
-    OP_CANCEL
+    OP_CANCEL,
+    OP_INSERT      /* 没有组成、直接往光标处插文本（全角标点用） */
 };
 
 class CEditSession : public ITfEditSession {
@@ -313,6 +314,8 @@ private:
     bool IsPagePrevKey(WPARAM wp) const;
     bool IsPageNextKey(WPARAM wp) const;
     void CommitCurrent();
+    /* 提交当前候选，并把 tail（全角标点）紧跟其后一起上屏 */
+    void CommitCurrentWithTail(const std::wstring& tail);
     void EnterCharStage();
     void CancelComposition();
     void ResetCompositionState();
@@ -333,6 +336,9 @@ private:
     /* 模糊模式：按 ` 切换，用编辑距离 <=3 在整本词典里找只差几个字母的词，
        用于"手滑打错键"（nihap → 你好）。选完一个词后自动退出。 */
     bool fuzzy_mode_;
+    /* 引号成对交替：true = 下一次出左引号 */
+    bool dquote_open_;
+    bool squote_open_;
     std::string committed_prefix_;         /* 已选字，保留在 composition 前缀 */
     std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音) */
 
@@ -360,6 +366,7 @@ CTsfTextService::CTsfTextService()
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
       page_size_(IME_PAGE_SIZE_DEFAULT),
       stage_(STAGE_PHRASE), fuzzy_mode_(false),
+      dquote_open_(false), squote_open_(false),
       candidate_hwnd_(nullptr), cell_width_(60), langbar_(nullptr) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
@@ -643,9 +650,83 @@ bool CTsfTextService::IsPageNextKey(WPARAM wp) const {
     return ListHasVk(cfg_.page_next_keys, wp);
 }
 
+/* ------------------------------------------------------------------ */
+/* 中文标点：中文模式下按 , . ; : ? ! 等直接出全角                      */
+/* ------------------------------------------------------------------ */
+
+static bool ShiftDown() {
+    return (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+}
+
+/* 需要转全角的键（VK_OEM_3 ` 无 Shift 时留给模糊搜索，不在此列） */
+static bool IsPunctVk(WPARAM wp) {
+    switch (wp) {
+    case VK_OEM_COMMA: case VK_OEM_PERIOD: case VK_OEM_2:
+    case VK_OEM_1: case VK_OEM_4: case VK_OEM_6: case VK_OEM_5:
+    case VK_OEM_MINUS: case VK_OEM_PLUS: case VK_OEM_7:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* 键 -> 全角标点；空串表示这个键不转。
+   引号成对出现，用 dq / sq 记录下一次该出左还是右。 */
+static std::wstring PunctText(WPARAM wp, bool shift, bool* dq, bool* sq) {
+    if (!shift) {
+        switch (wp) {
+        case VK_OEM_COMMA:  return L"，";
+        case VK_OEM_PERIOD: return L"。";
+        case VK_OEM_2:      return L"、";
+        case VK_OEM_1:      return L"；";
+        case VK_OEM_4:      return L"【";
+        case VK_OEM_6:      return L"】";
+        case VK_OEM_5:      return L"、";
+        case VK_OEM_MINUS:  return L"－";
+        case VK_OEM_PLUS:   return L"＝";
+        case VK_OEM_7:
+            if (!sq) return L"‘";
+            *sq = !*sq;
+            return *sq ? L"‘" : L"’";
+        default:            return std::wstring();
+        }
+    }
+    switch (wp) {
+    case '1': return L"！";
+    case '2': return L"＠";
+    case '3': return L"＃";
+    case '4': return L"￥";
+    case '5': return L"％";
+    case '6': return L"……";
+    case '7': return L"＆";
+    case '8': return L"＊";
+    case '9': return L"（";
+    case '0': return L"）";
+    case VK_OEM_MINUS:  return L"——";
+    case VK_OEM_PLUS:   return L"＋";
+    case VK_OEM_4:      return L"｛";
+    case VK_OEM_6:      return L"｝";
+    case VK_OEM_5:      return L"｜";
+    case VK_OEM_1:      return L"：";
+    case VK_OEM_COMMA:  return L"《";
+    case VK_OEM_PERIOD: return L"》";
+    case VK_OEM_2:      return L"？";
+    case VK_OEM_3:      return L"～";
+    case VK_OEM_7:
+        if (!dq) return L"“";
+        *dq = !*dq;
+        return *dq ? L"“" : L"”";
+    default:            return std::wstring();
+    }
+}
+
 bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
     if (CtrlOrAltDown()) return false;
     if (IsLetterKey(wp)) return true;          /* 未组成时开始拼音，组成时追加 */
+    if (cfg_.fullwidth_punct) {
+        if (IsPunctVk(wp)) return true;                 /* 中文标点：直接吃掉并输出全角 */
+        if (ShiftDown() && wp >= '0' && wp <= '9') return true;   /* Shift+数字 -> ！＠＃… */
+    }
     if (!composing_) return false;
     if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
         wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
@@ -683,7 +764,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     }
 
     if (!composing_) {
-        if (!IsLetterKey(wp)) return S_OK;
+        if (!IsLetterKey(wp)) {
+            /* 中文模式下的标点：不组成也直接出全角 */
+            std::wstring pt = PunctText(wp, ShiftDown(), &dquote_open_, &squote_open_);
+            if (!pt.empty()) RequestEdit(OP_INSERT, pt);
+            return S_OK;
+        }
         ResetCompositionState();
         pinyin_.clear();
         pinyin_.push_back((char)(wp - 'A' + 'a'));
@@ -713,6 +799,15 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     if (IsPageNextKey(wp)) {
         if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * page_size_; ShowCandidate(); }
         return S_OK;
+    }
+
+    /* 正在打字时按标点：先上屏当前候选，紧跟全角标点（与主流输入法一致） */
+    {
+        std::wstring pt = PunctText(wp, ShiftDown(), &dquote_open_, &squote_open_);
+        if (!pt.empty()) {
+            CommitCurrentWithTail(pt);
+            return S_OK;
+        }
     }
 
     switch (wp) {
@@ -908,6 +1003,23 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const
         HideCandidate();
         return S_OK;
     }
+    case OP_INSERT: {
+        /* 没有组成时直接插文本：全角标点走这里，不建 composition，
+           所以不会在输入框里留下"虚线组成串"。 */
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (FAILED(context_->GetSelection(ec, 0, 1, &sel, &fetched)) ||
+            fetched == 0 || !sel.range) {
+            return E_FAIL;
+        }
+        HRESULT hr = sel.range->SetText(ec, 0, text.c_str(), (LONG)text.size());
+        if (SUCCEEDED(hr)) {
+            sel.range->Collapse(ec, TF_ANCHOR_END);
+            context_->SetSelection(ec, 1, &sel);
+        }
+        sel.range->Release();
+        return hr;
+    }
     }
     return E_INVALIDARG;
 }
@@ -1001,6 +1113,36 @@ void CTsfTextService::CommitCurrent() {
         RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
         RefreshCandidates();
     }
+}
+
+void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
+    if (!composing_) {
+        if (!tail.empty()) RequestEdit(OP_INSERT, tail);
+        return;
+    }
+    /* 没有候选（拼音还没匹配上）：把已选前缀 + 剩余拼音原样上屏，再接标点 */
+    if (candidates_.empty()) {
+        std::string raw = committed_prefix_ + pinyin_;
+        RequestEdit(OP_COMMIT, Utf8ToWide(raw.c_str()) + tail);
+        return;
+    }
+
+    if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
+    ImeCandidate pick = candidates_[selected_];
+    std::string word = pick.word;
+
+    int consumed = pick.pinyin_len;
+    if (consumed <= 0 || consumed > (int)pinyin_.size()) consumed = (int)pinyin_.size();
+    std::string py = pinyin_.substr(0, consumed);
+    std::string rest = pinyin_.substr(consumed);
+
+    ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+    history_.push_back(std::make_pair(word, py));
+    committed_prefix_ += word;
+
+    /* 剩余拼音一并原样上屏（跟回车的行为一致），再接标点 */
+    std::string finals = committed_prefix_ + rest;
+    RequestEdit(OP_COMMIT, Utf8ToWide(finals.c_str()) + tail);
 }
 
 void CTsfTextService::EnterCharStage() {

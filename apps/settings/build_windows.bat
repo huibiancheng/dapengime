@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-rem 找 flutter：环境变量 FLUTTER_HOME -> PATH -> 常见安装位置
+rem Locate flutter: FLUTTER_HOME -> PATH -> common install path
 set "FLUTTER="
 if defined FLUTTER_HOME if exist "%FLUTTER_HOME%\bin\flutter.bat" set "FLUTTER=%FLUTTER_HOME%\bin\flutter.bat"
 if not defined FLUTTER (
@@ -16,7 +16,16 @@ if not defined FLUTTER (
     exit /b 1
 )
 
-echo [1/2] flutter build windows --release
+if not exist "pubspec.yaml" (
+    echo [ERROR] pubspec.yaml not found in "%CD%".
+    exit /b 1
+)
+
+echo [1/3] flutter pub get
+call "%FLUTTER%" pub get
+if errorlevel 1 exit /b 1
+
+echo [2/3] flutter build windows --release
 call "%FLUTTER%" build windows --release
 if errorlevel 1 (
     echo.
@@ -25,7 +34,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/2] Copy to platforms\windows\release\settings
+echo [3/3] Copy to platforms\windows\release\settings
 set "SRC=%~dp0build\windows\x64\runner\Release"
 set "DST=%~dp0..\..\platforms\windows\release\settings"
 if not exist "%SRC%\dapeng_settings.exe" (
@@ -38,6 +47,5 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo Done.
-echo   %DST%\dapeng_settings.exe
-echo.
+echo   exe : %DST%\dapeng_settings.exe
 endlocal
