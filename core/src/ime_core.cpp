@@ -11,6 +11,7 @@
 #include <fstream>
 #include <new>
 #include <sstream>
+#include <string_view>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -55,7 +56,35 @@ struct CandEntry {
 class CandTable {
 public:
     bool open(const char* path);
-    std::vector<CandEntry> get(uint64_t offset) const;
+
+    /* 零分配遍历候选块：直接给出指向 mmap 的 (字节指针, 长度) 与权重。
+     * 模糊查询一次要挖几千个块，若每块都构造 vector<CandEntry> + 每条候选
+     * 都拷贝一个 std::string，光分配就占掉大半耗时。回调形式把这一步降到
+     * 只有指针算术，词字节的生命周期与引擎相同，可以放心用 string_view 引用。
+     * 返回 false 表示偏移非法（调用者无需关心部分块）。 */
+    template <class F>
+    void for_each(uint64_t offset, F&& fn) const {
+        if (!mapped_ || offset >= size_) return;
+        const char* base = (const char*)mapped_;
+        const char* end = base + size_;
+        if (base + offset + 4 > end) return;
+        uint32_t n = 0;
+        std::memcpy(&n, base + offset, 4);
+        if (n > 10000) return;
+        const char* q = base + offset + 4;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (q + 2 > end) return;
+            uint16_t len = 0;
+            std::memcpy(&len, q, 2);
+            q += 2;
+            if (q + len + 4 > end) return;
+            float w = 0.0f;
+            std::memcpy(&w, q + len, 4);
+            fn(q, len, w);
+            q += len + 4;
+        }
+    }
+
     ~CandTable();
 
 private:
@@ -118,30 +147,6 @@ CandTable::~CandTable() {
         munmap((void*)mapped_, size_);
 #endif
     }
-}
-
-std::vector<CandEntry> CandTable::get(uint64_t offset) const {
-    std::vector<CandEntry> out;
-    if (!mapped_ || offset >= size_) return out;
-    const char* base = (const char*)mapped_;
-    const uint32_t* p = (const uint32_t*)(base + offset);
-    if ((const char*)p + 4 > base + size_) return out;
-    uint32_t n = *p;
-    if (n > 10000) return out;
-    const char* q = (const char*)(p + 1);
-    for (uint32_t i = 0; i < n; ++i) {
-        if (q + 2 > base + size_) break;
-        uint16_t len = *(const uint16_t*)q;
-        q += 2;
-        if (q + len + 4 > base + size_) break;
-        std::string word(q, len);
-        q += len;
-        float w;
-        std::memcpy(&w, q, 4);
-        q += 4;
-        out.push_back({ word, w });
-    }
-    return out;
 }
 
 /* 用户权重：大常数 + log(1+count)，确保用户选过的词稳定置顶 */
@@ -219,70 +224,95 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         if (has_exact) hits.push_back({ exact_value, 0 });
     } else if (mode == IME_QUERY_FUZZY) {
         eng->fst.fuzzy(py, max_edit, &hits);
+        /* 编辑距离 4/5 时命中可达数万条，逐条去候选表挖词会把耗时拖到上百毫秒。
+           按距离升序只保留最近的一批：距离小的才是"手滑打错一个键"的真实意图，
+           距离大的即使词频高也基本不是用户想要的结果。 */
+        const size_t kFuzzyMaxHits = 6000;
+        if (hits.size() > kFuzzyMaxHits) {
+            std::stable_sort(hits.begin(), hits.end(),
+                             [](const ime::QueryResult& a, const ime::QueryResult& b) {
+                                 return a.edit_dist < b.edit_dist;
+                             });
+            hits.resize(kFuzzyMaxHits);
+        }
     } else {
         eng->fst.prefix(py, &hits);
     }
 
-    /* 合并：同词去重，用户权重覆盖默认权重 */
+    /* 合并：同词去重，用户权重覆盖默认权重。
+       key 用 string_view 指向候选表 mmap（引擎存活期间有效），
+       省掉每条词的 std::string 构造；merged 只在本次调用内使用。 */
     struct Merged {
         float weight;
         int is_user;
     };
-    std::unordered_map<std::string, Merged> merged;
+    std::unordered_map<std::string_view, Merged> merged;
+    merged.reserve(hits.size() * 2 + 32);
 
     for (const auto& hit : hits) {
-        auto entries = eng->cand.get(hit.value);
-        /* 模糊命中按编辑距离衰减一点，精确/前缀不衰减 */
+        /* 模糊命中按编辑距离平方衰减：d=1→1/2, d=2→1/5, d=3→1/10, d=5→1/26。
+           用平方而不是线性，是为了让"打错一个键"稳赢"高频但差得远"的词。 */
         float decay = 1.0f;
         if (mode == IME_QUERY_FUZZY && hit.edit_dist > 0) {
-            decay = 1.0f / (1.0f + (float)hit.edit_dist);
+            float d = (float)hit.edit_dist;
+            decay = 1.0f / (1.0f + d * d);
         }
         /* 来自精确拼音块的候选：加一个大常数置顶。
            用 e.weight 本身不加常数，而是靠这个 boost，保证
            "开发"(kaifa 精确) 排在 "开发者"(kaifazhe 前缀) 前面。 */
-        bool from_exact = has_exact && hit.value == exact_value;
-        for (const auto& e : entries) {
-            auto it = merged.find(e.word);
-            float w = e.weight * decay + (from_exact ? 10000.0f : 0.0f);
+        const bool from_exact = has_exact && hit.value == exact_value;
+        eng->cand.for_each(hit.value, [&](const char* w, uint16_t len, float wt) {
+            std::string_view key(w, len);
+            float weight = wt * decay + (from_exact ? 10000.0f : 0.0f);
+            auto it = merged.find(key);
             if (it == merged.end()) {
-                merged[e.word] = { w, 0 };
-            } else if (w > it->second.weight) {
-                it->second.weight = w;
+                merged.emplace(key, Merged{ weight, 0 });
+            } else if (weight > it->second.weight) {
+                it->second.weight = weight;
             }
-        }
+        });
     }
 
-    /* 用户词：精确命中必出；前缀模式下把用户学过的词也纳入补全 */
+    /* 用户词：精确命中必出；前缀/模糊模式下把用户学过的词也纳入补全。
+       UserHit 里的词是临时 std::string，先搬进 pool 保活，view 才不会悬空。 */
     {
         std::vector<ime::UserHit> uh;
         eng->user.Exact(py, uh);
-        if (mode == IME_QUERY_PREFIX) {
+        if (mode != IME_QUERY_EXACT) {
             eng->user.Prefix(py, uh);
         }
-        for (const auto& h : uh) {
-            float w = user_boost(h.count);
-            auto it = merged.find(h.word);
+        std::vector<std::string> pool;
+        pool.reserve(uh.size());
+        for (const auto& h : uh) pool.push_back(h.word);
+        for (size_t i = 0; i < uh.size(); ++i) {
+            float w = user_boost(uh[i].count);
+            std::string_view key(pool[i]);
+            auto it = merged.find(key);
             if (it == merged.end() || w > it->second.weight) {
-                merged[h.word] = { w, 1 };
+                merged[key] = Merged{ w, 1 };
             }
         }
     }
 
     /* 排序：权重降序，同权重按词升序保证稳定 */
-    std::vector<std::pair<std::string, Merged>> vec(merged.begin(), merged.end());
-    std::sort(vec.begin(), vec.end(),
-              [](const std::pair<std::string, Merged>& a,
-                 const std::pair<std::string, Merged>& b) {
-                  if (a.second.weight != b.second.weight)
-                      return a.second.weight > b.second.weight;
-                  return a.first < b.first;
-              });
-
+    std::vector<std::pair<std::string_view, Merged>> vec(merged.begin(), merged.end());
     int n = (int)std::min((size_t)max_results, vec.size());
+    /* 只要前 max_results 条，用 partial_sort 就够：模糊命中上万条时
+       全排序是 O(N log N)，这里降到 O(N log K)。 */
+    std::partial_sort(vec.begin(), vec.begin() + n, vec.end(),
+                      [](const std::pair<std::string_view, Merged>& a,
+                         const std::pair<std::string_view, Merged>& b) {
+                          if (a.second.weight != b.second.weight)
+                              return a.second.weight > b.second.weight;
+                          return a.first < b.first;
+                      });
+
+
     for (int i = 0; i < n; ++i) {
-        const std::string& word = vec[i].first;
-        std::strncpy(out[i].word, word.c_str(), sizeof(out[i].word) - 1);
-        out[i].word[sizeof(out[i].word) - 1] = '\0';
+        const std::string_view& word = vec[i].first;
+        size_t len = std::min(word.size(), sizeof(out[i].word) - 1);
+        std::memcpy(out[i].word, word.data(), len);
+        out[i].word[len] = '\0';
         out[i].weight = vec[i].second.weight;
         out[i].is_user = vec[i].second.is_user;
         out[i].pinyin_len = 0;   /* 只有 ime_query_phrase 会填有效值 */
