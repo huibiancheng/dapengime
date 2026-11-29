@@ -1,9 +1,10 @@
 /*
  * 词典查询小工具（开发用）
  *
- * 用法: dict_query <base.fst> <keys.bin> <candidates.bin> 拼音 [拼音...]
+ * 用法: dict_query <base.fst> <keys.bin> <candidates.bin> [--abbr|--mix] 拼音 [...]
  * 打印每个拼音键的前 12 个候选，用来快速核对多音字/词组是否进库、排序是否合理。
- * 前缀加 "--abbr" 时按简拼查（nh → 你好）。
+ *   --abbr  按简拼查（nh → 你好）
+ *   --mix   按混排查（fenghl → 风火轮）
  */
 
 #include <cstdio>
@@ -11,13 +12,16 @@
 
 #include "../../core/include/ime_core.h"
 
+enum QueryKind { Q_EXACT, Q_ABBR, Q_MIX };
+
 int main(int argc, char** argv) {
     int first = 4;
-    bool abbr = false;
-    if (argc > 4 && std::strcmp(argv[4], "--abbr") == 0) { abbr = true; first = 5; }
+    QueryKind kind = Q_EXACT;
+    if (argc > 4 && std::strcmp(argv[4], "--abbr") == 0) { kind = Q_ABBR; first = 5; }
+    if (argc > 4 && std::strcmp(argv[4], "--mix") == 0) { kind = Q_MIX; first = 5; }
     if (argc <= first) {
         std::fprintf(stderr,
-            "用法: dict_query <base.fst> <keys.bin> <candidates.bin> [--abbr] 拼音 [拼音...]\n");
+            "用法: dict_query <base.fst> <keys.bin> <candidates.bin> [--abbr|--mix] 拼音 [...]\n");
         return 1;
     }
     ImeEngine* eng = ime_open(argv[1], argv[2], argv[3], nullptr);
@@ -28,9 +32,18 @@ int main(int argc, char** argv) {
     for (int a = first; a < argc; ++a) {
         const char* py = argv[a];
         ImeCandidate out[16];
-        if (abbr) {
+        if (kind == Q_ABBR) {
             const int n = ime_query_abbrev(eng, py, 12, out);
             std::printf("\n[%s] 简拼 %d 条:", py, n);
+            for (int i = 0; i < n; ++i) {
+                std::printf(" %s(%d字,%.0f)", out[i].word, out[i].pinyin_len, out[i].weight);
+            }
+            std::printf("\n");
+            continue;
+        }
+        if (kind == Q_MIX) {
+            const int n = ime_query_mix(eng, py, 12, out);
+            std::printf("\n[%s] 混拼 %d 条:", py, n);
             for (int i = 0; i < n; ++i) {
                 std::printf(" %s(%d字,%.0f)", out[i].word, out[i].pinyin_len, out[i].weight);
             }

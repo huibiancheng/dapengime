@@ -89,6 +89,22 @@ IME_API int ime_query_abbrev(ImeEngine* eng,
                              int max_results,
                              ImeCandidate* out);
 
+/* 混拼查询：前面若干音节打全拼，后面每个音节只打声母
+ *   "fenghl"    → 风火轮 (feng|huo|lun)
+ *   "fenghuol"  → 风火轮 (同上，前缀更长)
+ *   "zhongguor" → 中国人 (zhong|guo|ren)
+ *
+ * 实现不依赖额外索引文件：取输入里最长的"能完整切成音节"的前缀，
+ * 在 FST 上做前缀遍历拿到所有匹配的词键，再把每个键的剩余拼音切成
+ * 与剩余字母数相同的音节，比首字母串是否相等。
+ *
+ * 返回候选的 pinyin_len = 整个输入的长度（混拼一次吃掉全部字母）。
+ */
+IME_API int ime_query_mix(ImeEngine* eng,
+                          const char* input,
+                          int max_results,
+                          ImeCandidate* out);
+
 /* 切分拼音流为音节序列（逐字选字用）
  *   pinyin      : 连续拼音（ASCII，如 "zhongguo"）
  *   out         : 调用者分配的字符串数组，每个元素拷贝一个音节（需 >=32 字节）

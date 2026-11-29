@@ -9,9 +9,17 @@
   会生成多个简拼键，全部保留。
 
 产物 abbrev.bin（小端，可 mmap）：
-  [u32 magic 'ABBR'][u32 count][u32 offsets[count]]  ← 按 key 字典序
-  块: [u16 keylen][key][u32 n][ n x {u16 len, word bytes, f32 weight} ]
+  [u32 magic 'ABB2'][u32 count][u32 offsets[count]]  ← 按 key 字典序
+  块: [u16 keylen][key][u32 n]
+      n x {u16 wlen, word bytes, f32 weight, u16 pylen, py bytes}
   块内候选按 weight 降序，每键最多 MAX_PER_KEY 条。
+
+每个候选附带完整连写拼音（py），是为了混拼（fenghl → 风火轮）：
+混拼输入先转成简拼键（前缀音节取首字母 + 剩余声母 → fhl），
+再查这个索引，最后用 py 校验"前缀确实以全拼形式出现、且音节边界对齐"。
+不存 py 的话只能去 FST 上遍历整棵子树，实测 feng 前缀要 30~60ms。
+
+v1（magic 'ABBR'）没有 pylen/py 两个字段，读取端按 magic 兼容。
 
 用法:
   python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin
@@ -23,7 +31,7 @@ import struct
 import sys
 from collections import defaultdict
 
-MAGIC = 0x52424241        # 'ABBR'
+MAGIC = 0x32424241        # 'ABB2'（v1 是 'ABBR'，无 py 字段）
 MAX_PER_KEY = 64          # 每键候选上限：2 字母键歧义极大，全留没意义
 MIN_WORD_LEN = 2          # 单字不做简拼（一个字母要打什么？）
 MAX_WORD_LEN = 6
@@ -135,7 +143,7 @@ def main():
             return lex_weight * 0.6 + math.log10(essay[word] + 1) * 100.0 * 0.4
         return lex_weight * 0.7
 
-    groups = defaultdict(dict)   # abbrev -> {word: weight}
+    groups = defaultdict(dict)   # abbrev -> {word: (weight, py)}
     total = 0
     used = 0
     bad_split = 0
@@ -165,21 +173,24 @@ def main():
         w = score(word, w)
         used += 1
         slot = groups[key]
-        if word not in slot or w > slot[word]:
-            slot[word] = w
+        old = slot.get(word)
+        if old is None or w > old[0]:
+            slot[word] = (w, py)
 
     kept = 0
     blocks = []
     for key in sorted(groups):
-        items = sorted(groups[key].items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_PER_KEY]
+        items = sorted(groups[key].items(), key=lambda kv: (-kv[1][0], kv[0]))[:MAX_PER_KEY]
         kept += len(items)
         kb = key.encode()
         blk = bytearray()
         blk += struct.pack('<H', len(kb)) + kb
         blk += struct.pack('<I', len(items))
-        for word, w in items:
+        for word, (w, py) in items:
             wb = word.encode('utf-8')
+            pb = py.encode()
             blk += struct.pack('<H', len(wb)) + wb + struct.pack('<f', w)
+            blk += struct.pack('<H', len(pb)) + pb
         blocks.append(bytes(blk))
 
     n = len(blocks)
@@ -201,7 +212,7 @@ def main():
     print(f'简拼键: {n}, 收录候选: {kept}, 文件: {size} 字节 ({size/1048576:.1f} MB)')
     for k in ('nh', 'zg', 'bj', 'sh', 'wm'):
         if k in groups:
-            top = sorted(groups[k].items(), key=lambda kv: -kv[1])[:8]
+            top = sorted(groups[k].items(), key=lambda kv: -kv[1][0])[:8]
             print(f'  {k:<4} ' + ' '.join(w for w, _ in top))
     return 0
 

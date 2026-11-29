@@ -10,6 +10,7 @@
 |---|---|---|
 | **全拼** | 完整拼音，词优先于字 | `nihao` → 你好 |
 | **简拼** | 只打声母也出词，多长词就吃几个字母 | `nh` → 你好、`wsm` → 为什么、`zgrm` → 中国人民 |
+| **混拼** | 前几个字打全拼、后面只打声母，两种打法不用切换 | `fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗 |
 | **多音字全读音** | 571 个多音字的每个读音都入库，不存在“打 tan 出不来弹” | `tan` → 弹、`hang` → 行、`chong` → 重 |
 | **词级读音** | 多音词用它在词里的真实读音，而不是拼单字 | `chongqing` → 重庆（不是 zhongqing） |
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
@@ -54,7 +55,7 @@
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
-| 简拼索引 | `abbrev.bin` 9.8 MB，15.9 万键 / 47.3 万候选 |
+| 简拼索引 | `abbrev.bin` 15.8 MB，15.9 万键 / 47.3 万候选（含混拼校验用的拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
 ## 设计原则
@@ -123,7 +124,7 @@ ime/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── test_config.cpp         # 配置模块自检（默认值/坏文件/路径推导）
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
-│   ├── build_abbrev.py         # 构建简拼索引 abbrev.bin（nh -> 你好）
+│   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
@@ -207,11 +208,12 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 | `IME_QUERY_EXACT` | 精确查询：只返回完整拼音对应的候选 |
 | `IME_QUERY_FUZZY` | 模糊查询：编辑距离 ≤ max_edit 的所有候选（DAWG 上跑 Levenshtein DP） |
 | `ime_query_abbrev` | 简拼查询：`nh` → `你好`、`zg` → `中国`、`wsm` → `为什么` |
+| `ime_query_mix` | 混拼查询：`fenghl` → `风火轮`、`zhongguor` → `中国人` |
 
 ### 简拼（只打声母）
 
 `abbrev.bin` 是独立索引：`build_abbrev.py` 把词键 `nihao` 按音节切开、每音节取首字母
-得到 `nh`，再按词权降序每键存最多 64 条（10 MB / 15.9 万键 / 47 万候选）。
+得到 `nh`，再按词权降序每键存最多 64 条（15.8 MB / 15.9 万键 / 47 万候选）。
 
 - 候选的 `pinyin_len` 等于**该词字数**，也就是"消耗几个声母"，所以 `nhm` 选中 `你好吗`
   一次吃完三个字母，`nh` 选中 `你好` 后剩下的还能继续拼。
@@ -219,6 +221,31 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
   `nh`、`zg` 这种不是合法拼音的输入全拼本来就是 0 条，简拼直接顶上；而 `ma`、`de`
   这类全拼能给出整屏候选时，不会掺进「民膏/马鞍」这种简拼噪声。
 - 单字母不查（一个声母对应上万词，只会污染首屏）；单字不做简拼。
+
+### 混拼（前几个字打全拼，后面只打声母）
+
+`fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗、`woxih` → 我喜欢。
+
+索引格式里每个候选多存一份**连写拼音**（`py`），混拼查询就退化成三步：
+
+1. 取输入里最长的"能完整切成音节"的前缀（`fenghl` → `feng`，剩余 `hl`）
+2. 把前缀的每个音节取首字母，接上剩余声母，得到简拼键（`f` + `hl` = `fhl`）
+3. 查 `abbrev.bin`，再用候选自带的 `py` 校验 `py` 是否真以 `feng` 开头
+
+第 3 步的校验是必须的：`beij` 折出的键是 `bj`，而 `bj` 下还有「比较」(bijiao)、
+「笔记」(biji)，靠 `py` 前缀比对才能只留下 `bei` 开头的词。
+
+**为什么不用 FST 前缀遍历**：最直观的做法是查 `feng` 前缀拿到全部词键、逐条切音节比对，
+但 `feng` 子树有上万条，实测 29 ms（`xian` 前缀 61 ms），打字会明显卡顿。折成简拼键后
+一次查询只要 7~33 µs，快约 1000 倍。
+
+两个细节：
+
+- 前缀的音节切分可能不唯一（`xian` 可切 `xian`，也可切 `xi`+`an`），每种切分折出的
+  简拼键不同，全部试一遍（上限 8 种）。
+- 整串本身就是合法拼音时直接返回 0（`xiexie` 能被切成 `xiexi`+`e` 而误命中「谢谢」），
+  交给全拼路径，避免打乱全拼的排序。
+
 
 ### 模糊查询性能（47.8 万 key / 40 万状态，含取候选、合并、排序）
 
@@ -280,7 +307,7 @@ python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的�
 python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
-python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼索引（nh -> 你好）
+python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
 
@@ -340,6 +367,7 @@ TSF 外壳已实现：
 | FST v2 / DAWG 压缩（75.9%） | ✅ 已实现并通过 Python 验证 |
 | 精确 / 前缀 / 模糊查询 | ✅ 全部验证通过 |
 | 简拼索引（`abbrev.bin`，15.9 万键） | ✅ 已实现，缺文件自动降级为全拼 |
+| 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
 | 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
 | 磁盘二进制格式 + mmap | ✅ 格式验证通过 |
