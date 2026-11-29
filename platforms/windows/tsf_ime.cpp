@@ -28,6 +28,7 @@
 
 #include "../../core/include/ime_core.h"
 #include "../../core/include/ime_config.h"
+#include "langbar_item.h"
 
 /* ------------------------------------------------------------------ */
 /* GUID 定义                                                           */
@@ -313,6 +314,10 @@ private:
     HWND candidate_hwnd_;
     RECT caret_rect_;
     int cell_width_;           /* 横排每格宽度，Reposition 计算后供绘制/点击复用 */
+
+    /* 语言栏按钮（任务栏图标右键菜单：配置/打开配置目录/关于）。
+       语言栏项按线程注册，所以跟着本实例 Activate/Deactivate 生死。 */
+    LangBarItem* langbar_;
 };
 
 CTsfTextService::CTsfTextService()
@@ -321,12 +326,13 @@ CTsfTextService::CTsfTextService()
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
       page_size_(IME_PAGE_SIZE_DEFAULT),
       stage_(STAGE_PHRASE), fuzzy_mode_(false),
-      candidate_hwnd_(nullptr), cell_width_(60) {
+      candidate_hwnd_(nullptr), cell_width_(60), langbar_(nullptr) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
 }
 
 CTsfTextService::~CTsfTextService() {
+    if (langbar_) { LangBar_Destroy(langbar_); langbar_ = nullptr; }
     if (engine_) { ime_close(engine_); engine_ = nullptr; }
     InterlockedDecrement(&g_lock_count);
 }
@@ -427,6 +433,8 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     }
 
     EnsureCandidateClass();
+    /* 注册语言栏按钮：任务栏图标右键「配置」。拿不到语言栏项管理器时不影响打字 */
+    langbar_ = LangBar_Create(CLSID_LocalPinyinIme, L"大鹏输入法", thread_mgr_);
     activated_ = true;
     return S_OK;
 }
@@ -434,6 +442,7 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
 STDMETHODIMP CTsfTextService::Deactivate() {
     if (!activated_) return S_OK;
 
+    if (langbar_) { LangBar_Destroy(langbar_); langbar_ = nullptr; }
     if (composing_) CancelComposition();
     HideCandidate();
     if (candidate_hwnd_) {
@@ -470,6 +479,11 @@ STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
         if (page_size_ != old_size && composing_) {
             RefreshCandidates();
             ShowCandidate();
+        }
+        /* 语言栏按钮在 Activate 时可能挂不上（那一刻线程还没有焦点文档），
+           拿到焦点后补挂一次，失败就等下次焦点再试 */
+        if (!langbar_) {
+            langbar_ = LangBar_Create(CLSID_LocalPinyinIme, L"大鹏输入法", thread_mgr_);
         }
     }
     return S_OK;
