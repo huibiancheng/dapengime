@@ -185,13 +185,21 @@ public:
     /* 供 CEditSession 调用 */
     HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text);
 
-    /* 供候选窗口绘制/点击 */
+    /* 供候选窗口绘制/点击（横排分页：页码 + 每页候选数） */
+    static const int kPageSize = 9;          /* 每页 9 个，对应数字键 1-9 */
     int CandidateCount() const { return (int)candidates_.size(); }
+    int PageCount() const {
+        return candidates_.empty() ? 1 : ((int)candidates_.size() + kPageSize - 1) / kPageSize;
+    }
+    int PageIndex() const { return page_; }
     std::wstring CandidateText(int i) const {
         if (i < 0 || i >= (int)candidates_.size()) return std::wstring();
         return Utf8ToWide(candidates_[i].word);
     }
     int SelectedIndex() const { return selected_; }
+    int CellWidth() const { return cell_width_; }
+    /* 把屏幕格子序号(0..kPageSize-1)换算成候选数组下标 */
+    int CellToIndex(int cell) const { return page_ * kPageSize + cell; }
     void OnCandidateClicked(int index);
 
 private:
@@ -219,16 +227,18 @@ private:
     std::string pinyin_;
     std::vector<ImeCandidate> candidates_;
     int selected_;
+    int page_;                 /* 当前页码（0 起） */
 
     HWND candidate_hwnd_;
     RECT caret_rect_;
+    int cell_width_;           /* 横排每格宽度，Reposition 计算后供绘制/点击复用 */
 };
 
 CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
-      activated_(false), composing_(false), engine_(nullptr), selected_(0),
-      candidate_hwnd_(nullptr) {
+      activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
+      candidate_hwnd_(nullptr), cell_width_(60) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
 }
@@ -374,6 +384,7 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
     if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
         wp == VK_SPACE || wp == VK_UP || wp == VK_DOWN ||
         wp == VK_LEFT || wp == VK_RIGHT ||
+        wp == VK_OEM_MINUS || wp == VK_OEM_PLUS ||   /* - / = 翻页 */
         (wp >= '0' && wp <= '9')) {
         return true;
     }
@@ -438,18 +449,26 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         }
         break;
     case VK_UP:
-    case VK_LEFT:
         if (!candidates_.empty()) {
             selected_ = (selected_ - 1 + (int)candidates_.size()) % (int)candidates_.size();
+            page_ = selected_ / kPageSize;   /* 跟随选中项翻页 */
             ShowCandidate();
         }
         break;
     case VK_DOWN:
-    case VK_RIGHT:
         if (!candidates_.empty()) {
             selected_ = (selected_ + 1) % (int)candidates_.size();
+            page_ = selected_ / kPageSize;
             ShowCandidate();
         }
+        break;
+    case VK_LEFT:
+    case VK_OEM_MINUS:          /* - 上一页 */
+        if (page_ > 0) { --page_; selected_ = page_ * kPageSize; ShowCandidate(); }
+        break;
+    case VK_RIGHT:
+    case VK_OEM_PLUS:           /* = 下一页 */
+        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
     case VK_RETURN:
     case VK_SPACE:
@@ -459,8 +478,8 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         CancelComposition();
         break;
     default:
-        if (wp >= '0' && wp <= '9') {
-            int idx = (wp == '0') ? 9 : (int)(wp - '1');
+        if (wp >= '1' && wp <= '9') {
+            int idx = CellToIndex(wp - '1');
             if (idx < (int)candidates_.size()) {
                 selected_ = idx;
                 CommitCurrent();
@@ -491,6 +510,7 @@ STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfCompositi
     composing_ = false;
     pinyin_.clear();
     candidates_.clear();
+    page_ = 0;
     HideCandidate();
     return S_OK;
 }
@@ -609,6 +629,7 @@ void CTsfTextService::UpdateCaretRect(TfEditCookie ec) {
 void CTsfTextService::RefreshCandidates() {
     candidates_.clear();
     selected_ = 0;
+    page_ = 0;
     if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
 
     ImeCandidate buf[24];
@@ -630,24 +651,71 @@ void CTsfTextService::CancelComposition() {
     RequestEdit(OP_CANCEL, std::wstring());
 }
 
+/* 横排候选窗尺寸：一行显示当前页最多 kPageSize 个候选。
+ * 每格宽度按当前页最长候选自适应，但限制在 48~160px，
+ * 总宽超出显示器可用宽度时整体收缩。 */
+static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page,
+                                int* out_cell_w, int* out_width, int* out_height,
+                                HDC dc, HFONT font) {
+    int count = 0;
+    for (int i = 0; i < CTsfTextService::kPageSize; ++i) {
+        if (page * CTsfTextService::kPageSize + i < (int)cand.size()) ++count;
+    }
+    if (count == 0) count = 1;
+
+    HFONT old = (HFONT)SelectObject(dc, font);
+    int max_w = 40;   /* "1." 前缀 + 边距 */
+    for (int i = 0; i < count; ++i) {
+        int idx = page * CTsfTextService::kPageSize + i;
+        if (idx >= (int)cand.size()) break;
+        std::wstring w = Utf8ToWide(cand[idx].word);
+        SIZE sz = {};
+        if (GetTextExtentPoint32W(dc, w.c_str(), (int)w.size(), &sz)) {
+            max_w = std::max(max_w, (int)sz.cx + 40);
+        }
+    }
+    SelectObject(dc, old);
+    int cell_w = std::min(std::max(max_w, 48), 160);
+    *out_cell_w = cell_w;
+    *out_width = cell_w * count + 16;
+    *out_height = 46;   /* 单行高度 */
+}
+
 void CTsfTextService::RepositionCandidate() {
     if (!candidate_hwnd_) return;
-    int width = 360;
-    int row_h = 34;
-    int rows = std::min((int)candidates_.size(), 10);
-    int height = row_h * rows + 24;
-    int x = caret_rect_.left;
-    int y = caret_rect_.bottom + 4;
 
+    /* 用窗口 DC 计算横排布局 */
+    HDC dc = GetDC(candidate_hwnd_);
+    HFONT font = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei");
+    int cell_w = 60, width = 360, height = 46;
+    CalcCandidateLayout(candidates_, page_, &cell_w, &width, &height, dc, font);
+    DeleteObject(font);
+    ReleaseDC(candidate_hwnd_, dc);
+
+    /* 若超出屏幕可用宽度，按屏幕宽度收缩 */
     MONITORINFO mi = {};
     mi.cbSize = sizeof(mi);
     HMONITOR mon = MonitorFromRect(&caret_rect_, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(mon, &mi)) {
+        int avail = mi.rcWork.right - mi.rcWork.left - 16;
+        if (width > avail) {
+            width = avail;
+            cell_w = (width - 16) / std::max(1, std::min(kPageSize, (int)candidates_.size() - page_ * kPageSize));
+        }
+    }
+
+    int x = caret_rect_.left;
+    int y = caret_rect_.bottom + 4;
     if (GetMonitorInfoW(mon, &mi)) {
         if (x + width > mi.rcWork.right) x = mi.rcWork.right - width;
         if (y + height > mi.rcWork.bottom) y = caret_rect_.top - height - 4;
         if (x < mi.rcWork.left) x = mi.rcWork.left;
         if (y < mi.rcWork.top) y = mi.rcWork.top;
     }
+    cell_width_ = cell_w;
     SetWindowPos(candidate_hwnd_, HWND_TOPMOST, x, y, width, height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
@@ -659,7 +727,7 @@ void CTsfTextService::ShowCandidate() {
         candidate_hwnd_ = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             L"LocalPinyinImeCandidate", L"",
-            WS_POPUP, 0, 0, 360, 200,
+            WS_POPUP, 0, 0, 360, 46,
             nullptr, nullptr, g_hinst, this);
         if (!candidate_hwnd_) return;
     }
@@ -708,22 +776,35 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                                      CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
                                      DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei");
             HFONT oldfont = (HFONT)SelectObject(dc, font);
-            SetTextColor(dc, RGB(30, 30, 30));
             SetBkMode(dc, TRANSPARENT);
 
-            int count = std::min(svc->CandidateCount(), 10);
-            for (int i = 0; i < count; ++i) {
-                RECT row = {6, 6 + i * 34, rc.right - 8, 6 + i * 34 + 30};
-                if (i == svc->SelectedIndex()) {
+            int cell_w = svc->CellWidth();
+            int page = svc->PageIndex();
+            /* 一排横排格子：每格画序号 + 候选词，选中格高亮 */
+            for (int cell = 0; cell < CTsfTextService::kPageSize; ++cell) {
+                int idx = svc->CellToIndex(cell);
+                if (idx >= svc->CandidateCount()) break;
+                RECT box = {8 + cell * cell_w, 6, 8 + (cell + 1) * cell_w, 40};
+                if (idx == svc->SelectedIndex()) {
                     HBRUSH hl = CreateSolidBrush(RGB(200, 220, 245));
-                    FillRect(dc, &row, hl);
+                    FillRect(dc, &box, hl);
                     DeleteObject(hl);
                 }
+                SetTextColor(dc, RGB(120, 120, 120));
                 wchar_t prefix[8];
-                swprintf(prefix, 8, L"%d.", i + 1);
-                TextOutW(dc, row.left + 4, row.top + 3, prefix, (int)wcslen(prefix));
-                std::wstring word = svc->CandidateText(i);
-                TextOutW(dc, row.left + 36, row.top + 3, word.c_str(), (int)word.size());
+                swprintf(prefix, 8, L"%d.", cell + 1);
+                TextOutW(dc, box.left + 4, box.top + 6, prefix, (int)wcslen(prefix));
+                SetTextColor(dc, RGB(30, 30, 30));
+                std::wstring word = svc->CandidateText(idx);
+                TextOutW(dc, box.left + 26, box.top + 6, word.c_str(), (int)word.size());
+            }
+            /* 右下角画页码 "1/3"（仅多页时） */
+            int pages = svc->PageCount();
+            if (pages > 1) {
+                wchar_t pg[32];
+                swprintf(pg, 32, L"%d/%d", page + 1, pages);
+                SetTextColor(dc, RGB(110, 110, 110));
+                TextOutW(dc, rc.right - 44, 6, pg, (int)wcslen(pg));
             }
             SelectObject(dc, oldfont);
             DeleteObject(font);
@@ -733,9 +814,12 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     }
     case WM_LBUTTONDOWN: {
         if (!svc) return 0;
-        int y = (int)(short)HIWORD(lp);
-        int idx = (y - 6) / 34;
-        if (idx >= 0 && idx < svc->CandidateCount()) svc->OnCandidateClicked(idx);
+        int x = (int)(short)LOWORD(lp);
+        int cell_w = svc->CellWidth();
+        int cell = (x - 8) / cell_w;   /* 横排：按 x 坐标命中格子 */
+        if (cell < 0 || cell >= CTsfTextService::kPageSize) return 0;
+        int idx = svc->CellToIndex(cell);
+        if (idx < svc->CandidateCount()) svc->OnCandidateClicked(idx);
         return 0;
     }
     default:

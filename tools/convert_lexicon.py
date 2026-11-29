@@ -159,6 +159,22 @@ def main():
                     weight *= 0.8
                 add(py_key, word, weight)
 
+    # 2.5. large_pinyin 全量词级拼音兜底：很多常用词（如"开发"）不在 THUOCL/rime
+    #      词频表里，但有准确的词级拼音。放在 rime 之后，只补缺、不覆盖已有词频。
+    #      默认权重 300 低于有词频词，保证不污染高频排序。
+    phrase_total = 0
+    phrase_added = 0
+    for word, py_key in phrase_py.items():
+        if not py_key or not word:
+            continue
+        if not is_simplified_only(word, char_py):
+            continue
+        phrase_total += 1
+        key = (py_key, word)
+        if key not in entries:
+            add(py_key, word, 300.0)
+            phrase_added += 1
+
     # 写出: 按拼音排序
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write('# 拼音\t词\t权重\n')
@@ -168,6 +184,7 @@ def main():
 
     py_keys = {k[0] for k in entries}
     print(f'THUOCL 读入: {thuocl_count} 条')
+    print(f'large_pinyin 词级拼音纳入: {phrase_added} / {phrase_total} 条')
     if use_rime:
         print(f'Rime 读入: {rime_total} 条 (词级拼音 {rime_phrase}, 单字兜底 {rime_char}, 繁体跳过 {rime_skip})')
     print(f'合并去重后: {len(entries)} 条, {len(py_keys)} 个拼音键')
