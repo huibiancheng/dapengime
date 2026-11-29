@@ -16,7 +16,8 @@ Windows 输入法通过 **TSF (Text Services Framework)** 接入。核心是一�
 | 词典访问 | 直接调用 `core/` 的 C ABI（`ime_open/query/learn/close`） |
 | COM 导出 | `DllGetClassObject` / `DllCanUnloadNow` / `DllRegisterServer` / `DllUnregisterServer` |
 | TSF 注册 | `ITfInputProcessorProfiles::Register/AddLanguageProfile/EnableLanguageProfile` + `ITfCategoryMgr::RegisterCategory` |
-| 语言栏菜单 | `ITfLangBarItemButton` + `ITfMenu`：右键任务栏"中"图标弹「配置/打开配置目录/关于」 |
+| 托盘菜单 | 独立进程 `dapeng_tray.exe`（Shell_NotifyIcon）：右键「配置/打开配置目录/开机自启/关于/退出」 |
+| 多音字 | 571 个多音字全读音入库（`data/polyphone.txt`），打 `tan` 能出「弹」 |
 
 没有实现 `ITfThreadMgrEventSink` / `ITfTextEditSink` / `ITfCandidateListUIElement`：当前原型用自绘窗口代替 TSF 候选 UI，焦点丢失时只隐藏候选窗，不主动取消 composition。这些不影响基本打字，但属于后续需要补齐的健壮性特性。
 
@@ -83,13 +84,18 @@ build\test_setup.exe
 ### 安装做了什么
 
 1. 自动检测管理员权限，不是则通过 `ShellExecute(runas)` 弹 UAC 重启自己
-2. 把 `ime_tsf.dll` + 三份词典 + 卸载器自身复制到安装目录（默认 `%ProgramFiles%\DapengIme\`）
+2. 把 `ime_tsf.dll` + `dapeng_tray.exe` + 三份词典 + 卸载器自身复制到安装目录（默认 `%ProgramFiles%\DapengIme\`）
 3. 调用 DLL 的 `DllRegisterServer` 注册 TSF：
    - `HKCR\CLSID\{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}\InprocServer32`
    - TSF 语言 profile（简体中文 0x0804，显示名"大鹏输入法"/"dapeng"）
    - TSF 类别：键盘 TIP、CATEGORY_OF_TIP、沉浸式支持、托盘支持、UIElement 能力
 4. 写 `HKLM\...\Uninstall\DapengIme`，因此会出现在 Windows「设置 → 应用 → 已安装的应用」里
-5. 自动清理早期版本因路径 bug 遗留在 Program Files 根目录的 `LocalPinyin*.xxx` 文件
+5. 写 `HKCU\...\Run\DapengImeTray`（托盘开机自启）并立即拉起一份托盘程序
+6. 自动清理早期版本因路径 bug 遗留在 Program Files 根目录的 `LocalPinyin*.xxx` 文件
+
+> 托盘程序是可选件：老安装包里没有它也照常安装（只是没有右键菜单）。
+> 装完建议**注销重登一次**：TSF 新 DLL 要重新加载，托盘图标也要等资源管理器
+> 重读 `IsPromoted` 才会从折叠区挪到可见区。
 
 ### 卸载做了什么（干净卸载）
 
@@ -250,50 +256,73 @@ if ($zh.InputMethodTips -notcontains '0409:00000409') {
 
 **撤销**：设置里删掉"美式键盘"，或 `$zh.InputMethodTips.Remove('0409:00000409')` 后重新 `Set-WinUserLanguageList`。
 
-## 右键图标 → 配置
+## 右键托盘图标 → 配置
 
-任务栏那个"中"字图标（Win11 的输入指示器）右键会弹菜单，现在里面有：
-
-```
-配置(S)…
-打开配置目录(O)
-关于大鹏输入法(A)
-```
-
-左键点图标也直接打开配置。实现集中在 `langbar_item.cpp` / `langbar_item.h`。
-
-**必须知道的一条 SDK 规则**：从 Windows 8 起，`TF_LANGBARITEMINFO.guidItem` 必须是
-`GUID_LBI_INPUTMODE`（`{2C77A81E-41CC-4178-A3A7-5F8A987568E6}`），
-语言栏**只显示这一个**项，别的 GUID 会被忽略、`AddItem` 直接失败。
-所以本输入法拿这个 GUID 当"自己的图标"，天然替换掉系统那个中/英字的默认菜单。
-样式用 `TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY`（与微软 TSF 示例一致）。
-
-**「配置」启动哪个程序**：`dapeng_settings.exe`（`apps/settings` 那个 Flutter 设置页），
-按下面顺序找，找到第一个就 `ShellExecute("open")`：
-
-1. 环境变量 `DAPENG_SETTINGS_EXE` 指向的路径（调试用）
-2. DLL 同目录 `dapeng_settings.exe`
-3. DLL 同目录 `settings\dapeng_settings.exe`
-4. 开发态 `..\..\..\apps\settings\build\windows\x64\runner\Release\dapeng_settings.exe`
-5. `C:\Program Files\DapengIme\dapeng_settings.exe`
-
-一个都找不到时弹一个说明框，把上面这些路径列出来——
-因为设置页需要 Visual Studio 的「使用 C++ 的桌面开发」工作负载才能编译，见 `apps/settings/README.md`。
-
-**为什么控制台里 `AddItem` 返回 E_FAIL**：语言栏项只在"有窗口、有焦点文档"的 TSF 宿主里
-才挂得上去（记事本、浏览器、Office…）。`build\test_langbar.exe` 在控制台里跑，
-能看到管理器正常、`AddItem` 失败，这是预期现象，不代表真实环境也失败。
-
-**自查**：任意程序里切到大鹏输入法，然后看 `%TEMP%\dapeng_langbar.log`：
+任务栏通知区域里的**蓝底白「大」**图标，右键弹出：
 
 ```
-14:22:01 pid=8124 TF_CreateLangBarItemMgr    hr=0x00000000 OK
-14:22:01 pid=8124 QI(thread_mgr)ItemMgr      hr=0x00000000 OK
-14:22:01 pid=8124 AddItem(factory mgr)      hr=0x00000000 OK   ← 这一行是 OK 就说明挂上了
+配置(S)...
+打开配置目录(D)
+---
+开机自动启动(A)      ← 有勾表示已写 HKCU\...\Run
+---
+关于大鹏输入法(H)
+退出(X)
 ```
 
-日志默认开（超过 64KB 自动重写）；`DAPENG_LANGBAR_LOG=0` 可关，
-`DAPENG_LANGBAR_STYLE=0x10000` 可覆盖样式。缩略：`build\test_langbar.exe release\ime_tsf.dll`。
+左键点图标直接打开配置。实现在 `tray_app.cpp`，编译成独立的 `dapeng_tray.exe`。
+
+### 为什么不用 TSF 语言栏项
+
+最初走的是正路：实现 `ITfLangBarItemButton` + `ITfMenu`，注册到语言栏。查 SDK 得知
+`guidItem` 必须是 `GUID_LBI_INPUTMODE`（`{2C77A81E-41CC-4178-A3A7-5F8A987568E6}`），
+否则 `AddItem` 直接失败；改过来之后，**真实宿主里依然一路 E_FAIL**——
+`%TEMP%\dapeng_langbar.log` 记录了记事本、浏览器等进程的每次尝试：
+
+```
+20:07:31 pid=10624 TF_CreateLangBarItemMgr    hr=0x00000000 OK
+20:07:31 pid=10624 QI(thread_mgr)ItemMgr      hr=0x00000000 OK
+20:07:31 pid=10624 AddItem(factory mgr)       hr=0x80004005 FAIL
+20:07:31 pid=10624 AddItem(thread mgr)        hr=0x80004005 FAIL
+```
+
+结论：Windows 8 之后任务栏的输入指示器不再承载第三方语言栏项，管理器拿得到、项加不进去。
+小狼毫、PIME、小小输入法全都自带托盘程序，原因就是这个。所以改成独立托盘进程。
+
+### 图标"看不见"的三个坑（都已踩过）
+
+1. **默认落进折叠区**：Win11 22H2+ 新图标默认隐藏，要点 `^` 才看得到。
+   `tray_app.cpp` 启动 1.5 秒后会把 `HKCU\Control Panel\NotifyIconSettings\<hash>`
+   里自己那条的 `IsPromoted` 置 1。**这项只有资源管理器启动时才读**，
+   所以装完要注销重登（或拖出折叠区一次）。
+2. **用 `HWND_MESSAGE` 窗口收消息**：只收消息的窗口接不到 `TaskbarCreated` 广播，
+   explorer 重启后图标再也回不来，个别版本托盘也不认。改用普通隐藏窗口
+   （`WS_EX_TOOLWINDOW`）并处理 `TaskbarCreated` 重新 `NIM_ADD`。
+3. **图标掩码位图没初始化**：`CreateBitmap(..., nullptr)` 的内容是随机的，
+   全 1 时整张图标被当成透明，"注册成功但看不见"。现在用 `FillRect` 显式清零。
+
+### 「配置」启动哪个程序
+
+`dapeng_settings.exe`（`apps/settings` 那个 Flutter 设置页），按顺序找，第一个命中就启动：
+
+1. 环境变量 `DAPENG_SETTINGS`（调试用）
+2. 托盘程序同目录 `dapeng_settings.exe`
+3. 同目录 `settings\dapeng_settings.exe`
+4. 开发态 `..\..\apps\settings\build\windows\x64\runner\Release\dapeng_settings.exe`
+5. `C://Program Files\DapengIme\dapeng_settings.exe`
+
+都找不到就弹说明框。设置页需要 Visual Studio 的「使用 C++ 的桌面开发」工作负载才能编译，
+见 `apps/settings/README.md`。
+
+### 自查
+
+```
+%TEMP%\dapeng_tray.log          托盘启动、NIM_ADD 结果、promoted 记录
+%TEMP%\dapeng_langbar.log       语言栏注册（仅 DAPENG_TRY_LANGBAR=1 时产生）
+```
+
+`build\tray_menu_probe.exe out.bmp`：自动在任务栏里找蓝色图标、右键、截屏菜单，
+用于无人值守验证（`shot.exe` 是通用截屏小工具）。
 
 ## 已知限制
 
