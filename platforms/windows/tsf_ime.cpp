@@ -197,6 +197,8 @@ public:
 
     /* 供候选窗口绘制/点击（横排分页：页码 + 每页候选数） */
     static const int kPageSize = 9;          /* 每页 9 个，对应数字键 1-9 */
+    /* 右侧页码导航区宽度（‹ 3/10 ›），绘制与点击命中共用 */
+    static const int kPageNavWidth = 82;
     int CandidateCount() const { return (int)candidates_.size(); }
     int PageCount() const {
         return candidates_.empty() ? 1 : ((int)candidates_.size() + kPageSize - 1) / kPageSize;
@@ -211,6 +213,8 @@ public:
     /* 把屏幕格子序号(0..kPageSize-1)换算成候选数组下标 */
     int CellToIndex(int cell) const { return page_ * kPageSize + cell; }
     void OnCandidateClicked(int index);
+    /* 候选窗页码区点击翻页：delta = -1 上一页 / +1 下一页 */
+    void OnPageNavClicked(int delta);
 
 private:
     HRESULT RequestEdit(EditOp op, const std::wstring& text);
@@ -418,6 +422,7 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
         wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
         wp == VK_UP || wp == VK_DOWN ||
         wp == VK_LEFT || wp == VK_RIGHT ||
+        wp == VK_PRIOR || wp == VK_NEXT ||            /* PageUp / PageDown 翻页 */
         wp == VK_OEM_MINUS || wp == VK_OEM_PLUS ||   /* - / = 翻页 */
         (wp >= '0' && wp <= '9')) {
         return true;
@@ -515,10 +520,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         break;
     case VK_LEFT:
     case VK_OEM_MINUS:          /* - 上一页 */
+    case VK_PRIOR:              /* PageUp 上一页 */
         if (page_ > 0) { --page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
     case VK_RIGHT:
     case VK_OEM_PLUS:           /* = 下一页 */
+    case VK_NEXT:               /* PageDown 下一页 */
         if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
         break;
     case VK_TAB:
@@ -801,7 +808,7 @@ static void CalcCandidateLayout(const std::vector<ImeCandidate>& cand, int page,
     *out_cell_w = cell_w;
     /* 为右侧页码预留独立空间，避免与最后一个候选格子重叠 */
     int pages = cand.empty() ? 1 : ((int)cand.size() + CTsfTextService::kPageSize - 1) / CTsfTextService::kPageSize;
-    int page_w = pages > 1 ? 56 : 0;
+    int page_w = pages > 1 ? CTsfTextService::kPageNavWidth : 0;
     *out_width = cell_w * count + 16 + page_w;
     *out_height = 46;   /* 单行高度 */
 }
@@ -829,7 +836,7 @@ void CTsfTextService::RepositionCandidate() {
         if (width > avail) {
             width = avail;
             int pages = PageCount();
-            int page_w = pages > 1 ? 56 : 0;
+            int page_w = pages > 1 ? kPageNavWidth : 0;
             int visible = std::max(1, std::min(kPageSize, (int)candidates_.size() - page_ * kPageSize));
             cell_w = (width - 16 - page_w) / visible;
             if (cell_w < 24) cell_w = 24;
@@ -875,6 +882,14 @@ void CTsfTextService::OnCandidateClicked(int index) {
     if (index < 0 || index >= (int)candidates_.size()) return;
     selected_ = index;
     CommitCurrent();
+}
+
+void CTsfTextService::OnPageNavClicked(int delta) {
+    if (delta < 0) {
+        if (page_ > 0) { --page_; selected_ = page_ * kPageSize; ShowCandidate(); }
+    } else if (delta > 0) {
+        if (page_ + 1 < PageCount()) { ++page_; selected_ = page_ * kPageSize; ShowCandidate(); }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -927,21 +942,36 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 std::wstring word = svc->CandidateText(idx);
                 TextOutW(dc, box.left + 26, box.top + 6, word.c_str(), (int)word.size());
             }
-            /* 右侧独立区域画页码 "1/28"（仅多页时），不与候选格子重叠 */
+            /* 右侧页码导航区：◀ 3/10 ▶（箭头可点击，也可用 ←/→、PageUp/PageDown 翻页） */
             int pages = svc->PageCount();
             if (pages > 1) {
-                int page_x = rc.right - 52;
-                /* 画一条竖线分隔候选区与页码区 */
+                int nav = CTsfTextService::kPageNavWidth;
+                int nav_x = rc.right - nav;
+                /* 画一条竖线分隔候选区与页码导航区 */
                 HPEN sep = CreatePen(PS_SOLID, 1, RGB(210, 215, 225));
                 HPEN oldsep = (HPEN)SelectObject(dc, sep);
-                MoveToEx(dc, page_x - 6, 4, nullptr);
-                LineTo(dc, page_x - 6, rc.bottom - 4);
+                MoveToEx(dc, nav_x, 4, nullptr);
+                LineTo(dc, nav_x, rc.bottom - 4);
                 SelectObject(dc, oldsep);
                 DeleteObject(sep);
+
+                /* 左右箭头：到边界时灰显，提示还能不能翻 */
+                SetTextColor(dc, page > 0 ? RGB(56, 112, 196) : RGB(198, 198, 198));
+                TextOutW(dc, nav_x + 8, 12, L"\u25C0", 1);
+                SetTextColor(dc, page + 1 < pages ? RGB(56, 112, 196) : RGB(198, 198, 198));
+                TextOutW(dc, rc.right - 22, 12, L"\u25B6", 1);
+
+                /* 页码居中画在左右箭头之间 */
                 wchar_t pg[32];
                 swprintf(pg, 32, L"%d/%d", page + 1, pages);
-                SetTextColor(dc, RGB(110, 110, 110));
-                TextOutW(dc, page_x, 12, pg, (int)wcslen(pg));
+                SIZE psz = {};
+                GetTextExtentPoint32W(dc, pg, (int)wcslen(pg), &psz);
+                int mid_l = nav_x + 26;
+                int mid_r = rc.right - 24;
+                int px = mid_l + ((mid_r - mid_l) - (int)psz.cx) / 2;
+                if (px < mid_l) px = mid_l;
+                SetTextColor(dc, RGB(90, 100, 120));
+                TextOutW(dc, px, 12, pg, (int)wcslen(pg));
             }
             SelectObject(dc, oldfont);
             DeleteObject(font);
@@ -952,7 +982,19 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     case WM_LBUTTONDOWN: {
         if (!svc) return 0;
         int x = (int)(short)LOWORD(lp);
+        /* 右侧页码导航区：◀ 上一页 / ▶ 下一页（与绘制布局保持一致） */
+        if (svc->PageCount() > 1) {
+            RECT rcv;
+            GetClientRect(hwnd, &rcv);
+            int nav_x = rcv.right - CTsfTextService::kPageNavWidth;
+            if (x >= nav_x) {
+                if (x < nav_x + 30) svc->OnPageNavClicked(-1);
+                else if (x >= rcv.right - 30) svc->OnPageNavClicked(1);
+                return 0;
+            }
+        }
         int cell_w = svc->CellWidth();
+        if (cell_w <= 0) return 0;
         int cell = (x - 8) / cell_w;   /* 横排：按 x 坐标命中格子 */
         if (cell < 0 || cell >= CTsfTextService::kPageSize) return 0;
         int idx = svc->CellToIndex(cell);

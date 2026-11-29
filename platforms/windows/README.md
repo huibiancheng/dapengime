@@ -123,6 +123,8 @@ Tab  → 强制显示首音节单字；选完一个字后自动回到词组优�
 数字 1-9 → 选中候选 → ime_learn() → RequestEditSession(OP_COMMIT/UPDATE)
 回车 → 把"已选中文 + 剩余拼音"原样上屏（如"有wenti"），方便直接打英文
 Back → 回退上次选中的词，把消耗的拼音还回来
+翻页 → ← / → 、- / = 、PageUp / PageDown，或点击候选窗右侧 ◀ ▶ 箭头
+       （右侧显示 "3/10" 表示共 10 页，当前第 3 页；到边界时箭头灰显）
 
 Esc / 焦点丢失 → RequestEditSession(OP_CANCEL) → SetText("") → EndComposition
 ```
