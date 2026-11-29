@@ -161,6 +161,15 @@ static bool IsSingleCharUtf8(const std::string& s) {
     return n == 1;
 }
 
+/* UTF-8 串的字符数（只数首字节） */
+static int Utf8Count(const std::string& s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
 /* 是否可能是简拼（只打了声母）：纯小写字母、2~12 个。
    单字母不查——一个字母当声母能对上成千上万个词，只会污染首屏。 */
 static bool IsAbbrevInput(const std::string& s) {
@@ -1185,6 +1194,20 @@ void CTsfTextService::CommitCurrent() {
     std::string rest = pinyin_.substr(consumed);
 
     ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+
+    /* 自动成词：本次选的和上一次选的在同一个 composition 里，就把两者拼成
+       一条用户词一起学。wukai 词库里只有「武凯/吴恺」，用户先选「五」再选
+       「开」，这两次落地后 wukai → 五开 才成为可整取的词，下次打 wukai
+       第一位就是它。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
+    if (!history_.empty()) {
+        const std::pair<std::string, std::string>& prev = history_.back();
+        const std::string combo_py = prev.second + py;
+        const std::string combo_word = prev.first + word;
+        if (Utf8Count(combo_word) <= 4 && combo_py.size() <= 32) {
+            ime_learn(engine_, combo_py.c_str(), combo_word.c_str(), 1.0f);
+        }
+    }
+
     history_.push_back(std::make_pair(word, py));
     committed_prefix_ += word;
     pinyin_ = rest;
