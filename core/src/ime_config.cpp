@@ -219,6 +219,7 @@ void ime_config_default(ImeConfig* c) {
     c->candidates_per_page = IME_PAGE_SIZE_DEFAULT;
     CopyStr(c->page_prev_keys, sizeof(c->page_prev_keys), "Minus");
     CopyStr(c->page_next_keys, sizeof(c->page_next_keys), "Equal");
+    c->fullwidth_punct = 1;
 }
 
 int ime_config_load(const char* path, ImeConfig* c) {
@@ -280,6 +281,18 @@ int ime_config_load(const char* path, ImeConfig* c) {
             }
             char* slot = (key == "page_prev_keys") ? c->page_prev_keys : c->page_next_keys;
             SanitizeKeyList(raw, slot, IME_CONFIG_MAX_KEYS);
+        } else if (key == "fullwidth_punct") {
+            if (cur.Peek('t')) {
+                cur.Skip(0);
+                c->fullwidth_punct = 1;
+            } else if (cur.Peek('f')) {
+                cur.Skip(0);
+                c->fullwidth_punct = 0;
+            } else {
+                double v = 0;
+                if (cur.Num(&v)) c->fullwidth_punct = (v != 0) ? 1 : 0;
+                else cur.Skip(0);
+            }
         } else {
             if (!cur.Skip(0)) break;
         }

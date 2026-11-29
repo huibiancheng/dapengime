@@ -153,6 +153,46 @@ static bool FileExists(const std::wstring& path) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* 递归复制目录（设置程序是 Flutter 产物，一个 exe + data/flutter_assets 一堆文件） */
+static void CopyTree(const std::wstring& src, const std::wstring& dst) {
+    if (!DirExists(dst)) CreateDirectoryW(dst.c_str(), nullptr);
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW((src + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        const std::wstring s = src + fd.cFileName;
+        const std::wstring d = dst + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            CopyTree(s + L"\\", d + L"\\");
+        } else {
+            SetFileAttributesW(d.c_str(), FILE_ATTRIBUTE_NORMAL);
+            CopyFileW(s.c_str(), d.c_str(), FALSE);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+/* 递归删除目录，用于卸载时清掉 settings\ */
+static void RemoveTree(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW((dir + L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            const std::wstring p = dir + fd.cFileName;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                RemoveTree(p + L"\\");
+            } else {
+                SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(p.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
 static void DeleteFileSafe(const std::wstring& path) {
     if (!FileExists(path)) return;
     SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
@@ -235,6 +275,15 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
     std::wstring dll = dst_dir + L"ime_tsf.dll";
     if (!CallDllEntry(dll, "DllRegisterServer")) return false;
 
+    /* 设置程序（Flutter）整目录复制：托盘的「配置」菜单靠它，
+       缺了只是打不开设置，不影响打字，所以失败不致命。 */
+    {
+        const std::wstring src_settings = src_dir + L"settings\\";
+        if (DirExists(src_settings)) {
+            CopyTree(src_settings, dst_dir + L"settings\\");
+        }
+    }
+
     std::wstring uninst = L"\"" + dst_dir + L"ime_setup.exe\" /uninstall";
     bool ok = true;
     ok &= RegSetSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", UninstallDisplayName());
@@ -291,6 +340,7 @@ static bool DoUninstall() {
             DeleteFileSafe(dst_dir + name + L".old");   /* 重启替换留下的旧 DLL */
         }
         DeleteFileSafe(dst_dir + L"user.txt");
+        RemoveTree(dst_dir + L"settings\\");
         RemoveDirectoryW(dst_dir.c_str());
     }
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, kUninstKey);
