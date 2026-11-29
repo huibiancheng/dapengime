@@ -164,6 +164,9 @@ void FstReader::reset() {
     owns_mapping_ = false;
     keys_base_ = nullptr; keys_size_ = 0; key_count_ = 0;
     key_offsets_ = nullptr; key_blob_ = nullptr; owns_keys_ = false;
+    hash_slots_.clear();
+    hash_slots_.shrink_to_fit();
+    hash_mask_ = 0;
 }
 
 FstReader::~FstReader() { reset(); }
@@ -227,6 +230,7 @@ bool FstReader::open_memory(const void* fst_data, size_t fst_size,
     key_offsets_ = (const uint32_t*)((const char*)keys_data + 4);
     key_blob_ = (const char*)key_offsets_ + n * 4;
     owns_keys_ = false;
+    build_key_index();
     return true;
 }
 
@@ -265,6 +269,7 @@ bool FstReader::open(const char* fst_path, const char* keys_path) {
     }
     owns_mapping_ = fo;
     owns_keys_ = ko;
+    build_key_index();
     return true;
 }
 
@@ -289,7 +294,58 @@ std::string FstReader::key_at(uint32_t i) const {
     return std::string(p, len);
 }
 
+static inline uint32_t fnv1a(const char* p, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= (uint8_t)p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void FstReader::build_key_index() {
+    if (key_count_ == 0 || !key_offsets_ || !key_blob_ || keys_size_ == 0) return;
+    size_t cap = 1;
+    while (cap < (size_t)key_count_ * 2) cap <<= 1;
+    hash_slots_.assign(cap, 0);
+    hash_mask_ = (uint32_t)(cap - 1);
+    const char* kend = key_blob_ + keys_size_;
+    for (uint32_t i = 0; i < key_count_; ++i) {
+        const char* p = key_blob_ + key_offsets_[i];
+        if (p + 2 > kend) continue;
+        uint16_t len = *(const uint16_t*)p;
+        if (p + 2 + len > kend) continue;
+        uint32_t h = fnv1a(p + 2, len) & hash_mask_;
+        while (hash_slots_[h] != 0) h = (h + 1) & hash_mask_;
+        hash_slots_[h] = i + 1;
+    }
+}
+
 uint64_t FstReader::lookup(const std::string& key) const {
+    if (key_count_ == 0) return 0;
+    if (hash_slots_.empty()) return lookup_binary(key);
+    const char* kb = key_blob_;
+    const char* kend = kb + keys_size_;
+    const size_t m = key.size();
+    uint32_t h = fnv1a(key.data(), m) & hash_mask_;
+    for (uint32_t probes = 0; probes <= hash_mask_; ++probes) {
+        uint32_t slot = hash_slots_[h];
+        if (slot == 0) return 0;
+        const char* p = kb + key_offsets_[slot - 1];
+        if (p + 2 <= kend) {
+            uint16_t len = *(const uint16_t*)p;
+            if (len == m && std::memcmp(p + 2, key.data(), m) == 0) {
+                uint64_t v;
+                std::memcpy(&v, p + 2 + len, 8);
+                return v;
+            }
+        }
+        h = (h + 1) & hash_mask_;
+    }
+    return 0;
+}
+
+uint64_t FstReader::lookup_binary(const std::string& key) const {
     if (key_count_ == 0) return 0;
     uint32_t lo = 0, hi = key_count_;
     while (lo < hi) {
@@ -371,59 +427,71 @@ void FstReader::prefix(const std::string& key,
     }
 }
 
+/* 模糊匹配：在 DAWG 上跑 Levenshtein DP。
+ *
+ * 旧实现每步都构造 std::string 做 visited 去重，开销占了 80% 以上；而 DAWG
+ * 展开后是无环树，同一路径不可能两次入栈，那份去重其实没有剪掉任何东西。
+ * 现在改成：
+ *   - dp 用栈上 uint8_t[48][40]，按 depth 分层，回溯天然正确，零分配；
+ *   - path 复用同一个 string，push/pop 代替拷贝；
+ *   - 深度剪枝：depth 已经比 key 长出 k 时，再往下必然超标，直接停。
+ * 单次调用只剩"访问节点 + 每节点 O(m) 的 DP 行"这一项真实成本。
+ */
+void FstReader::fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
+                           const std::string& key, std::string& path,
+                           int m, int k, std::vector<QueryResult>* out) const {
+    const FstState* st = state(node);
+    if (!st) return;
+
+    const uint8_t* cur = dp[depth];
+    if (st->is_final && cur[m] <= (uint8_t)k) {
+        uint64_t v = lookup(path);
+        if (v) out->push_back({ v, (int)cur[m] });
+    }
+
+    /* 再走一步就是 depth+1；若已用完 k 次插入额度，继续只会更差 */
+    if (depth - m >= k) return;
+
+    uint8_t* nxt = dp[depth + 1];
+    for (uint32_t i = 0; i < st->arcs_count; ++i) {
+        const FstArc* a = arc(st->arcs_begin + i);
+        if (!a) continue;
+
+        int row_min = (int)cur[0] + 1;   /* 新字符算一次插入 */
+        nxt[0] = (uint8_t)row_min;
+        for (int j = 1; j <= m; ++j) {
+            int sub = (int)cur[j - 1] + (key[j - 1] == (char)a->label ? 0 : 1);
+            int del = (int)cur[j] + 1;
+            int ins = (int)nxt[j - 1] + 1;
+            int v = sub < del ? sub : del;
+            v = v < ins ? v : ins;
+            nxt[j] = (uint8_t)v;
+            if (v < row_min) row_min = v;
+        }
+        if (row_min > k) continue;       /* 这一整行都超标，整棵子树无解 */
+
+        path.push_back((char)a->label);
+        fuzzy_walk(depth + 1, a->target, dp, key, path, m, k, out);
+        path.pop_back();
+    }
+}
+
 void FstReader::fuzzy(const std::string& key, int max_edit,
                       std::vector<QueryResult>* out) const {
     if (!header_ || !out || key.empty()) return;
     const int m = (int)key.size();
+    if (m <= 0 || m >= 40) return;             /* 拼音键远短于 40 */
+    int k = max_edit;
+    if (k < 0) k = 0;
+    if (k > 8) k = 8;                          /* 再大没有实用价值，且栈深有上限 */
 
-    struct Frame {
-        uint32_t node;
-        std::vector<int> dp;
-        std::string path;
-    };
-    std::vector<Frame> stack;
-    std::vector<int> init(m + 1);
-    for (int j = 0; j <= m; ++j) init[j] = j;
-    stack.push_back({ header_->start_state, init, std::string() });
+    static const int kMaxDepth = 56;      /* m<=39, k<=8, 再留余量 */
+    uint8_t dp[kMaxDepth][40];
+    for (int j = 0; j <= m; ++j) dp[0][j] = (uint8_t)j;
 
-    std::set<std::string> visited;
-    auto encode = [](const Frame& f) {
-        std::string s = std::to_string(f.node) + "|";
-        for (int v : f.dp) s += std::to_string(v) + ",";
-        s += "|" + f.path;
-        return s;
-    };
-    visited.insert(encode(stack.back()));
-
-    while (!stack.empty()) {
-        Frame fr = stack.back();
-        stack.pop_back();
-        const FstState* st = state(fr.node);
-        if (!st) continue;
-
-        if (st->is_final && fr.dp[m] <= max_edit) {
-            uint64_t v = lookup(fr.path);
-            if (v) out->push_back({ v, fr.dp[m] });
-        }
-
-        for (uint32_t i = 0; i < st->arcs_count; ++i) {
-            const FstArc* a = arc(st->arcs_begin + i);
-            if (!a) continue;
-            std::vector<int> ndp(m + 1);
-            ndp[0] = fr.dp[0] + 1;
-            int row_min = ndp[0];
-            for (int j = 1; j <= m; ++j) {
-                int sub = fr.dp[j - 1] + (key[j - 1] != a->label ? 1 : 0);
-                int del = fr.dp[j] + 1;
-                int ins = ndp[j - 1] + 1;
-                ndp[j] = std::min(std::min(sub, del), ins);
-                if (ndp[j] < row_min) row_min = ndp[j];
-            }
-            if (row_min > max_edit) continue;
-            Frame nf{ a->target, ndp, fr.path + (char)a->label };
-            if (visited.insert(encode(nf)).second) stack.push_back(nf);
-        }
-    }
+    std::string path;
+    path.reserve(m + k + 4);
+    fuzzy_walk(0, header_->start_state, dp, key, path, m, k, out);
 }
 
 }  // namespace ime

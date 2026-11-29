@@ -242,6 +242,9 @@ private:
     /* STAGE_PHRASE = 默认：最长完美匹配前缀的词优先；STAGE_CHAR = Tab 强制首音节单字 */
     enum Stage { STAGE_PHRASE = 0, STAGE_CHAR = 1 };
     Stage stage_;
+    /* 模糊模式：按 ` 切换，用编辑距离 <=3 在整本词典里找只差几个字母的词，
+       用于"手滑打错键"（nihap → 你好）。选完一个词后自动退出。 */
+    bool fuzzy_mode_;
     std::string committed_prefix_;         /* 已选字，保留在 composition 前缀 */
     std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音) */
 
@@ -260,7 +263,7 @@ CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
       activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
-      stage_(STAGE_PHRASE),
+      stage_(STAGE_PHRASE), fuzzy_mode_(false),
       candidate_hwnd_(nullptr), cell_width_(60) {
     caret_rect_ = {0, 0, 0, 0};
     InterlockedIncrement(&g_lock_count);
@@ -420,6 +423,7 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
     if (!composing_) return false;
     if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
         wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
+        wp == VK_OEM_3 ||                            /* ` 切换模糊搜索 */
         wp == VK_UP || wp == VK_DOWN ||
         wp == VK_LEFT || wp == VK_RIGHT ||
         wp == VK_PRIOR || wp == VK_NEXT ||            /* PageUp / PageDown 翻页 */
@@ -531,6 +535,14 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     case VK_TAB:
         /* Tab 强制首音节单字列表；选完一个字后自动回到词组优先流程 */
         if (!pinyin_.empty()) EnterCharStage();
+        break;
+    case VK_OEM_3:              /* ` 切换模糊搜索（编辑距离 <= 3） */
+        if (!pinyin_.empty()) {
+            fuzzy_mode_ = !fuzzy_mode_;
+            selected_ = 0;
+            page_ = 0;
+            RefreshCandidates();
+        }
         break;
     case VK_SPACE:
         /* 空格：提交当前高亮的候选。翻页会把高亮重置到本页首格，
@@ -702,7 +714,11 @@ void CTsfTextService::RefreshCandidates() {
 
     int n = 0;
     ImeCandidate buf[256];
-    if (stage_ == STAGE_CHAR) {
+    if (fuzzy_mode_) {
+        /* ` 触发的模糊搜索：整串按编辑距离 <=3 匹配，命中词消耗全部拼音 */
+        n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
+        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)pinyin_.size();
+    } else if (stage_ == STAGE_CHAR) {
         /* Tab 强制首音节单字列表 */
         char syl[32][32];
         int sn = ime_split_syllables(pinyin_.c_str(), syl, 32);
@@ -718,6 +734,12 @@ void CTsfTextService::RefreshCandidates() {
     } else {
         /* 默认：最长完美匹配前缀的词优先，再追加单字 */
         n = ime_query_phrase(engine_, pinyin_.c_str(), 256, buf);
+        /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
+           免得候选窗空着什么都不给。正常输入不会走到这里。 */
+        if (n == 0 && pinyin_.size() >= 3) {
+            n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
+            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)pinyin_.size();
+        }
     }
     if (n > 0) candidates_.assign(buf, buf + n);
     if (candidates_.empty()) { HideCandidate(); return; }
@@ -744,6 +766,7 @@ void CTsfTextService::CommitCurrent() {
     pinyin_ = rest;
     /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
     stage_ = STAGE_PHRASE;
+    fuzzy_mode_ = false;      /* 模糊模式只对本次整串输入有效 */
     selected_ = 0;
     page_ = 0;
 
@@ -772,6 +795,7 @@ void CTsfTextService::CancelComposition() {
 
 void CTsfTextService::ResetCompositionState() {
     stage_ = STAGE_PHRASE;
+    fuzzy_mode_ = false;
     committed_prefix_.clear();
     history_.clear();
     pinyin_.clear();

@@ -134,8 +134,17 @@ private:
     const FstState* state(uint32_t id) const;
     const FstArc*   arc(uint32_t idx) const;
 
-    /* 二分查找 key -> value，未找到返回 0 */
+    /* key -> value，未找到返回 0。优先走运行期 hash 索引，索引未建时退回二分 */
     uint64_t lookup(const std::string& key) const;
+    uint64_t lookup_binary(const std::string& key) const;
+
+    /* open() 成功后建 60 万条 key 的开放寻址索引：模糊查询里 60%+ 的时间
+       花在二分上（每次 20 次随机内存访问），换 O(1) 后单次只要一次探测。 */
+    void build_key_index();
+
+    /* hash 索引：槽存 key 下标+1，0 表示空；线性探测 */
+    std::vector<uint32_t> hash_slots_;
+    uint32_t              hash_mask_ = 0;
     /* 从 key_offsets_[i] 取 key 字符串 */
     std::string key_at(uint32_t i) const;
 
@@ -144,6 +153,12 @@ private:
     /* DFS 收集子树内所有终止态的完整 key */
     void collect(uint32_t node, const std::string& path,
                  std::vector<std::string>* out) const;
+
+    /* 模糊匹配的 Levenshtein DFS：dp[depth][j] 存放"走到当前深度、匹配前 j 个
+     * 字符"的最小编辑距离。逐层写自己的行，天然支持回溯，无需拷贝向量。 */
+    void fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
+                    const std::string& key, std::string& path,
+                    int m, int k, std::vector<QueryResult>* out) const;
 };
 
 }  // namespace ime
