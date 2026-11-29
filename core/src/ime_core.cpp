@@ -732,9 +732,12 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
     };
 
     /* 整串没有任何词把它完整吃掉时（封航只吃了前 8 个字母 fenghang，
-       末尾 ling 还悬着），多半是某个音节的字母打错/漏打了：按编辑距离找回
-       整词压到最前。正常输入不会进来——kaifa→开发(consume 5/5)、
-       nihao→你好(5/5)、xianzai→现在(7/7) 都算被完整覆盖。 */
+       末尾 ling 还悬着），多半是某个音节的字母打错/漏打了。
+       此时候选顺序是：
+         1) 模糊纠正命中的整词（最多 5 条，按编辑距离→权重排好）
+         2) 原本的精确结果（部分词 + 单字）——用户确实想逐字打时还能用
+       正常输入不会进来——kaifa→开发(5/5)、nihao→你好(5/5)、
+       xianzai→现在(7/7) 都算被完整覆盖，直接给精确结果。 */
     {
         const int total = (int)std::strlen(pinyin);
         bool whole_covered = false;
@@ -745,8 +748,11 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
             }
         }
         if (!whole_covered) {
-            ImeCandidate fixed[16];
-            const int fcn = ime_query_correct(eng, pinyin, 16, fixed);
+            /* 只要 top5：d=1/2/3 一共能命中几十个近似词，全铺出来会把
+               用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。 */
+            const int kCorrectTop = 5;
+            ImeCandidate fixed[kCorrectTop];
+            const int fcn = ime_query_correct(eng, pinyin, kCorrectTop, fixed);
             for (int i = 0; i < fcn; ++i) append(fixed[i]);
         }
     }
