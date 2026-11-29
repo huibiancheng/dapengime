@@ -105,6 +105,24 @@ IME_API int ime_query_mix(ImeEngine* eng,
                           int max_results,
                           ImeCandidate* out);
 
+/* 拼错纠正：整串只拼出一堆单字时，按编辑距离找回最可能的整词
+ *   典型场景：想打"凤凰岭"(fenghuangling)，打成 fenghangling（漏一个 u）。
+ *   整串恰好能切成 feng|hang|ling，全拼于是只给出"风/航/令"一屏单字。
+ *
+ *   内部自检：整串不能已是词典键、必须能切成 2~6 个完整音节（末尾半音节
+ *   视为"还在打字"），命中词的字数必须等于音节数。编辑距离 1→2→3 递进，
+ *   前一级有结果即返回。
+ *
+ *   input       : 整串拼音（纯小写）
+ *   max_results : 最多返回条数（建议 8~16）
+ *   返回候选的 pinyin_len = 整串长度（选中即吃掉全部输入）。
+ *   调用方应先确认"当前候选全是单字"，否则正常输入也会被纠正词抢占前排。
+ */
+IME_API int ime_query_correct(ImeEngine* eng,
+                              const char* input,
+                              int max_results,
+                              ImeCandidate* out);
+
 /* 切分拼音流为音节序列（逐字选字用）
  *   pinyin      : 连续拼音（ASCII，如 "zhongguo"）
  *   out         : 调用者分配的字符串数组，每个元素拷贝一个音节（需 >=32 字节）
