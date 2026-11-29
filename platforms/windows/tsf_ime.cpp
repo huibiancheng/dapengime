@@ -100,6 +100,40 @@ static void EnsureUserProfileEnabled() {
     EnsureRegDword(HKEY_CURRENT_USER, L"Software\\Microsoft\\CTF\\LangBar", L"ShowStatus", 1);
 }
 
+/* 拉起托盘程序（dapeng_tray.exe，与本 DLL 同目录）。
+   Windows 8 起任务栏输入指示器不再承载第三方 TSF 语言栏项，
+   AddItem 一律 E_FAIL（实测见 %TEMP%\dapeng_langbar.log），
+   所以"右键图标出菜单"改由独立托盘进程提供，这也是小狼毫/PIME 的做法。
+   每次进程只尝试一次，失败不重试，绝不阻塞打字。 */
+static void GetModuleDir(std::wstring* dir);   /* 定义在下方 */
+
+static void EnsureTrayProcess() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+
+    /* 已有实例在跑就直接返回；互斥体名与 tray_app.cpp 中一致 */
+    HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\DapengImeTray");
+    if (mutex) {
+        CloseHandle(mutex);
+        return;
+    }
+
+    std::wstring dir;
+    GetModuleDir(&dir);
+    std::wstring exe = dir + L"dapeng_tray.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmd = L"\"" + exe + L"\"";
+    if (CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
 /* 显示名：中文系统显示"大鹏输入法"，英文系统显示"dapeng" */
 static const wchar_t* DisplayName() {
     LANGID lang = GetUserDefaultUILanguage();
@@ -433,8 +467,17 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
     }
 
     EnsureCandidateClass();
-    /* 注册语言栏按钮：任务栏图标右键「配置」。拿不到语言栏项管理器时不影响打字 */
-    langbar_ = LangBar_Create(CLSID_LocalPinyinIme, L"大鹏输入法", thread_mgr_);
+
+    /* 任务栏图标 + 右键菜单：交给独立托盘进程。
+       （Win8+ 语言栏已不接受第三方 TSF 项，AddItem 必失败，详见 EnsureTrayProcess）
+       设 DAPENG_TRY_LANGBAR=1 时仍会尝试注册语言栏项，仅用于日后排查系统行为变化。 */
+    EnsureTrayProcess();
+    {
+        char env[8] = {0};
+        if (GetEnvironmentVariableA("DAPENG_TRY_LANGBAR", env, (DWORD)sizeof env) > 0) {
+            langbar_ = LangBar_Create(CLSID_LocalPinyinIme, L"大鹏输入法", thread_mgr_);
+        }
+    }
     activated_ = true;
     return S_OK;
 }
@@ -481,10 +524,8 @@ STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
             ShowCandidate();
         }
         /* 语言栏按钮在 Activate 时可能挂不上（那一刻线程还没有焦点文档），
-           拿到焦点后补挂一次，失败就等下次焦点再试 */
-        if (!langbar_) {
-            langbar_ = LangBar_Create(CLSID_LocalPinyinIme, L"大鹏输入法", thread_mgr_);
-        }
+           这里只补一次托盘进程；语言栏项在 Win8+ 已被系统废弃，不再重试 */
+        EnsureTrayProcess();
     }
     return S_OK;
 }

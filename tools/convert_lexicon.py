@@ -13,6 +13,7 @@
 """
 import csv
 import glob
+import itertools
 import math
 import os
 import sys
@@ -42,6 +43,35 @@ def load_char_pinyin(path):
             py = rest.split('#')[0].strip().split()[0]
             py = strip_tone(py).split(',')[0]
             table[chr(int(cp_part.replace('U+', ''), 16))] = py
+    return table
+
+
+def load_polyphone(path):
+    """字 -> [读音...]（按常用度降序），来自 build_polyphone.py 的词级对齐统计。
+
+    kMandarin 每字只给一个读音，多音字在库里就只剩一半：
+    弹只有 dan，用户打 tan 一个字都出不来。这张表补上其它读音。
+    """
+    table = {}
+    if not os.path.exists(path):
+        print(f'警告: 缺少 {path}，多音字将只有主读音；'
+              f'先跑 python tools/build_polyphone.py data')
+        return table
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('#') or not line.strip():
+                continue
+            parts = line.rstrip('\n').split('\t')
+            if len(parts) < 3:
+                continue
+            pairs = []
+            for i in range(1, len(parts) - 1, 2):
+                try:
+                    pairs.append((parts[i], int(parts[i + 1])))
+                except ValueError:
+                    continue
+            if pairs:
+                table[parts[0]] = pairs
     return table
 
 
@@ -128,6 +158,32 @@ def main():
 
     # 2/3. Rime: 词 + 权重, 用 phrases 表补拼音, 单字表兜底, 只保留纯简体词
     char_py = load_char_pinyin(os.path.join(data_dir, 'kMandarin_8105.txt'))
+    poly = load_polyphone(os.path.join(data_dir, 'polyphone.txt'))
+    print(f'多音字表: {len(poly)} 个字')
+
+    def readings_of(ch):
+        """该字的全部读音，主读音在前（kMandarin 优先，其余按常用度）"""
+        primary = char_py.get(ch)
+        extra = [r for r, _ in poly.get(ch, ()) if r != primary]
+        return ([primary] if primary else []) + extra
+
+    def reading_mult(ch, reading):
+        """非主读音的权重系数。
+
+        按「这个读音在真实词里占多大比例」定：弹=dàn 417 / tán 159，
+        tán 占 28%，属于真正常用读音，不该打折太多，否则打 tan 时
+        弹会掉到第四页；而「说」读 yuè 只占 0.4%，就该老实排后面。
+        """
+        pairs = poly.get(ch)
+        if not pairs:
+            return 0.45
+        total = sum(n for _, n in pairs)
+        if total <= 0:
+            return 0.45
+        for r, n in pairs:
+            if r == reading:
+                return 1.0 if n / total >= 0.10 else 0.45
+        return 0.45
     # large_pinyin.txt 有 41 万词级拼音（含多音词正确读音，如 重庆=chongqing）
     phrase_py_path = os.path.join(data_dir, 'large_pinyin.txt')
     if not os.path.exists(phrase_py_path):
@@ -188,11 +244,26 @@ def main():
 
                 # 优先词级拼音表
                 py_key = phrase_py.get(word)
+                extra_keys = []
                 if py_key:
                     rime_phrase += 1
                 else:
-                    # 单字兜底 (可能有多音字错误, 权重压低)
-                    py_key = ''.join(char_py[c] for c in word)
+                    # 单字兜底：多音字要展开成所有读音组合，
+                    # 否则「弹不出」只会进 danbuchu，用户打 tanbuchu 找不到。
+                    # 主组合（各字取主读音）保留较高权重，其余按概率靠后。
+                    opts = [readings_of(c) for c in word]
+                    opts = [[r for r in o if r] or [''] for o in opts]
+                    if len(word) == 1:
+                        # 单字交给 2.6 处理：那里按读音比例定权重
+                        py_key = opts[0][0] if opts and opts[0] else ''
+                        combos = [py_key]
+                    elif any(len(o) > 1 for o in opts):
+                        combos = [''.join(c) for c in itertools.islice(
+                            itertools.product(*opts), 8)]
+                    else:
+                        combos = [''.join(char_py.get(c, '') for c in word)]
+                    py_key = combos[0]
+                    extra_keys = [k for k in combos[1:] if k and k != py_key]
                     rime_char += 1
 
                 try:
@@ -214,6 +285,8 @@ def main():
                         baseline = math.log10(cww + 1) * 60.0
                         weight = max(weight, baseline)
                 add(py_key, word, weight)
+                for k in extra_keys:
+                    add(k, word, weight * 0.62)
 
     # 2.5. large_pinyin 全量词级拼音兜底：很多常用词（如"开发/问题"）不在 THUOCL/rime
     #      词频表里，但有准确的词级拼音。放在 rime 之后，只补缺、不覆盖已有词频。
@@ -247,6 +320,18 @@ def main():
             add(py_key, word, weight)
             phrase_added += 1
 
+    # 2.6 单字多读音：给每个多音字补上主读音以外的读音条目。
+    #     只补"库里已经有单字条目"的字（8017 个字），避免生僻字凭空进候选。
+    #     权重打个折：同音字里主读音仍然优先，但不至于打另一方拼音时找不到。
+    single_extra = 0
+    for (py, word), weight in list(entries.items()):
+        if len(word) != 1:
+            continue
+        for r in readings_of(word)[1:]:
+            if (r, word) not in entries:
+                add(r, word, weight * reading_mult(word, r))
+                single_extra += 1
+
     # 写出: 按拼音排序
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write('# 拼音\t词\t权重\n')
@@ -259,6 +344,7 @@ def main():
     print(f'large_pinyin 词级拼音纳入: {phrase_added} / {phrase_total} 条')
     if use_rime:
         print(f'Rime 读入: {rime_total} 条 (词级拼音 {rime_phrase}, 单字兜底 {rime_char}, 繁体跳过 {rime_skip})')
+    print(f'单字补读音: {single_extra} 条')
     print(f'合并去重后: {len(entries)} 条, {len(py_keys)} 个拼音键')
     print(f'写出: {out_path}')
     return 0

@@ -18,11 +18,32 @@
 | [rime/rime-essay](https://github.com/rime/rime-essay) | 通用高频词 + 权重（繁体，构建时转简体） | 44.3 万条 | 见仓库 |
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) | 单字拼音兜底（8105 简体字表） | 8105 字 | MIT |
 
-转换后合并去重：**282,768 条词条，226,947 个拼音键**。
+转换后合并去重：**95.0 万条词条，64.4 万个拼音键**。
 
 - 词级拼音优先（准确），单字表仅作兜底（权重 ×0.8 降权）。
 - 繁体词已过滤（Rime 里 30 万条繁体词跳过），只保留简体输入法候选。
 - 权重统一用 `log10(freq+1) × 100` 压缩数量级。
+
+### 多音字（`data/polyphone.txt`）
+
+`kMandarin_8105.txt` 每个字只给**一个**读音（弹 = dàn），所以最初整个词库里
+只有 `dan 弹`，用户打 `tan` 一个字都出不来——不只是"弹"，所有多音字都缺另一半。
+
+`tools/build_polyphone.py` 从 46 万条词级拼音里反推：把「词的字」和「词的音节」
+对齐（字数必须等于音节数，46 万条里只有 3 条对不上），统计每个字实际出现过的读音：
+
+```
+弹  dan 417  tan 159      长  chang 1779  zhang 464
+行  xing 2712 hang 353    重  zhong 1301 chong 513
+```
+
+得到 **571 个多音字**（只收出现 ≥2 次的读音，避免对齐噪声）。写入词库时：
+
+- **单字**：主读音保持原权重，其余读音按占比定系数——
+  占比 ≥10% 视作常用读音（不打折），否则 ×0.45。
+  弹 tán 占 28% → 打 `tan` 时排第 2；说 shuì 占 0.4% → 打 `shui` 时排第 6 以后。
+- **词组**：词级拼音表里没有的词（如「弹不出」），按各字读音组合展开最多 8 种，
+  主组合权重 ×0.8、其余 ×0.62，所以 `tanbuchu` 也能出「弹不出」。
 
 GitHub 直连不通时，用 `https://fastly.jsdelivr.net/gh/<owner>/<repo>@master/<path>` 下载。
 
@@ -183,6 +204,7 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 
 ```bash
 python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的繁体词转简体
+python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin

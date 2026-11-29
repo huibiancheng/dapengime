@@ -22,7 +22,7 @@ if "%GXX%"=="g++" (
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%PKG%" mkdir "%PKG%"
 
-echo [1/4] Compiling TSF DLL...
+echo [1/5] Compiling TSF DLL...
 "%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE ^
     -I"%ROOT%\core\include" ^
     tsf_ime.cpp langbar_item.cpp ^
@@ -34,7 +34,17 @@ echo [1/4] Compiling TSF DLL...
     -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32 -lshell32
 if errorlevel 1 exit /b 1
 
-echo [2/4] Compiling setup exe (GUI wizard)...
+echo [2/5] Compiling tray app (dapeng_tray.exe)...
+"%GXX%" -std=c++17 -O2 -municode -mwindows ^
+    -DUNICODE -D_UNICODE ^
+    -I"%ROOT%\core\include" ^
+    tray_app.cpp "%ROOT%\core\src\ime_config.cpp" ^
+    -o "%PKG%\dapeng_tray.exe" ^
+    -static ^
+    -lole32 -luser32 -lgdi32 -ladvapi32 -lshell32
+if errorlevel 1 exit /b 1
+
+echo [3/5] Compiling setup exe (GUI wizard)...
 "%GXX%" -std=c++17 -O2 -mwindows ^
     ime_setup.cpp ^
     -o "%PKG%\ime_setup.exe" ^
@@ -50,13 +60,13 @@ if errorlevel 1 exit /b 1
     test_langbar.cpp -o "%OUT%\test_langbar.exe" -static -lole32 -loleaut32 -luuid
 if errorlevel 1 exit /b 1
 
-echo [3/4] Copying dictionaries...
+echo [4/5] Copying dictionaries...
 copy /Y "%ROOT%\data\base.fst"       "%PKG%\base.fst"       >nul
 copy /Y "%ROOT%\data\keys.bin"       "%PKG%\keys.bin"       >nul
 copy /Y "%ROOT%\data\candidates.bin" "%PKG%\candidates.bin" >nul
 copy /Y "%OUT%\ime_tsf.dll"          "%PKG%\ime_tsf.dll"    >nul
 
-echo [4/4] Creating launchers...
+echo [5/5] Creating launchers...
 > "%PKG%\install.bat" echo @echo off
 >>"%PKG%\install.bat" echo "%%~dp0ime_setup.exe" /install
 > "%PKG%\uninstall.bat" echo @echo off
@@ -65,7 +75,7 @@ echo [4/4] Creating launchers...
 echo.
 echo Done.
 echo   Release package: %PKG%
-echo   Files: ime_setup.exe + ime_tsf.dll + 3 dictionaries + install/uninstall launchers
+echo   Files: ime_setup.exe + ime_tsf.dll + dapeng_tray.exe + 3 dictionaries + launchers
 echo.
 echo Usage:
 echo   Double-click ime_setup.exe for GUI wizard, or use /install /uninstall /dryrun.

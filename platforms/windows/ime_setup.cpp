@@ -38,8 +38,13 @@ static const wchar_t* kUninstKey   =
 
 static const wchar_t* kPayload[] = {
     L"ime_tsf.dll", L"base.fst", L"keys.bin",
-    L"candidates.bin", L"ime_setup.exe",
+    L"candidates.bin", L"ime_setup.exe", L"dapeng_tray.exe",
 };
+
+/* 托盘程序不是输入法的必需品：缺它就只是没有右键菜单，不影响打字 */
+static bool IsOptionalPayload(const wchar_t* name) {
+    return _wcsicmp(name, L"dapeng_tray.exe") == 0;
+}
 
 static const wchar_t* UninstallDisplayName() {
     LANGID lang = GetUserDefaultUILanguage();
@@ -102,6 +107,17 @@ static bool RegSetSz(HKEY parent, const wchar_t* subkey,
                             (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
     RegCloseKey(hk);
     return r == ERROR_SUCCESS;
+}
+
+/* 删 HKCU\...\Run 下的开机自启项（卸载时用） */
+static void RegDeleteRunValue(const wchar_t* name) {
+    HKEY hk = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+        RegDeleteValueW(hk, name);
+        RegCloseKey(hk);
+    }
 }
 
 static bool RegGetSz(HKEY parent, const wchar_t* subkey,
@@ -201,6 +217,8 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
     CleanupLegacy();
 
     for (const wchar_t* name : kPayload) {
+        /* 托盘程序允许缺失（老安装包只有 DLL + 词库） */
+        if (IsOptionalPayload(name) && !FileExists(src_dir + name)) continue;
         if (!FileExists(src_dir + name)) return false;
     }
     if (!DirExists(dst_dir) && !CreateDirectoryW(dst_dir.c_str(), nullptr)) {
@@ -210,6 +228,7 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
         std::wstring src = src_dir + name;
         std::wstring dst = dst_dir + name;
         if (_wcsicmp(src.c_str(), dst.c_str()) == 0) continue;
+        if (IsOptionalPayload(name) && !FileExists(src)) continue;
         if (!ReplaceFileSafe(src, dst)) return false;
     }
 
@@ -225,11 +244,45 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
     ok &= RegSetSz(HKEY_LOCAL_MACHINE, kUninstKey, L"UninstallString", uninst.c_str());
     ok &= RegSetSz(HKEY_LOCAL_MACHINE, kUninstKey, L"NoModify", L"1");
     ok &= RegSetSz(HKEY_LOCAL_MACHINE, kUninstKey, L"NoRepair", L"1");
+
+    /* 托盘程序：写 HKCU Run 实现开机自启，然后立即拉起一份，
+       这样装完不用注销就能看到图标（TSF 层激活时也会兜底拉起）。 */
+    std::wstring tray = dst_dir + L"dapeng_tray.exe";
+    if (FileExists(tray)) {
+        std::wstring run_val = L"\"" + tray + L"\"";
+        RegSetSz(HKEY_CURRENT_USER,
+                 L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                 L"DapengImeTray", run_val.c_str());
+        STARTUPINFOW si = {sizeof(si)};
+        PROCESS_INFORMATION pi = {};
+        std::wstring cmd = run_val;
+        if (CreateProcessW(tray.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, dst_dir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
     return ok;
 }
 
 static bool DoUninstall() {
     std::wstring dst_dir = InstallDir();
+    /* 先让托盘程序自己退出，否则 exe 被占用删不掉 */
+    {
+        std::wstring tray = dst_dir + L"dapeng_tray.exe";
+        if (FileExists(tray)) {
+            STARTUPINFOW si = {sizeof(si)};
+            PROCESS_INFORMATION pi = {};
+            std::wstring cmd = L"\"" + tray + L"\" --quit";
+            if (CreateProcessW(tray.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+                               CREATE_NO_WINDOW, nullptr, dst_dir.c_str(), &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 1500);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+    }
+    RegDeleteRunValue(L"DapengImeTray");
     if (DirExists(dst_dir)) {
         std::wstring dll = dst_dir + L"ime_tsf.dll";
         if (FileExists(dll)) CallDllEntry(dll, "DllUnregisterServer");
