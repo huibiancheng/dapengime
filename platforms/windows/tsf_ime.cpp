@@ -533,10 +533,10 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         if (!pinyin_.empty()) EnterCharStage();
         break;
     case VK_SPACE:
-        /* 空格：直接选第一个候选并提交（词组词/逐字单字都一样）。
-           想逐字选择请按 Tab，空格不再用于进入逐字阶段。 */
-        selected_ = 0;
-        page_ = 0;
+        /* 空格：提交当前高亮的候选。翻页会把高亮重置到本页首格，
+           所以"翻到第 N 页 + 空格"提交的是该页第一个，不会被拉回第一页；
+           没翻页时高亮就是全局第一个，语义不变。
+           想逐字选择请按 Tab，空格不用于进入逐字阶段。 */
         CommitCurrent();
         break;
     case VK_RETURN: {
