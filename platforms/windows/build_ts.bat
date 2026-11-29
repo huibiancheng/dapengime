@@ -35,10 +35,16 @@ echo [1/5] Compiling TSF DLL...
 if errorlevel 1 exit /b 1
 
 echo [2/5] Compiling tray app (dapeng_tray.exe)...
+set "WRES=windres"
+for %%I in ("%GXX%") do if not "%%~dpI"=="" if exist "%%~dpIwindres.exe" set "WRES=%%~dpIwindres.exe"
+set "RES_OBJ="
+if exist "%OUT%\dapeng_res.o" del "%OUT%\dapeng_res.o" >nul 2>nul
+"%WRES%" dapeng.rc -O coff -o "%OUT%\dapeng_res.o" && set "RES_OBJ=%OUT%\dapeng_res.o"
+if not defined RES_OBJ echo [WARN] windres failed - tray will fall back to the drawn icon.
 "%GXX%" -std=c++17 -O2 -municode -mwindows ^
     -DUNICODE -D_UNICODE ^
     -I"%ROOT%\core\include" ^
-    tray_app.cpp "%ROOT%\core\src\ime_config.cpp" ^
+    tray_app.cpp "%ROOT%\core\src\ime_config.cpp" "%RES_OBJ%" ^
     -o "%PKG%\dapeng_tray.exe" ^
     -static ^
     -lole32 -luser32 -lgdi32 -ladvapi32 -lshell32

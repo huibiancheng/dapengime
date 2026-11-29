@@ -280,11 +280,15 @@ void SetAutoStart(bool on) {
    用户抱怨"看不到图标"多半就是这个。这里在图标登记项里把自己的
    IsPromoted 置 1，下次资源管理器启动时就落到可见区。
    Win10 没有 NotifyIconSettings，找不到键就直接跳过。 */
-void PromoteSelf() {
+/* 把任务栏里自己那一项标成"始终显示"（Win11 默认新图标塞进折叠区）。
+   返回 true 表示已经找到并写好了，可以停止重试。
+   图标登记项由 explorer 在 NIM_ADD 之后才建，刚启动时可能还读不到，
+   所以调用方会隔一会儿重试几次。 */
+bool PromoteSelf() {
     HKEY root = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings",
                       0, KEY_READ | KEY_WRITE, &root) != ERROR_SUCCESS) {
-        return;
+        return false;
     }
     wchar_t self[MAX_PATH] = {0};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -317,9 +321,13 @@ void PromoteSelf() {
             Log("promoted: %ls", sub);
         }
         RegCloseKey(item);
-        if (match) break;
+        if (match) {
+            RegCloseKey(root);
+            return true;
+        }
     }
     RegCloseKey(root);
+    return false;
 }
 
 void ShowAbout() {
@@ -391,10 +399,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (LOWORD(wp) == ID_QUIT) DestroyWindow(hwnd);
             return 0;
         case WM_TIMER:
-            /* 图标登记项由 explorer 在 NIM_ADD 之后才建立，略等一会儿再读 */
+            /* 图标登记项由 explorer 在 NIM_ADD 之后才建立，可能要等几秒；
+               最多试 10 次（约 15 秒），成功后停表。 */
             if (wp == 1) {
-                KillTimer(hwnd, 1);
-                PromoteSelf();
+                static int tries = 0;
+                if (PromoteSelf() || ++tries >= 10) {
+                    KillTimer(hwnd, 1);
+                    tries = 0;
+                }
             }
             return 0;
         case WM_CLOSE:
@@ -454,8 +466,28 @@ void DumpIcon(HICON icon, const char* path) {
     ReleaseDC(nullptr, screen);
 }
 
+/* 图标资源 ID，和 dapeng.rc 里的一致 */
+#define IDI_DAPENG 101
+
+/* 优先用编译进 exe 的大鹏鸟图标；资源缺失时退回运行时画的「大」，
+   保证极端情况下仍有可见图标，而不是空白。 */
+HICON LoadAppIcon(int size) {
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    HICON ic = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_DAPENG), IMAGE_ICON,
+                                 size, size, LR_DEFAULTCOLOR);
+    if (!ic) ic = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_DAPENG), IMAGE_ICON,
+                                    0, 0, LR_DEFAULTSIZE | LR_DEFAULTCOLOR);
+    return ic;
+}
+
 bool AddTrayIcon(HWND hwnd) {
-    g_icon = MakeIcon(32);
+    if (g_icon) {
+        DestroyIcon(g_icon);
+        g_icon = nullptr;
+    }
+    g_icon = LoadAppIcon(32);
+    if (!g_icon) g_icon = LoadAppIcon(16);
+    if (!g_icon) g_icon = MakeIcon(32);
     if (!g_icon) g_icon = MakeIcon(16);
 
     char dump[MAX_PATH] = {0};
