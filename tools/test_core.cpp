@@ -82,7 +82,8 @@ int main(int argc, char** argv) {
     print_phrase("zhongguo", eng);
     print_phrase("ye", eng);
     print_phrase("youwenti", eng);       /* 无整串完美匹配 → you 的单字 */
-    print_phrase("wenti", eng);          /* 剩余拼音 → 问题 完美匹配 */
+    print_phrase("wenti", eng);          /* 二字词 → 问题 */
+    print_phrase("went", eng);           /* 拼音未完整，但字数匹配 → 问题/问陶 */
     print_phrase("yiranyouwenti", eng);  /* 前缀 yiran 完美匹配 → 依然 等 */
     simulate("youwenti", eng);
     simulate("yiranyouwenti", eng);
