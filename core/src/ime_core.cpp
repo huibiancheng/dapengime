@@ -163,7 +163,8 @@ float user_boost(float count) {
 /*   块: [u16 keylen][key][u32 n][ n x {u16 len, word, f32 weight} ]    */
 /* ------------------------------------------------------------------ */
 
-static const uint32_t kAbbrevMagic = 0x52424241u;  // 'ABBR'
+static const uint32_t kAbbrevMagic = 0x52424241u;    // 'ABBR' v1：候选无拼音
+static const uint32_t kAbbrevMagicV2 = 0x32424241u;  // 'ABB2' v2：候选带连写拼音
 
 class AbbrevTable {
 public:
@@ -171,7 +172,10 @@ public:
     /* 返回词条块偏移（指向 n），没找到返回 false */
     bool find(const std::string& key, uint64_t* out_offset) const;
     bool valid() const { return base_ != nullptr && count_ > 0; }
-    void for_each(uint64_t offset, const std::function<void(const char*, uint16_t, float)>& fn) const;
+    /* py/pylen 是该候选的完整连写拼音；v1 索引没有这个字段时为 nullptr/0 */
+    void for_each(uint64_t offset,
+                  const std::function<void(const char* w, uint16_t wlen, float wt,
+                                           const char* py, uint16_t pylen)>& fn) const;
     ~AbbrevTable();
 
 private:
@@ -180,6 +184,7 @@ private:
     const void* base_ = nullptr;
     size_t size_ = 0;
     bool owns_ = false;
+    bool has_py_ = false;    /* v2 起每个候选带拼音 */
     uint32_t count_ = 0;
     const uint32_t* offsets_ = nullptr;
 };
@@ -210,7 +215,12 @@ bool AbbrevTable::open(const char* path) {
     base_ = base; owns_ = true;
 #endif
     const uint32_t* head = (const uint32_t*)base_;
-    if (head[0] != kAbbrevMagic) return false;
+    if (head[0] == kAbbrevMagicV2) {
+        has_py_ = true;
+    } else if (head[0] != kAbbrevMagic) {
+        return false;
+    }
+    /* v1 索引不含 py 字段，has_py_ 保持 false，for_each 会跳过那一跳 */
     count_ = head[1];
     if (size_ < 8 + (size_t)count_ * 4) return false;
     offsets_ = head + 2;
@@ -257,7 +267,9 @@ bool AbbrevTable::find(const std::string& key, uint64_t* out_offset) const {
 }
 
 void AbbrevTable::for_each(uint64_t offset,
-                           const std::function<void(const char*, uint16_t, float)>& fn) const {
+                           const std::function<void(const char* w, uint16_t wlen,
+                                                    float wt, const char* py,
+                                                    uint16_t pylen)>& fn) const {
     const char* base = (const char*)base_;
     const char* end = base + size_;
     if (base + offset > end - 4) return;
@@ -273,8 +285,20 @@ void AbbrevTable::for_each(uint64_t offset,
         if (q + len + 4 > end) return;
         float w = 0.0f;
         std::memcpy(&w, q + len, 4);
-        fn(q, len, w);
+        const char* word = q;
         q += len + 4;
+
+        const char* py = nullptr;
+        uint16_t pylen = 0;
+        if (has_py_) {
+            if (q + 2 > end) return;
+            std::memcpy(&pylen, q, 2);
+            q += 2;
+            if (q + pylen > end) return;
+            py = q;
+            q += pylen;
+        }
+        fn(word, len, w, py, pylen);
     }
 }
 
@@ -360,7 +384,8 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
 
     uint64_t off = 0;
     if (eng->abbrev.find(key, &off)) {
-        eng->abbrev.for_each(off, [&](const char* w, uint16_t len, float wt) {
+        eng->abbrev.for_each(off, [&](const char* w, uint16_t len, float wt,
+                                      const char*, uint16_t) {
             std::string word(w, len);
             int chars = 0;
             for (unsigned char c : word) if ((c & 0xC0) != 0x80) ++chars;
@@ -774,6 +799,50 @@ static bool SplitRec(const std::string& s, size_t pos,
     return false;
 }
 
+/* ---- 混拼辅助 ---- */
+
+/* s 从 pos 起能否完整切成若干音节。带记忆化：字符串最长 16，
+   但 "a"/"e" 这类单字母音节会让朴素回溯指数膨胀。 */
+static bool CanSplitAllRec(const std::string& s, size_t pos,
+                           std::vector<signed char>& memo) {
+    if (pos >= s.size()) return true;
+    if (memo[pos] >= 0) return memo[pos] != 0;
+    for (size_t len = 6; len >= 1; --len) {
+        if (pos + len > s.size()) continue;
+        if (!SyllableIndex::IsSyllable(s, pos, len)) continue;
+        if (CanSplitAllRec(s, pos + len, memo)) {
+            memo[pos] = 1;
+            return true;
+        }
+    }
+    memo[pos] = 0;
+    return false;
+}
+
+static bool CanSplitAll(const std::string& s) {
+    std::vector<signed char> memo(s.size() + 1, -1);
+    return CanSplitAllRec(s, 0, memo);
+}
+
+/* 枚举 s 的全部音节切分（xian → [xian] 与 [xi][an]）。
+   混拼要试每种切分，因为它们折出的简拼键各不相同。 */
+static void EnumSplits(const std::string& s, size_t pos,
+                       std::vector<std::string>& cur,
+                       std::vector<std::vector<std::string>>* out, int cap) {
+    if ((int)out->size() >= cap) return;
+    if (pos >= s.size()) {
+        out->push_back(cur);
+        return;
+    }
+    for (size_t len = 6; len >= 1; --len) {
+        if (pos + len > s.size()) continue;
+        if (!SyllableIndex::IsSyllable(s, pos, len)) continue;
+        cur.push_back(s.substr(pos, len));
+        EnumSplits(s, pos + len, cur, out, cap);
+        cur.pop_back();
+    }
+}
+
 /* 切成音节单位：能完整切分就全是合法音节；否则前面尽量切出合法音节，
  * 剩余字母作为一个"半个音节"单位。went → wen|t，hello → he|llo。 */
 static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& parts) {
@@ -819,6 +888,100 @@ IME_API int ime_split_syllables(const char* pinyin,
     for (int i = 0; i < n; ++i) {
         std::strncpy(out[i], parts[i].c_str(), 31);
         out[i][31] = '\0';
+    }
+    return n;
+}
+
+IME_API int ime_query_mix(ImeEngine* eng, const char* input,
+                          int max_results, ImeCandidate* out) {
+    if (!eng || !input || !out || max_results <= 0) return 0;
+    if (!eng->abbrev.valid()) return 0;   /* 没有简拼索引就无从折键 */
+    const std::string in(input);
+    if (in.size() < 3 || in.size() > 16) return 0;
+    for (char c : in) {
+        if (c < 'a' || c > 'z') return 0;   /* 混拼只认纯小写字母 */
+    }
+    /* 整串本身就是合法拼音（xiexie / dapeng）时不该走混拼：
+       "xiexie" 能被切成 xiexi|e 而误命中"谢谢"，虽然结果对，
+       但会让全拼路径的排序权重失去意义。重复音节词尤其容易踩。 */
+    if (CanSplitAll(in)) return 0;
+
+    /* 1) 取最长的、能完整切成音节的前缀。后面的剩余字母就是"只打了声母"的部分。
+          fenghl    → 前缀 feng,   剩余 hl
+          fenghuol  → 前缀 fenghuo, 剩余 l
+       整个输入本身就是一个合法拼音时（fenghuo），剩余为空，交给全拼路径。 */
+    size_t pre_len = 0;
+    for (size_t i = in.size() - 1; i >= 2; --i) {
+        if (CanSplitAll(in.substr(0, i))) {
+            pre_len = i;
+            break;
+        }
+    }
+    if (pre_len == 0 || pre_len >= in.size()) return 0;
+
+    const std::string prefix = in.substr(0, pre_len);
+    const std::string rest = in.substr(pre_len);
+    /* 剩余每个字母对应一个音节；最长的词 6 个音节，前缀至少 1 个 */
+    if (rest.size() > 5) return 0;
+
+    /* 前缀的音节切分可能不止一种（xian 可切 xian，也可切 xi+an），
+       每种切分折出的简拼键不同，全部试一遍。数量上限 8 防病态输入。 */
+    std::vector<std::vector<std::string>> cuts;
+    {
+        std::vector<std::string> cur;
+        EnumSplits(prefix, 0, cur, &cuts, 8);
+    }
+    if (cuts.empty()) return 0;
+
+    /* 2) 查简拼索引，再用候选自带的拼音校验前缀
+     
+       为什么不遍历 FST 子树：feng 前缀有上万条词键，逐条切音节实测 29ms，
+       xian 前缀 61ms，输入法不能接受。改成"把混拼输入折成简拼键"：
+         fenghl → feng 的首字母 f + 剩余声母 hl = fhl
+       直接命中索引里「风火轮/凤凰路」那几十条，再用 py 校验 py 是否真以
+       feng 开头，一次查询只剩几十次字符串比较。 */
+    std::unordered_map<std::string, float> merged;
+    for (const auto& cut : cuts) {
+        std::string key;
+        key.reserve(cut.size() + rest.size());
+        for (const auto& s : cut) key.push_back(s[0]);
+        key += rest;
+
+        uint64_t off = 0;
+        if (!eng->abbrev.find(key, &off)) continue;
+        eng->abbrev.for_each(off, [&](const char* w, uint16_t wlen, float wt,
+                                      const char* py, uint16_t pylen) {
+            /* 没有拼音字段的 v1 索引无法校验，只能放弃混拼 */
+            if (!py || pylen <= pre_len) return;
+            /* 词的拼音必须以这段全拼原样开头，否则它不是"前几个字打全拼"：
+               beij 折成简拼 bj，索引里还有"比较"(bijiao)，靠这一条筛掉。 */
+            if (py[0] != prefix[0] ||
+                std::memcmp(py, prefix.data(), pre_len) != 0) {
+                return;
+            }
+            std::string word(w, wlen);
+            auto it = merged.find(word);
+            if (it == merged.end() || wt > it->second) merged[word] = wt;
+        });
+    }
+    if (merged.empty()) return 0;
+
+    std::vector<std::pair<std::string, float>> vec(merged.begin(), merged.end());
+    int n = (int)std::min((size_t)max_results, vec.size());
+    std::partial_sort(vec.begin(), vec.begin() + n, vec.end(),
+                      [](const std::pair<std::string, float>& a,
+                         const std::pair<std::string, float>& b) {
+                          if (a.second != b.second) return a.second > b.second;
+                          return a.first < b.first;
+                      });
+    for (int i = 0; i < n; ++i) {
+        size_t len = std::min(vec[i].first.size(), sizeof(out[i].word) - 1);
+        std::memcpy(out[i].word, vec[i].first.data(), len);
+        out[i].word[len] = '\0';
+        out[i].weight = vec[i].second;
+        out[i].is_user = 0;
+        /* 混拼一次吃掉整个输入：fenghl 选"风火轮"后没有剩余字母可继续拼 */
+        out[i].pinyin_len = (int)in.size();
     }
     return n;
 }

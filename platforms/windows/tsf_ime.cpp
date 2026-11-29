@@ -1116,6 +1116,45 @@ void CTsfTextService::RefreshCandidates() {
                 for (int i = 0; i < n; ++i) buf[i] = merged[i];
             }
         }
+        /* 混拼：前面若干音节打全拼，后面每个音节只打声母
+              fenghl → 风火轮 (feng|huo|lun)
+              zhongguor → 中国人
+           与简拼互补：简拼要求全部只打声母（nh），混拼允许第一个字打全。
+
+           触发条件不能只看"候选少于 4 条"：fenghl 的全拼路径会切出
+           feng|hl，给出"风/封/峰/疯/凤"一屏单字（25 条），条数很多但全是
+           一个字。所以沿用简拼那条判断——全拼只凑出单字时也算"没给出结果"。 */
+        {
+            bool all_single = n > 0;
+            for (int j = 0; j < n && all_single; ++j) {
+                if (!IsSingleCharUtf8(buf[j].word)) all_single = false;
+            }
+            if (n < 4 || all_single) {
+                ImeCandidate extra[64];
+                const int m = ime_query_mix(engine_, pinyin_.c_str(), 64, extra);
+                if (m > 0) {
+                    std::vector<ImeCandidate> merged;
+                    merged.reserve((size_t)n + m);
+                    auto push_unique = [&merged](const ImeCandidate& c) {
+                        for (const auto& d : merged) {
+                            if (std::strcmp(d.word, c.word) == 0) return;
+                        }
+                        merged.push_back(c);
+                    };
+                    /* 全拼只剩单字时，混拼拿到的词才是用户要的，放前面 */
+                    if (all_single || n == 0) {
+                        for (int i = 0; i < m; ++i) push_unique(extra[i]);
+                        for (int j = 0; j < n; ++j) push_unique(buf[j]);
+                    } else {
+                        for (int j = 0; j < n; ++j) push_unique(buf[j]);
+                        for (int i = 0; i < m; ++i) push_unique(extra[i]);
+                    }
+                    n = (int)merged.size();
+                    if (n > 256) n = 256;
+                    for (int i = 0; i < n; ++i) buf[i] = merged[i];
+                }
+            }
+        }
         /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
         if (n == 0 && pinyin_.size() >= 3) {
