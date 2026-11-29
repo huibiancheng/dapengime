@@ -16,6 +16,7 @@ Windows 输入法通过 **TSF (Text Services Framework)** 接入。核心是一�
 | 词典访问 | 直接调用 `core/` 的 C ABI（`ime_open/query/learn/close`） |
 | COM 导出 | `DllGetClassObject` / `DllCanUnloadNow` / `DllRegisterServer` / `DllUnregisterServer` |
 | TSF 注册 | `ITfInputProcessorProfiles::Register/AddLanguageProfile/EnableLanguageProfile` + `ITfCategoryMgr::RegisterCategory` |
+| 语言栏菜单 | `ITfLangBarItemButton` + `ITfMenu`：右键任务栏"中"图标弹「配置/打开配置目录/关于」 |
 
 没有实现 `ITfThreadMgrEventSink` / `ITfTextEditSink` / `ITfCandidateListUIElement`：当前原型用自绘窗口代替 TSF 候选 UI，焦点丢失时只隐藏候选窗，不主动取消 composition。这些不影响基本打字，但属于后续需要补齐的健壮性特性。
 
@@ -248,6 +249,51 @@ if ($zh.InputMethodTips -notcontains '0409:00000409') {
 "已选中文 + 剩余拼音"原样上屏（例如选"有"再打 `wenti` 回车 → `有wenti`）。
 
 **撤销**：设置里删掉"美式键盘"，或 `$zh.InputMethodTips.Remove('0409:00000409')` 后重新 `Set-WinUserLanguageList`。
+
+## 右键图标 → 配置
+
+任务栏那个"中"字图标（Win11 的输入指示器）右键会弹菜单，现在里面有：
+
+```
+配置(S)…
+打开配置目录(O)
+关于大鹏输入法(A)
+```
+
+左键点图标也直接打开配置。实现集中在 `langbar_item.cpp` / `langbar_item.h`。
+
+**必须知道的一条 SDK 规则**：从 Windows 8 起，`TF_LANGBARITEMINFO.guidItem` 必须是
+`GUID_LBI_INPUTMODE`（`{2C77A81E-41CC-4178-A3A7-5F8A987568E6}`），
+语言栏**只显示这一个**项，别的 GUID 会被忽略、`AddItem` 直接失败。
+所以本输入法拿这个 GUID 当"自己的图标"，天然替换掉系统那个中/英字的默认菜单。
+样式用 `TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY`（与微软 TSF 示例一致）。
+
+**「配置」启动哪个程序**：`dapeng_settings.exe`（`apps/settings` 那个 Flutter 设置页），
+按下面顺序找，找到第一个就 `ShellExecute("open")`：
+
+1. 环境变量 `DAPENG_SETTINGS_EXE` 指向的路径（调试用）
+2. DLL 同目录 `dapeng_settings.exe`
+3. DLL 同目录 `settings\dapeng_settings.exe`
+4. 开发态 `..\..\..\apps\settings\build\windows\x64\runner\Release\dapeng_settings.exe`
+5. `C:\Program Files\DapengIme\dapeng_settings.exe`
+
+一个都找不到时弹一个说明框，把上面这些路径列出来——
+因为设置页需要 Visual Studio 的「使用 C++ 的桌面开发」工作负载才能编译，见 `apps/settings/README.md`。
+
+**为什么控制台里 `AddItem` 返回 E_FAIL**：语言栏项只在"有窗口、有焦点文档"的 TSF 宿主里
+才挂得上去（记事本、浏览器、Office…）。`build\test_langbar.exe` 在控制台里跑，
+能看到管理器正常、`AddItem` 失败，这是预期现象，不代表真实环境也失败。
+
+**自查**：任意程序里切到大鹏输入法，然后看 `%TEMP%\dapeng_langbar.log`：
+
+```
+14:22:01 pid=8124 TF_CreateLangBarItemMgr    hr=0x00000000 OK
+14:22:01 pid=8124 QI(thread_mgr)ItemMgr      hr=0x00000000 OK
+14:22:01 pid=8124 AddItem(factory mgr)      hr=0x00000000 OK   ← 这一行是 OK 就说明挂上了
+```
+
+日志默认开（超过 64KB 自动重写）；`DAPENG_LANGBAR_LOG=0` 可关，
+`DAPENG_LANGBAR_STYLE=0x10000` 可覆盖样式。缩略：`build\test_langbar.exe release\ime_tsf.dll`。
 
 ## 已知限制
 

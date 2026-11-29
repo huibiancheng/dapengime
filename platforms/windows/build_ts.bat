@@ -25,13 +25,13 @@ if not exist "%PKG%" mkdir "%PKG%"
 echo [1/4] Compiling TSF DLL...
 "%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE ^
     -I"%ROOT%\core\include" ^
-    tsf_ime.cpp ^
+    tsf_ime.cpp langbar_item.cpp ^
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" ^
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
     tsf_ime.def ^
     -shared -o "%OUT%\ime_tsf.dll" ^
     -static ^
-    -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32
+    -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32 -lshell32
 if errorlevel 1 exit /b 1
 
 echo [2/4] Compiling setup exe (GUI wizard)...
@@ -44,6 +44,10 @@ if errorlevel 1 exit /b 1
 
 "%GXX%" -std=c++17 -O2 -municode ^
     test_setup.cpp -o "%OUT%\test_setup.exe" -static -ladvapi32
+if errorlevel 1 exit /b 1
+
+"%GXX%" -std=c++17 -O2 -municode ^
+    test_langbar.cpp -o "%OUT%\test_langbar.exe" -static -lole32 -loleaut32 -luuid
 if errorlevel 1 exit /b 1
 
 echo [3/4] Copying dictionaries...
