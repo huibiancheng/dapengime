@@ -65,6 +65,23 @@ def is_simplified_only(word, char_py):
     return all(c in char_py for c in word)
 
 
+def make_t2s():
+    """返回繁→简转换函数。
+
+    rime-essay 是繁体词频表（他們/現在/已經/覺得），简体写法一条都没有。
+    旧代码直接丢弃所有繁体词，导致"因为/现在/已经/他们"这类高频虚词拿不到
+    真实词频，只能落到 large_pinyin 兜底权重（60~80），被同音生僻词
+    （淫威 275、易经 362）彻底压死。正确做法是转成简体后再统计。
+    """
+    try:
+        import zhconv
+    except ImportError:
+        print('警告: 未安装 zhconv，essay.txt 的繁体词会被跳过；'
+              '建议 `python -m pip install zhconv`')
+        return None
+    return lambda s: zhconv.convert(s, 'zh-cn')
+
+
 def main():
     if len(sys.argv) < 3:
         print('用法: python tools/convert_lexicon.py <data目录> <输出txt> [--no-rime]')
@@ -140,7 +157,9 @@ def main():
             if all('\u4e00' <= ch <= '\u9fff' for ch in sub):
                 word_in_compound[sub] += wt
 
+    t2s = make_t2s()
     rime_total = 0
+    rime_conv = 0
     rime_phrase = 0
     rime_char = 0
     rime_skip = 0
@@ -155,7 +174,14 @@ def main():
                     continue
                 rime_total += 1
 
-                # 只保留纯简体词，避免繁体候选污染简体输入法
+                # essay 是繁体词频表：先转简体再统计，而不是丢弃繁体词
+                if t2s and not is_simplified_only(word, char_py):
+                    conv = t2s(word)
+                    if conv and conv != word:
+                        word = conv
+                        rime_conv += 1
+
+                # 转完仍含非简体字（生僻异体）：跳过，避免污染简体候选
                 if not is_simplified_only(word, char_py):
                     rime_skip += 1
                     continue
