@@ -6,7 +6,7 @@
 
 1. **一份核心引擎，多个原生宿主**：核心是 C ABI 的静态库，Windows TSF / Linux Fcitx5 / Android IME / iOS 键盘扩展各自写薄壳调用。
 2. **静态词典不可变**：`base.fst` 是最小化 DFA（DAWG），随程序发布，运行时 mmap 只读加载。
-3. **用户词频本地可写**：小数据量，用本地文本文件 / App Group 容器，查询时覆盖默认权重再排序。
+3. **用户词频本地可写**：用双数组 Trie（DAT）建本地词库，前缀可遍历、权重可原地改；快照 + WAL 落盘，不靠无限追加日志重放。
 4. **完全离线**：没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限。
 
 ## 词库来源（已下载到本地）
@@ -35,7 +35,8 @@ ime/
 │   ├── include/ime_fst.h       # FST 构建器与只读 reader (v2)
 │   └── src/
 │       ├── ime_fst.cpp         # DAWG 最小化 + mmap 加载 + 三种查询
-│       └── ime_core.cpp        # 候选表 + 用户词频 + 合并排序
+│       ├── ime_user_trie.cpp   # 用户词库：双数组 Trie + 快照/WAL
+│       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
@@ -164,7 +165,7 @@ build_ts.bat
 
 **`platforms/windows/build/` — 开发验证**：`test_tsf.exe`（COM 冒烟测试）、`test_setup.exe`（安装器逻辑回归测试）。
 
-双击 `ime_setup.exe` 弹出图形安装向导。安装后注销并重新登录，在 Windows 语言设置里添加“大鹏输入法 / dapeng”。用户词频写在安装目录的 `user.txt`，完全本地。
+双击 `ime_setup.exe` 弹出图形安装向导。安装后注销并重新登录，在 Windows 语言设置里添加“大鹏输入法 / dapeng”。用户词频写在 `%LOCALAPPDATA%\DapengIme\` 下（`user.txt` 是 WAL，`user.dat` 是快照），完全本地。
 
 TSF 外壳已实现：
 
