@@ -123,6 +123,33 @@ IME_API int ime_query_correct(ImeEngine* eng,
                               int max_results,
                               ImeCandidate* out);
 
+/* 整句组句：把整串拼音解码成一句最可能的中文
+ *   "womenmingtianxiawusandiankaihui" → 我们明天下午三点开会
+ *
+ *   与 ime_query_phrase 的区别：phrase 只决定"第一段该切多长"，交给用户
+ *   一段段选；sentence 把切分和选词放在同一个 Viterbi 里一起决策，
+ *   一次给出整句，按一次空格就能上屏。
+ *
+ *   字母级 DAG：节点是字母位置，边是"这段拼音对应的一个词"。同一串拼音
+ *   允许多种音节切分同时参与竞争（women → wo|men 或 wo|meng），由打分
+ *   决定谁赢，而不是靠固定的最长匹配规则。
+ *
+ *   打分 = Σ[ unigram(词频) − 每段固定成本 ] + 用户 bigram(前词→本词)
+ *   段成本让"用词"优于"逐字"，bigram 用用户自己的用词习惯消歧。
+ *
+ *   pinyin      : 纯小写拼音串，长度 4..32；整串必须能被完整解码，
+ *                 解不全（还在打字/打错）返回 0，交给 phrase 走老路
+ *   max_results : 最多返回几条整句（建议 1~3）
+ *   返回候选的 pinyin_len = 整串长度（选中即吃掉全部输入）
+ */
+IME_API int ime_query_sentence(ImeEngine* eng,
+                               const char* pinyin,
+                               int max_results,
+                               ImeCandidate* out);
+
+/* 清掉"上一个上屏词"，用于跨应用/换焦点时断开 bigram 上下文 */
+IME_API void ime_break_context(ImeEngine* eng);
+
 /* 切分拼音流为音节序列（逐字选字用）
  *   pinyin      : 连续拼音（ASCII，如 "zhongguo"）
  *   out         : 调用者分配的字符串数组，每个元素拷贝一个音节（需 >=32 字节）

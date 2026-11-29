@@ -540,6 +540,9 @@ STDMETHODIMP CTsfTextService::Deactivate() {
 STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
     if (!fForeground) {
         HideCandidate();
+        /* 换应用就断上下文：上一个上屏词属于别的窗口，
+           拿它去算 bigram 只会教坏组句 */
+        if (engine_) ime_break_context(engine_);
     } else {
         /* 回到前台时重读配置：用户在设置页改完保存，切回编辑器立刻生效，
            不用重启进程或重新切换输入法。文件很小，开销可忽略。 */
@@ -1175,6 +1178,27 @@ void CTsfTextService::RefreshCandidates() {
         }
     }
     if (n > 0) candidates_.assign(buf, buf + n);
+
+    /* 整句组句：整串拼音能被完整解码成多个词时，把整句压到候选最前，
+       按一次空格就整句上屏，不用一段段选。
+       fuzzy/STAGE_CHAR 是用户明确要走"整串模糊"或"逐字"的路径，不掺进来；
+       ime_query_sentence 自己会在"只解出一个词"和"解不全"时返回 0，
+       所以正常词组输入（nihao/kaifa）不会多出重复候选。 */
+    if (!fuzzy_mode_ && stage_ != STAGE_CHAR && pinyin_.size() >= 4) {
+        ImeCandidate sent[3];
+        const int sn = ime_query_sentence(engine_, pinyin_.c_str(), 3, sent);
+        int pos = 0;
+        for (int i = 0; i < sn && pos < 3; ++i) {
+            bool dup = false;
+            for (const auto& c : candidates_) {
+                if (std::strcmp(c.word, sent[i].word) == 0) { dup = true; break; }
+            }
+            if (dup) continue;
+            candidates_.insert(candidates_.begin() + pos, sent[i]);
+            ++pos;
+        }
+    }
+
     if (candidates_.empty()) { HideCandidate(); return; }
     ShowCandidate();
 }

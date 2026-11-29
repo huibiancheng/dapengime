@@ -38,14 +38,17 @@ static const wchar_t* kUninstKey   =
 
 static const wchar_t* kPayload[] = {
     L"ime_tsf.dll", L"base.fst", L"keys.bin",
-    L"candidates.bin", L"abbrev.bin", L"ime_setup.exe", L"dapeng_tray.exe",
+    L"candidates.bin", L"abbrev.bin", L"bigram_seed.txt",
+    L"ime_setup.exe", L"dapeng_tray.exe",
 };
 
 /* 托盘程序不是输入法的必需品：缺它就只是没有右键菜单，不影响打字。
-   简拼索引同理：老安装包里没有 abbrev.bin 时只是没有简拼，全拼照常 */
+   简拼索引同理：老安装包里没有 abbrev.bin 时只是没有简拼，全拼照常；
+   字级搭配种子缺了则组句退化成纯词频，仍可用 */
 static bool IsOptionalPayload(const wchar_t* name) {
     return _wcsicmp(name, L"dapeng_tray.exe") == 0 ||
-           _wcsicmp(name, L"abbrev.bin") == 0;
+           _wcsicmp(name, L"abbrev.bin") == 0 ||
+           _wcsicmp(name, L"bigram_seed.txt") == 0;
 }
 
 static const wchar_t* UninstallDisplayName() {
