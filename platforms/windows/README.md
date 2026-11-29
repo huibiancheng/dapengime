@@ -164,6 +164,36 @@ TSF 外壳在 `Activate()` 和 `OnSetFocus(TRUE)` 时读取——改完设置切
 
 没有网络、账号、遥测。
 
+## 任务栏里看不到大鹏输入法
+
+**症状**：在「设置 → 时间和语言 → 语言」里删掉微软拼音（或其他输入法）之后，
+任务栏右下角的输入法指示器消失，也切不出大鹏输入法。重装一遍看起来"装成功了"，
+但任务栏依旧没有。
+
+**原因**：删除输入法时 Windows 会重建用户输入法配置，顺带做两件破坏性的事：
+
+1. 清空 `HKCU\Software\Microsoft\CTF\TIP\` 下**所有**输入法的每用户启用记录——
+   本输入法的 `Enable` 一并丢失，TSF 于是认为它"注册过但没有启用"；
+2. 把 `HKCU\Software\Microsoft\CTF\LangBar\ShowStatus` 置 0，直接隐藏输入指示器。
+
+两件事叠加，任务栏就整片空白。此时 `HKLM\SOFTWARE\Microsoft\CTF\TIP\{7A9E2C34-…}`
+里的 profile 注册其实完好无损，所以"装成功但看不见"是最典型的表现。
+
+**修复**：双击 `platforms\windows\repair_ime_display.bat`。它只改 HKCU，
+不需要管理员权限：补回 `Enable=1`、`ShowStatus=1`，然后重启 ctfmon。
+如果任务栏仍未恢复，注销重登一次。
+
+**已内置自愈**：`RegisterTsf()`（安装/自注册时）和 `CTsfTextService::Activate()`
+（每次激活时）都会调用 `EnsureUserProfileEnabled()`，发现这两处被改坏就补回，
+值正确时不写盘。所以装上带自愈的版本之后，再删别的输入法也不会复发。
+
+**自查**（两个值都应为 1）：
+
+```powershell
+reg query "HKCU\Software\Microsoft\CTF\LangBar" /v ShowStatus
+reg query "HKCU\Software\Microsoft\CTF\TIP\{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}\LanguageProfile\0x00000804\{8B1F4D62-7C3A-4E59-B0D1-6F2A3C4D5E90}" /v Enable
+```
+
 ## 已知限制
 
 1. **候选窗是自绘 popup**：未实现 `ITfCandidateListUIElement`，某些严格依赖 TSF 候选 UI 的应用可能显示异常。
