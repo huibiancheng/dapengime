@@ -15,7 +15,7 @@
 |---|---|---|---|
 | [ksqsf/THUOCL-pinyin](https://github.com/ksqsf/THUOCL-pinyin) | 清华开放中文词库 + 词级拼音 + DF 词频 | 11 个分类，15.5 万条 | 见仓库 |
 | [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) | 词级拼音（含多音词正确读音，如 重庆=chongqing） | 41.3 万条 | MIT |
-| [rime/rime-essay](https://github.com/rime/rime-essay) | 通用高频词 + 权重 | 44.3 万条 | 见仓库 |
+| [rime/rime-essay](https://github.com/rime/rime-essay) | 通用高频词 + 权重（繁体，构建时转简体） | 44.3 万条 | 见仓库 |
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) | 单字拼音兜底（8105 简体字表） | 8105 字 | MIT |
 
 转换后合并去重：**282,768 条词条，226,947 个拼音键**。
@@ -128,12 +128,17 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 ### 方式一：纯 Python，从原始词库完整重建（当前可用）
 
 ```bash
+python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的繁体词转简体
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
 
-实测：28 万词条构建约 4 秒，三种查询全通过。
+`zhconv` 只在构建词库时用到，运行时不依赖 Python。rime-essay 是繁体词频表，
+不转换的话「因为/现在/已经/他们」这类高频虚词拿不到真实词频，会被同音生僻词
+（淫威、易经）压到候选后面。
+
+实测：75.8 万词条 / 47.8 万拼音键，构建约 40 秒，三种查询全通过。
 
 ### 方式二：C++ 核心引擎（MinGW 已验证）
 

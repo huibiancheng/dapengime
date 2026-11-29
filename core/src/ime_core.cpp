@@ -297,6 +297,32 @@ namespace {
 static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& parts);
 }
 
+/* 分阶段候选的规模上限。拼音最长 32 字符，单位数不会超过它；
+   单段最多长到 6 个字（成语 4 字，够覆盖绝大多数常用词）。 */
+static const int kNunitMax = 32;
+static const int kMaxSegChars = 6;
+
+/* 单位是否是完整音节。SplitUnits 会把未打完的尾巴留成半音节
+   （went → wen|t，hello → he|llo），这类单位不能直接当拼音键查。 */
+static bool IsWholeSyllable(const std::string& u) {
+    static const std::unordered_set<std::string> kSet = [] {
+        std::unordered_set<std::string> s;
+        for (int i = 0; i < kImeSyllableCount; ++i) s.insert(kImeSyllables[i]);
+        return s;
+    }();
+    return kSet.find(u) != kSet.end();
+}
+
+/* 把所有以 partial 开头的完整音节列出来：t → ta/tai/tan/tang/tao/te/ti/... */
+static void ExpandPartialSyllable(const std::string& partial,
+                                  std::vector<std::string>& out) {
+    size_t n = partial.size();
+    for (int i = 0; i < kImeSyllableCount; ++i) {
+        const char* s = kImeSyllables[i];
+        if (std::strncmp(s, partial.c_str(), n) == 0) out.push_back(s);
+    }
+}
+
 static int Utf8CharCount(const std::string& s) {
     int n = 0;
     for (unsigned char c : s) {
@@ -312,57 +338,132 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
     std::vector<std::string> units;
     if (!SplitUnits(pinyin, units)) return 0;
     int nunit = (int)units.size();
+    if (nunit > kNunitMax) nunit = kNunitMax;
 
-    /* "匹配"的判据是字数，不是拼音完全相等：
-         went  → 二字词 问题(wenti) / 问陶(wentao) 都算匹配
-         kaifa → 二字词 开发；yiran → 二字词 依然
-       对每个前缀长度 k，用 PREFIX 查询并只保留恰好 k 个汉字的词。
-       不能单纯取最长：youwen 的 优文 弱于 you 的 有，应出 you 的单字。
-       规则：从长到短取第一个 top_w[k] >= top_w[1] * 0.75。 */
+    /* 前缀串：prefixes[k] = 前 k 个单位连起来 */
     std::vector<std::string> prefixes(nunit + 1);
-    std::vector<std::vector<ImeCandidate>> groups(nunit + 1);
-    std::vector<float> top_w(nunit + 1, 0.0f);
-    for (int k = 1; k <= nunit; ++k) {
-        std::string p;
-        for (int i = 0; i < k; ++i) p += units[i];
-        prefixes[k] = p;
-        std::vector<ImeCandidate> buf(512);
-        int n = ime_query(eng, p.c_str(), IME_QUERY_PREFIX, 0, 512, buf.data());
+    for (int i = 1; i <= nunit; ++i) {
+        prefixes[i] = prefixes[i - 1] + units[i - 1];
+    }
+
+    /* ---- 1) 求每个区间 [a,b) 的最高词权（恰好 b-a 个汉字） ----
+       把词权与字权放一起比大小是跨量纲的：成语 4 个字、词频天然低
+       （岂有此理 255），而单字"其"有 381，任何阈值都会把成语否掉。
+       所以这里只负责收集事实，由下面的 DP 决定该切多长。 */
+    const int W = nunit + 1;
+    std::vector<float> topw((size_t)W * W, 0.0f);
+
+    /* 取某个完整拼音键下"恰好 want 字"的最高权重（已扣 10000 置顶常数）。
+       这里必须用 EXACT 而不是 PREFIX：区间拼音都是音节边界对齐的完整键，
+       EXACT 是 O(1) 定位（0.3~7 us），而 PREFIX 要遍历整棵子树再全排序
+       ——实测 PREFIX("qi") 需要 10.7 ms，会让输入法打字明显卡顿。 */
+    auto scan_exact = [&](const std::string& py, int want) -> float {
+        ImeCandidate buf[96];
+        int n = ime_query(eng, py.c_str(), IME_QUERY_EXACT, 0, 96, buf);
         for (int i = 0; i < n; ++i) {
-            if (Utf8CharCount(buf[i].word) != k) continue;
-            ImeCandidate c = buf[i];
-            c.pinyin_len = (int)p.size();
-            groups[k].push_back(c);
+            if (Utf8CharCount(buf[i].word) != want) continue;
+            return buf[i].weight > 10000.0f ? buf[i].weight - 10000.0f : buf[i].weight;
         }
-        if (!groups[k].empty()) {
-            /* ime_query 给精确块加 10000 置顶常数，比较时扣掉 */
-            float w = groups[k][0].weight;
-            top_w[k] = w > 10000.0f ? w - 10000.0f : w;
+        return 0.0f;
+    };
+
+    std::vector<std::string> tails;
+    for (int a = 0; a < nunit; ++a) {
+        for (int b = a + 1; b <= nunit && b - a <= kMaxSegChars; ++b) {
+            int want = b - a;
+            bool all_whole = true;
+            for (int t = a; t < b; ++t) {
+                if (!IsWholeSyllable(units[t])) { all_whole = false; break; }
+            }
+            float best = 0.0f;
+            if (all_whole) {
+                best = scan_exact(prefixes[b].substr(prefixes[a].size()), want);
+            } else {
+                /* 末尾是半音节（went 的 t）：展开成所有可能的完整音节逐个精确查，
+                   t → ta/tai/tan/tang/tao/ti/tian/... 几十次 EXACT 也就几十微秒，
+                   比 PREFIX("went") 遍历 wen 整棵子树快两个数量级。 */
+                std::string head;
+                for (int t = a; t + 1 < b; ++t) head += units[t];
+                tails.clear();
+                ExpandPartialSyllable(units[b - 1], tails);
+                for (const auto& t : tails) {
+                    float w = scan_exact(head + t, want);
+                    if (w > best) best = w;
+                }
+            }
+            topw[(size_t)a * W + b] = best;
         }
     }
 
-    float threshold = top_w[1] * 0.75f;
-    int match_k = 0;
-    for (int k = nunit; k >= 1; --k) {
-        if (!groups[k].empty() && top_w[k] >= threshold) { match_k = k; break; }
+    /* ---- 2) DP：把整串切成尽量少的段，每段都能对上"同字数"的词 ----
+       qiyoucili  → 整串 1 段 = 岂有此理
+       youwenti   → you|wenti（2 段；优文|ti 也是 2 段，靠权重和判负）
+       yiranyouwenti → yiran|you|wenti（3 段，无法更少）
+       haibushi   → hai|bushi（还 + 不是，胜过 海捕|是） */
+    struct Status { int segs; float score; int prev; bool ok; };
+    std::vector<Status> dp(nunit + 1);
+    dp[0] = Status{0, 0.0f, -1, true};
+    for (int k = 1; k <= nunit; ++k) {
+        dp[k] = Status{0, 0.0f, -1, false};
+        int from = k - kMaxSegChars;
+        if (from < 0) from = 0;
+        for (int j = from; j < k; ++j) {
+            if (!dp[j].ok) continue;
+            float w = topw[(size_t)j * W + k];
+            if (w <= 0.0f) continue;
+            int segs = dp[j].segs + 1;
+            float score = dp[j].score + std::log10(w + 1.0f);
+            if (!dp[k].ok || segs < dp[k].segs ||
+                (segs == dp[k].segs && score > dp[k].score)) {
+                dp[k].segs = segs;
+                dp[k].score = score;
+                dp[k].prev = j;
+                dp[k].ok = true;
+            }
+        }
     }
+
+    /* 取"能完整覆盖的最长前缀"的最优切分，再回溯出它第一段的长度 */
+    int cover = nunit;
+    while (cover > 0 && !dp[cover].ok) --cover;
+    int match_k = 0;
+    if (cover > 0) {
+        int e = cover;
+        while (dp[e].prev > 0) e = dp[e].prev;
+        match_k = e;          /* 第一段 = [0, match_k) */
+    }
+
+    /* ---- 3) 取该段的所有同字数词作为置顶候选 ---- */
     int match_len = 0;
     std::vector<ImeCandidate> words;
     if (match_k > 0) {
         match_len = (int)prefixes[match_k].size();
-        words = groups[match_k];
-    } else {
-        /* 连首个单位都没有匹配词：用首个单位的前缀查询兜底 */
-        match_k = 1;
-        match_len = (int)prefixes[1].size();
-        std::vector<ImeCandidate> buf(256);
-        int n = ime_query(eng, prefixes[1].c_str(), IME_QUERY_PREFIX, 0, 256, buf.data());
+        const std::string& key = prefixes[match_k];
+        std::vector<ImeCandidate> buf(512);
+        /* 先 EXACT：本键下的全部同字数词，权重已降序 */
+        int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 512, buf.data());
         for (int i = 0; i < n; ++i) {
-            if (Utf8CharCount(buf[i].word) != 1) continue;
+            if (Utf8CharCount(buf[i].word) != match_k) continue;
             ImeCandidate c = buf[i];
             c.pinyin_len = match_len;
             words.push_back(c);
         }
+        /* 段长 >= 2 时补前缀扩展词：打 kaifa 也能看到"开放(kaifang)"。
+           单音节前缀（如 qi）的子树太大，PREFIX 要 10ms，直接跳过。 */
+        if (match_k >= 2) {
+            n = ime_query(eng, key.c_str(), IME_QUERY_PREFIX, 0, 512, buf.data());
+            for (int i = 0; i < n; ++i) {
+                if (Utf8CharCount(buf[i].word) != match_k) continue;
+                ImeCandidate c = buf[i];
+                c.pinyin_len = match_len;
+                words.push_back(c);
+            }
+        }
+    }
+    if (words.empty()) {
+        /* 连首单位都没有同字数词：退回首单位的前缀查询兜底 */
+        match_k = 0;
+        match_len = (int)units[0].size();
     }
 
     std::unordered_set<std::string> seen;
@@ -373,10 +474,10 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
         result.push_back(c);
     };
 
-    /* 1) 匹配字数的前缀词：置顶，选中后消耗匹配前缀的拼音 */
+    /* 置顶：匹配段的词 */
     for (const auto& c : words) append(c);
 
-    /* 2) 最后追加首个音节单位的单字列表 */
+    /* 追加首单位的单字列表，方便直接逐字起手 */
     std::vector<ImeCandidate> first(256);
     int fn = ime_query(eng, units[0].c_str(), IME_QUERY_EXACT, 0, 256, first.data());
     int first_len = (int)units[0].size();
