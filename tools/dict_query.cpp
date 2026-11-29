@@ -12,7 +12,8 @@
 
 #include "../../core/include/ime_core.h"
 
-enum QueryKind { Q_EXACT, Q_ABBR, Q_MIX, Q_FUZZY, Q_PREFIX, Q_CORRECT, Q_PHRASE };
+enum QueryKind { Q_EXACT, Q_ABBR, Q_MIX, Q_FUZZY, Q_PREFIX, Q_CORRECT, Q_PHRASE,
+                 Q_SENTENCE };
 
 int main(int argc, char** argv) {
     int first = 4;
@@ -23,10 +24,11 @@ int main(int argc, char** argv) {
     if (argc > 4 && std::strcmp(argv[4], "--prefix") == 0) { kind = Q_PREFIX; first = 5; }
     if (argc > 4 && std::strcmp(argv[4], "--correct") == 0) { kind = Q_CORRECT; first = 5; }
     if (argc > 4 && std::strcmp(argv[4], "--phrase") == 0) { kind = Q_PHRASE; first = 5; }
+    if (argc > 4 && std::strcmp(argv[4], "--sentence") == 0) { kind = Q_SENTENCE; first = 5; }
     if (argc <= first) {
         std::fprintf(stderr,
             "用法: dict_query <base.fst> <keys.bin> <candidates.bin> "
-            "[--abbr|--mix|--fuzzy|--prefix|--correct|--phrase] 拼音 [...]\n");
+            "[--abbr|--mix|--fuzzy|--prefix|--correct|--phrase|--sentence] 拼音 [...]\n");
         return 1;
     }
     ImeEngine* eng = ime_open(argv[1], argv[2], argv[3], nullptr);
@@ -51,6 +53,16 @@ int main(int argc, char** argv) {
             std::printf("\n[%s] 混拼 %d 条:", py, n);
             for (int i = 0; i < n; ++i) {
                 std::printf(" %s(%d字,%.0f)", out[i].word, out[i].pinyin_len, out[i].weight);
+            }
+            std::printf("\n");
+            continue;
+        }
+        if (kind == Q_SENTENCE) {
+            const int n = ime_query_sentence(eng, py, 3, out);
+            std::printf("\n[%s] 整句 %d 条:", py, n);
+            for (int i = 0; i < n; ++i) {
+                std::printf(" %s(%.2f,consume=%d)", out[i].word, out[i].weight,
+                            out[i].pinyin_len);
             }
             std::printf("\n");
             continue;

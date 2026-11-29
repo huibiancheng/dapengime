@@ -316,6 +316,17 @@ struct ImeEngine {
     std::string user_path;
     std::string user_dat;
     bool has_user_path = false;
+
+    /* 用户 bigram：key = "前词\x01后词"，值是共现次数。
+       组句靠它消除同音歧义（"在/再"、"是/事/时"），冷启动为空，
+       用一段时间后贴合个人表达。只存本机，不上传。 */
+    std::unordered_map<std::string, float> bigram;
+    /* 字级搭配种子（与词典同目录的 bigram_seed.txt），从词库内部相邻字统计，
+       给整句组句做冷启动：句首的"这是/这时"没有左上下文，只能靠字对。 */
+    std::unordered_map<std::string, float> seed_bi;
+    std::string bigram_path;
+    bool has_bigram_path = false;
+    std::string last_word;   /* 上一个上屏的词，用来记 bigram */
 };
 
 namespace {
@@ -335,6 +346,43 @@ std::string AbbrevPathOf(const char* cand_path) {
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "abbrev.bin";
     return p.substr(0, sep + 1) + "abbrev.bin";
+}
+
+/* 字级搭配种子与候选表同目录，固定叫 bigram_seed.txt */
+std::string SeedBigramPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "bigram_seed.txt";
+    return p.substr(0, sep + 1) + "bigram_seed.txt";
+}
+
+/* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
+std::string BigramPathOf(const std::string& user_path) {
+    size_t sep = user_path.find_last_of("\\/");
+    if (sep == std::string::npos) return "bigram.txt";
+    return user_path.substr(0, sep + 1) + "bigram.txt";
+}
+
+/* 读 bigram.txt：每行 "前词\t后词\t次数"。坏行跳过，文件不存在当冷启动。 */
+void LoadBigram(const std::string& path,
+                std::unordered_map<std::string, float>& out) {
+    std::ifstream in(path.c_str(), std::ios::binary);
+    if (!in) return;
+    std::string line;
+    int guard = 0;
+    while (std::getline(in, line) && ++guard < 2000000) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        std::string a = line.substr(0, t1);
+        std::string b = line.substr(t1 + 1, t2 - t1 - 1);
+        if (a.empty() || b.empty()) continue;
+        float c = (float)std::atof(line.c_str() + t2 + 1);
+        if (c <= 0.0f) continue;
+        out[a + '\x01' + b] = c;
+    }
 }
 }  // namespace
 
@@ -360,7 +408,12 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         eng->has_user_path = true;
         eng->user_dat = DatPathOf(eng->user_path);
         eng->user.Open(eng->user_dat, eng->user_path);
+        eng->bigram_path = BigramPathOf(eng->user_path);
+        eng->has_bigram_path = true;
+        LoadBigram(eng->bigram_path, eng->bigram);
     }
+    /* 字级搭配种子：缺失就当没有，组句退化成纯 unigram */
+    LoadBigram(SeedBigramPathOf(cand_path), eng->seed_bi);
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     return eng;
@@ -807,6 +860,134 @@ static const SyllableIndex& GetSyllableIndex() {
     return idx;
 }
 
+/* ================== 整句组句：字母级 DAG + Viterbi ================== */
+
+/* 打分常量。直接拿 log10(freq) 当分数（词权减 10000 再除 100 就是它），
+   不再压扁——压扁会毁掉区分度：0.25 倍尺度下"钱"(3.80) 和"奇案"(2.79)
+   只差 0.25，任何单字惩罚都同时调不动这两个比较。
+
+   两个成本项的作用：
+   - kSentSegCost 每段固定 3.0，让"N 个单字"比"一个 N 字词"贵很多；
+     这叫长度先验，等价于对词数取对数惩罚。
+   - kSentSinglePen 单字再罚 1.0，补偿"字频 vs 词频"的量纲差：
+     单字权重是字频，多字词是词频，两者不可直接相加。
+     合起来：2 单字 ≈ 2w−8，2 字词 ≈ w'−3，所以 w' > 2w−5 的词才配当词。
+     实测：钱(3.80) 赢 奇案(2.79)，下午(4.44) 赢 下+无(7.79)，
+     但生僻的"下无"(1.81) 输给 下+无 —— 词频门槛落在 10^3 附近。 */
+const float kSentSegCost   = 3.80f;   /* 每段固定成本 */
+const float kSentSinglePen = 1.20f;   /* 单字额外惩罚 */
+const float kSentBiScale   = 1.20f;   /* 用户 bigram 权重 */
+const float kSentSeedScale = 0.30f;   /* 字级种子搭配权重（0.5/3） */
+const float kSentSeedMax   = 0.80f;   /* 种子封顶：只够翻转 0.1 量级的接近候选 */
+const float kSentCliticPen = 0.80f;   /* 附着助词单字的额外惩罚 */
+const float kSentTailBonus = 0.60f;   /* 句末语气词的加分 */
+
+/* 句末语气词：中文句子的收尾绝大多数落在这些字上。
+   "吃饭吧"和"吃饭把"在词频上只差 0.03，全靠这条位置先验分开。 */
+bool IsTailParticle(const std::string& w) {
+    static const char* kTails[] = {
+        "吗", "吧", "呢", "啊", "呀", "哦", "嘛", "么", "啦", "咯", "呗", "了",
+    };
+    for (const char* c : kTails) {
+        if (w == c) return true;
+    }
+    return false;
+}
+const float kSentLenBonus  = 0.35f;   /* 每多一个字给的长度奖励 */
+const float kSentLowFreq   = 4.30f;   /* 二字词的可信词频下限（log10） */
+const float kSentLowPen    = 1.20f;   /* 低于门槛时每 0.01 个 log10 罚 0.012 */
+const int   kSentTopW     = 24;      /* 每个区间最多取几条词 */
+const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
+const int   kSentStates   = 16;      /* 每个位置最多保留几个状态 */
+const int   kSentMaxChars = 6;       /* 单个词最多 6 字 */
+
+/* s 能否恰好切成 n 个完整音节。带 (位置, 剩余个数) 记忆化：
+   "xian" 既能当 1 个音节（先），也能当 2 个（西安），两个字数的词都合法，
+   这正是组句要的——由打分决定取哪个，而不是靠固定切分规则。 */
+bool CanSplitNRec(const std::string& s, size_t pos, int left,
+                  std::vector<signed char>& memo, int W) {
+    if (pos >= s.size()) return left == 0;
+    if (left <= 0) return false;
+    signed char& m = memo[pos * W + left];
+    if (m >= 0) return m != 0;
+    bool ok = false;
+    for (size_t len = 6; len >= 1 && !ok; --len) {
+        if (pos + len > s.size()) continue;
+        if (!SyllableIndex::IsSyllable(s, pos, len)) continue;
+        if (CanSplitNRec(s, pos + len, left - 1, memo, W)) ok = true;
+    }
+    m = ok ? 1 : 0;
+    return ok;
+}
+
+bool CanSplitN(const std::string& s, int n) {
+    if (n <= 0 || n > 8) return false;
+    const int W = n + 1;
+    std::vector<signed char> memo((s.size() + 1) * W, -1);
+    return CanSplitNRec(s, 0, n, memo, W);
+}
+
+struct SentState {
+    float score;
+    int   word_id;     /* 词池下标，-1 = 句首 */
+    int   from;        /* 起点字母位置 */
+    int   prev_state;  /* dp[from] 里的下标，-1 = 句首 */
+};
+
+/* 纯附着助词：几乎不会独立成词，但字频极高（"的"5.35 减掉段成本还净赚
+   1.35），不压住的话"几点了"会被拆成"给的按了"——因为"的"把分数拉满了。
+   只罚这一类，不动"是/我/不"这些真能独立成词的高频字。 */
+bool IsCliticChar(const std::string& w) {
+    static const char* kClitics[] = {
+        "的", "了", "着", "地", "得", "们", "吧", "吗", "呢", "啊",
+        "呀", "哦", "嘛", "么", "咯", "啦",
+    };
+    for (const char* c : kClitics) {
+        if (w == c) return true;
+    }
+    return false;
+}
+
+/* 取 UTF-8 串的首字/末字，用于字级 fallback */
+std::string FirstUtf8Char(const std::string& s) {
+    if (s.empty()) return std::string();
+    size_t n = 1;
+    unsigned char c = (unsigned char)s[0];
+    if (c >= 0xF0) n = 4;
+    else if (c >= 0xE0) n = 3;
+    else if (c >= 0xC0) n = 2;
+    if (n > s.size()) n = s.size();
+    return s.substr(0, n);
+}
+
+std::string LastUtf8Char(const std::string& s) {
+    if (s.empty()) return std::string();
+    size_t i = s.size() - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) --i;
+    return s.substr(i);
+}
+
+/* 上下文加分：先查用户词级 bigram（明确的选择，权重大），
+   没命中再退到字级种子（词库里相邻字的统计，权重小且封顶）。
+   "这时我的责任"和"这是我的责任"在词频上只差 0.09，全靠这一项分开。 */
+float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& cur) {
+    auto it = eng->bigram.find(prev + '\x01' + cur);
+    if (it != eng->bigram.end()) {
+        return kSentBiScale * std::log10(1.0f + it->second);
+    }
+    /* 字级种子只用在"两个都是单字"的相邻位置，并且权重压得很小。
+       放开成任意词对会出事：词库挖出的字对天然是"词内搭配"
+       （西+安、机+电），拿去给多字词加分就会把"现在"拆成"西安在"、
+       把"天气"拆成"体安其"。而单字相邻处恰好是最需要上下文的地方
+       （这是/这时、请/青、几/机），且这些候选的词频差往往只有 0.1 量级，
+       0.5 的封顶刚好够翻转它们，不足以掀翻更远的差距。 */
+    if (Utf8CharCount(prev) != 1 || Utf8CharCount(cur) != 1) return 0.0f;
+    auto jt = eng->seed_bi.find(LastUtf8Char(prev) + '\x01' + FirstUtf8Char(cur));
+    if (jt == eng->seed_bi.end()) return 0.0f;
+    float s = kSentSeedScale * std::log10(1.0f + jt->second);
+    return s > kSentSeedMax ? kSentSeedMax : s;
+}
+
 /* 回溯切分：pos 为当前位置，尝试所有合法音节前缀，递归切剩余串。
  * 成功返回 true 并填充 out；失败返回 false。*/
 static bool SplitRec(const std::string& s, size_t pos,
@@ -891,6 +1072,209 @@ static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& part
 }
 
 }  // namespace
+
+namespace {
+
+/* 组句调试开关：设 DAPENG_SENT_DEBUG=1 打印每条边与汇总，调打分参数时用 */
+bool g_sent_debug = std::getenv("DAPENG_SENT_DEBUG") != nullptr;
+
+/* 一条解码结果：词序列 + 总分 */
+struct DecodedSentence {
+    std::vector<std::string> words;
+    float score;
+};
+
+/* 组句核心：纯小写拼音串 → 最多 max_paths 条候选句（按分数降序、已去重）。
+   整串必须能被完整解码；解不全（还在打字/打错）返回 false，交给 phrase。
+   抽成独立函数是为了让 ime_learn 在整句上屏时能按同一套切分逐词记 bigram，
+   否则学到的只有"整句"这一个单位，上下文永远学不出来。 */
+bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
+                    std::vector<DecodedSentence>* out) {
+    const int L = (int)s.size();
+    if (L < 4 || L > 32) return false;   /* 太短不必组句，太长错一字母整句就崩 */
+
+    std::vector<std::string> pool_word;
+    std::vector<std::vector<SentState>> dp(L + 1);
+    dp[0].push_back(SentState{0.0f, -1, -1, -1});
+
+    std::vector<char> reach(L + 1, 0);
+    for (int i = 0; i < L; ++i) {
+        if (dp[i].empty()) continue;
+
+        /* 从 i 出发能落到哪些"完整音节边界"。
+           women → wo+men 可达，wo+meng 也可达（meng 是合法音节），两条切分
+           都留着让打分去选；但 wom 不可达，永远不会成为边。 */
+        std::fill(reach.begin(), reach.end(), 0);
+        reach[i] = 1;
+        for (int p = i; p < L; ++p) {
+            if (!reach[p]) continue;
+            for (int len = 1; len <= 6 && p + len <= L; ++len) {
+                if (SyllableIndex::IsSyllable(s, (size_t)p, (size_t)len)) {
+                    reach[p + len] = 1;
+                }
+            }
+        }
+
+        for (int j = i + 1; j <= L && j - i <= kSentSpanMax; ++j) {
+            if (!reach[j]) continue;
+            const std::string key = s.substr((size_t)i, (size_t)(j - i));
+            ImeCandidate buf[64];
+            const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
+            if (n <= 0) continue;
+
+            int added = 0;
+            for (int k = 0; k < n && added < kSentTopW; ++k) {
+                const int chars = Utf8CharCount(buf[k].word);
+                if (chars < 1 || chars > kSentMaxChars) continue;
+                /* 词的字数必须等于这段拼音能切出的音节数，否则是错配 */
+                if (!CanSplitN(key, chars)) continue;
+
+                float w = buf[k].weight;
+                if (w > 10000.0f) w -= 10000.0f;      /* 去掉用户词置顶常数 */
+                const float wl = w / 100.0f;      /* log10(freq) */
+                float uni = wl - kSentSegCost + kSentLenBonus * (chars - 1);
+                if (chars == 1) {
+                    uni -= kSentSinglePen;
+                    if (IsCliticChar(buf[k].word)) uni -= kSentCliticPen;
+                } else {
+                    /* 可信词频门槛按字数分档：词越长，词频天然越低，
+                       用同一个门槛会把"这件事/岂有此理"这类正常长词全毙掉。
+                       低于门槛的按差距线性降权——"吉安"(3.5) 这类地名、
+                       "青帮"这类低频词段成本占的便宜就被收回来了。 */
+                    float gate = chars == 2 ? kSentLowFreq
+                               : (chars == 3 ? kSentLowFreq - 0.5f
+                                             : kSentLowFreq - 0.9f);
+                    if (wl < gate) uni -= (gate - wl) * kSentLowPen;
+                }
+
+                pool_word.push_back(buf[k].word);
+                const int wid = (int)pool_word.size() - 1;
+                if (g_sent_debug) {
+                    std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
+                                 i, j, buf[k].word, (double)w, chars, (double)uni);
+                }
+
+                /* 每个前词状态试一次，留分最高的；上下文加分就在这里生效 */
+                float best = -1e30f;
+                int best_ps = -1;
+                for (int ps = 0; ps < (int)dp[i].size(); ++ps) {
+                    float sc = dp[i][ps].score + uni;
+                    if (dp[i][ps].word_id >= 0) {
+                        sc += ContextBonus(eng, pool_word[dp[i][ps].word_id],
+                                           buf[k].word);
+                    }
+                    if (sc > best) { best = sc; best_ps = ps; }
+                }
+
+                /* 插入 dp[j]：同一个词只留最优前词，位置状态数截断 */
+                std::vector<SentState>& vec = dp[j];
+                bool replaced = false;
+                for (auto& st : vec) {
+                    if (st.word_id == wid) {
+                        if (best > st.score) {
+                            st.score = best;
+                            st.prev_state = best_ps;
+                        }
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) vec.push_back(SentState{best, wid, i, best_ps});
+                if ((int)vec.size() > kSentStates) {
+                    std::partial_sort(vec.begin(), vec.begin() + kSentStates, vec.end(),
+                                      [](const SentState& a, const SentState& b) {
+                                          return a.score > b.score;
+                                      });
+                    vec.resize(kSentStates);
+                }
+                ++added;
+            }
+        }
+    }
+
+    if (dp[L].empty()) return false;
+
+    /* K-best：dp[L] 的每个状态是一种结尾，各自回溯一条完整路径。
+       这样"这是我的责任"和"这时我的责任"能同时出现在候选里，
+       用户翻页就能选另一种断句，不必重打。 */
+    std::unordered_set<std::string> seen;
+    std::vector<DecodedSentence> cands;
+    for (int e = 0; e < (int)dp[L].size(); ++e) {
+        std::vector<int> path;
+        int pos = L, idx = e;
+        while (pos > 0 && idx >= 0) {
+            const SentState& st = dp[pos][idx];
+            if (st.word_id < 0) break;
+            path.push_back(st.word_id);
+            pos = st.from;
+            idx = st.prev_state;
+            if ((int)path.size() > 64) break;
+        }
+        if (pos != 0) continue;
+        std::reverse(path.begin(), path.end());
+        if (path.size() < 2) continue;   /* 单词句：phrase 已经排第一，不重复 */
+
+        DecodedSentence d;
+        d.score = dp[L][e].score;
+        /* 句末语气词加分：只影响最终排序，不参与 Viterbi，
+           否则会把前面所有路径的分数基准都带偏 */
+        if (!path.empty()) {
+            const std::string& last = pool_word[path.back()];
+            if (Utf8CharCount(last) == 1 && IsTailParticle(last)) {
+                d.score += kSentTailBonus;
+            }
+        }
+        std::string joined;
+        for (int wid : path) {
+            d.words.push_back(pool_word[wid]);
+            joined += pool_word[wid];
+        }
+        if (!seen.insert(joined).second) continue;
+        if (g_sent_debug) {
+            std::fprintf(stderr, "  path score=%.2f :", (double)d.score);
+            for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
+            std::fprintf(stderr, "\n");
+        }
+        cands.push_back(d);
+    }
+    if (cands.empty()) return false;
+
+    std::sort(cands.begin(), cands.end(),
+              [](const DecodedSentence& a, const DecodedSentence& b) {
+                  return a.score > b.score;
+              });
+    if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize(max_paths);
+    out->swap(cands);
+    return true;
+}
+
+}  // namespace
+
+IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
+                               int max_results, ImeCandidate* out) {
+    if (!eng || !pinyin || !out || max_results <= 0) return 0;
+    std::string s;
+    for (const char* p = pinyin; *p; ++p) {
+        if (*p >= 'a' && *p <= 'z') s.push_back(*p);
+    }
+
+    std::vector<DecodedSentence> cands;
+    if (!DecodeSentence(eng, s, max_results, &cands)) return 0;
+
+    int n = 0;
+    for (const auto& c : cands) {
+        std::string joined;
+        for (const auto& w : c.words) joined += w;
+        if (joined.size() >= sizeof(out[0].word)) continue;
+        std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
+        out[n].word[sizeof(out[n].word) - 1] = '\0';
+        out[n].weight = c.score;
+        out[n].is_user = 0;
+        out[n].pinyin_len = (int)s.size();   /* 一次吃掉全部输入 */
+        if (++n >= max_results) break;
+    }
+    return n;
+}
 
 IME_API int ime_split_syllables(const char* pinyin,
                                 char out[][32], int max_syllables) {
@@ -1099,7 +1483,55 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
-    eng->user.Add(py, w, delta);
+
+    /* 整句上屏（>4 字）不塞进用户词库——那种条目下次多半用不上，只会
+       把 user.txt 撑大；句子的价值在词与词的搭配上，走下面的 bigram。 */
+    if (Utf8CharCount(w) <= 4) eng->user.Add(py, w, delta);
+
+    /* 学 bigram：上一个上屏词 + 这个词。组句靠它消歧
+       （"在/再"、"是/事/时"这类纯靠上下文才能定的同音词）。
+       整句上屏时用组句的同一套切分拆成词序列，逐对记；
+       否则学到的只有整句一个单位，上下文永远学不出来。 */
+    std::vector<std::string> seq;
+    if (Utf8CharCount(w) > 4) {
+        std::string clean;
+        for (char c : py) {
+            if (c >= 'a' && c <= 'z') clean.push_back(c);
+        }
+        std::vector<DecodedSentence> cands;
+        if (DecodeSentence(eng, clean, 1, &cands) && !cands.empty()) {
+            std::string joined;
+            for (const auto& x : cands[0].words) joined += x;
+            if (joined == w) seq = cands[0].words;   /* 只认能对上原文的切分 */
+        }
+    }
+    if (seq.empty()) seq.push_back(w);
+
+    if (!eng->has_bigram_path) {
+        eng->last_word = seq.back();
+        return;
+    }
+    std::FILE* fp = nullptr;
+    for (const auto& cur : seq) {
+        if (!eng->last_word.empty() && eng->last_word != cur &&
+            cur.size() < 32 && eng->last_word.size() < 32) {
+            const std::string key = eng->last_word + '\x01' + cur;
+            float& c = eng->bigram[key];
+            c += delta;
+            if (!fp) fp = std::fopen(eng->bigram_path.c_str(), "ab");
+            if (fp) {
+                std::fprintf(fp, "%s\t%s\t%.0f\n", eng->last_word.c_str(),
+                             cur.c_str(), (double)c);
+            }
+        }
+        eng->last_word = cur;
+    }
+    if (fp) std::fclose(fp);   /* 立即落盘：输入法进程随时可能被结束 */
+}
+
+IME_API void ime_break_context(ImeEngine* eng) {
+    if (!eng) return;
+    eng->last_word.clear();
 }
 
 IME_API const char* ime_last_error(void) {
