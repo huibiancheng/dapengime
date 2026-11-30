@@ -43,6 +43,13 @@
 - **用户词频本地学习**：选过的词自动置顶，双数组 Trie 存储，快照 + WAL 落盘
 - **自动成词**：同一个输入里连着选两个字，自动拼成新词记住——`wukai` 词库只有
   「武凯/吴恺」，先选「五」再选「开」，下次打 `wukai` 第一位就是「五开」（2~4 字才学）
+- **学词前先校验**：拼音键最多能切出几个音节，就必须能放下几个字。这道闸挡的是
+  自动成词在边界情况下拼出来的垃圾条目（`neng → 能能用`），它一旦入库就会一直排在
+  「能」后面；老版本已经存进去的同类条目在查询时被过滤掉，不用手清词库
+- **拼音对不上的候选只上屏、不学词**：`ImeCandidate.pinyin_len` 为负数表示"这段
+  拼音不是这个词的完整拼音"——词典前缀扩展（打 `kaifa` 看到的「开放」，真身是
+  `kaifang`）、拼错纠正、模糊命中都属此类。不标记的话，选一次「开放」就会写成
+  `kaifa → 开放`，下次打 `kaifa` 把它顶到第一位
 - **`config.json`**：候选数、翻页键、全角标点开关，改完下次激活生效
 - **Flutter 设置页**：一套 Dart 代码覆盖 Windows / Linux / Android / iOS / macOS
 
@@ -127,14 +134,21 @@ ime/
 │       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
-│   ├── test_config.cpp         # 配置模块自检（默认值/坏文件/路径推导）
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
-│   ├── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
-│   └── test_core.cpp           # 命令行测试
+│   ├── dict_query.cpp          # 命令行查询：--exact / --phrase / --sentence / --split
+│   ├── bench_*.cpp             # 性能基准：模糊、整句、启动
+│   └── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
+├── test/
+│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言
+│   ├── run_tests.bat           # 一键编译并运行回归测试
+│   ├── test_core.cpp           # 命令行交互测试
+│   ├── test_learn.cpp          # 学词与 bigram 记录
+│   ├── test_user_trie.cpp      # 用户词库快照/WAL
+│   └── test_config.cpp         # 配置模块自检
 ├── data/
 │   ├── thuocl/*.csv            # THUOCL 原始词库（11 个分类）
 │   ├── large_pinyin.txt        # 词级拼音表
@@ -332,7 +346,8 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 
 ### 整句组句（不是统计语言模型）
 
-`ime_query_phrase` 只决定「第一段该切多长」，剩下的交给用户一段段选。整句组句把这个
+`ime_query_phrase` 负责把候选按「从开头起能成词的段」排好——段越长越靠前，`lajixiang`
+给的是 垃圾箱 / 垃圾 / 啦拉喇辣…，剩下的交给用户一段段选。整句组句把这个
 决策一次做完：**切分和选词放进同一个 Viterbi，一次给出整句**，按一次空格就上屏。
 
 难点在于拼音串本身的切分歧义——`women` 可以是 `wo|men`（我们），也可以是 `wo|meng`
@@ -507,6 +522,25 @@ python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 # C++ 构建器与 Python 版生成的三个二进制文件 MD5 字节级一致
 build/build_dict.exe data/lexicon.txt data/base.fst data/keys.bin data/candidates.bin
 build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
+```
+
+### 回归测试
+
+`test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
+断言（单引号切分、拼错纠正、候选层次、学词校验、老词库过滤、整句组句，共 60 条）：
+
+```bash
+test/run_tests.bat          # Windows：编译到 build/ 后直接跑
+test/run_tests.sh           # Linux / macOS
+```
+
+失败会打印该条的实际候选列表（`词(消耗拼音数)`）并以退出码 1 结束，适合挂到提交前。
+用户词库写到临时目录（Windows `%TEMP%\dapeng_test_regress`），不碰真实词库。
+
+用例都来自具体反馈，比如「打 `lajixiang` 只出单字、漏掉『垃圾』」这条：
+
+```
+FAIL phrase lajixiang 含 垃圾  (垃圾箱(9) 垃圾相(9) 啦(2) 拉(2) 喇(2) …)
 ```
 
 ### Windows TSF 外壳

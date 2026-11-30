@@ -1144,7 +1144,8 @@ void CTsfTextService::RefreshCandidates() {
     if (fuzzy_mode_) {
         /* ` 触发的模糊搜索：整串按编辑距离 <=3 匹配，命中词消耗全部拼音 */
         n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)NoApostrophe(q).size();
+        /* 模糊命中不是"这个词的拼音"：负数标记，上屏吃掉整串但不学词 */
+        for (int i = 0; i < n; ++i) buf[i].pinyin_len = -(int)NoApostrophe(q).size();
     } else if (stage_ == STAGE_CHAR) {
         /* Tab 强制首音节单字列表 */
         char syl[32][32];
@@ -1242,7 +1243,7 @@ void CTsfTextService::RefreshCandidates() {
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
         if (n == 0 && q.size() >= 3) {
             n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)NoApostrophe(q).size();
+            for (int i = 0; i < n; ++i) buf[i].pinyin_len = -(int)NoApostrophe(q).size();
         }
     }
     if (n > 0) candidates_.assign(buf, buf + n);
@@ -1277,8 +1278,13 @@ void CTsfTextService::CommitCurrent() {
     ImeCandidate pick = candidates_[selected_];
     std::string word = pick.word;
 
-    /* 候选自带"应消耗多少拼音"：词=完美匹配前缀长度，单字=首音节长度 */
+    /* 候选自带"应消耗多少拼音"：词=完美匹配前缀长度，单字=首音节长度。
+       负数表示"这段拼音不是这个词的完整拼音"（词典前缀扩展出来的开放/kaifang
+       被打成 kaifa、拼错纠正、模糊命中），上屏照样吃掉这么多字母，
+       但不能学——学进去就成了 kaifa → 开放，下次打 kaifa 把「开放」顶第一。 */
     int consumed = pick.pinyin_len;
+    const bool learnable = consumed >= 0;
+    if (!learnable) consumed = -consumed;
     if (consumed <= 0) consumed = (int)pinyin_.size();
     /* consumed 数的是字母，pinyin_ 可能带 '，按字母定位再切 */
     const size_t cut = CutAfterLetters(pinyin_, consumed);
@@ -1286,13 +1292,13 @@ void CTsfTextService::CommitCurrent() {
     std::string py = NoApostrophe(LowerAscii(py_raw));
     std::string rest = pinyin_.substr(cut);
 
-    ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+    if (learnable) ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
 
     /* 自动成词：本次选的和上一次选的在同一个 composition 里，就把两者拼成
        一条用户词一起学。wukai 词库里只有「武凯/吴恺」，用户先选「五」再选
        「开」，这两次落地后 wukai → 五开 才成为可整取的词，下次打 wukai
        第一位就是它。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
-    if (!history_.empty()) {
+    if (learnable && !history_.empty()) {
         const std::pair<std::string, std::string>& prev = history_.back();
         const std::string combo_py = LowerAscii(prev.second + py_raw);
         const std::string combo_word = prev.first + word;
@@ -1301,8 +1307,11 @@ void CTsfTextService::CommitCurrent() {
         }
     }
 
-    /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入 */
-    history_.push_back(std::make_pair(word, py_raw));
+    /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入。
+       拼不回去的那次（pinyin_len 为负）断掉链条：它的键不是词的真拼音，
+       留在链里会让下一次组合学习拼出对不上的键。 */
+    if (learnable) history_.push_back(std::make_pair(word, py_raw));
+    else history_.clear();
     committed_prefix_ += word;
     pinyin_ = rest;
     /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
@@ -1336,14 +1345,19 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
     std::string word = pick.word;
 
     int consumed = pick.pinyin_len;
+    const bool learnable = consumed >= 0;
+    if (!learnable) consumed = -consumed;
     if (consumed <= 0) consumed = (int)pinyin_.size();
     const size_t cut = CutAfterLetters(pinyin_, consumed);
     std::string py_raw = pinyin_.substr(0, cut);
     std::string py = NoApostrophe(LowerAscii(py_raw));
     std::string rest = pinyin_.substr(cut);
 
-    ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
-    history_.push_back(std::make_pair(word, py_raw));
+    /* 同 CommitCurrent：拼音对不上的候选只上屏、不学词 */
+    if (learnable) {
+        ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+        history_.push_back(std::make_pair(word, py_raw));
+    }
     committed_prefix_ += word;
 
     /* 剩余拼音一并原样上屏（跟回车的行为一致），再接标点 */

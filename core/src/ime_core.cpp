@@ -585,6 +585,12 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
     return n;
 }
 
+/* 用户词条目是否说得通（定义在 SyllableIndex 之后，这里先声明）。
+   读/写两套：查询时严格（切不开就是废键），学词时放行——简拼(nh)、
+   混拼(fenghl) 的键本来就不是完整拼音，那是刻意的缩写。 */
+static bool WordFitsPinyinQuery(const std::string& py, const std::string& word);
+static bool WordFitsPinyinLearn(const std::string& py, const std::string& word);
+
 IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
                       int max_edit, int max_results, ImeCandidate* out) {
     g_last_error.clear();
@@ -668,6 +674,9 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         pool.reserve(uh.size());
         for (const auto& h : uh) pool.push_back(h.word);
         for (size_t i = 0; i < uh.size(); ++i) {
+            /* 说得通的才要：老版本学进去的垃圾词（键 1 个音节、词 3 个字）
+               在这里被挡掉，不用等着清词库也就不再显示 */
+            if (!WordFitsPinyinQuery(uh[i].pinyin, uh[i].word)) continue;
             float w = user_boost(uh[i].count);
             std::string_view key(pool[i]);
             auto it = merged.find(key);
@@ -846,37 +855,45 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
         match_k = e;          /* 第一段 = [0, match_k) */
     }
 
-    /* ---- 3) 取该段的所有同字数词作为置顶候选 ---- */
-    int match_len = 0;
+    /* ---- 3) 从开头起所有"能成词的段"，段长的排前面 ----
+       lajixiang → lajixiang(垃圾箱) / laji(垃圾) / la(啦拉喇辣…)
+       三段都是合法的起手：想整词就选第一条，想先上「垃圾」再接着打
+       xiang 就选第二条。原来只取 DP 选中的那一段（整串被吃干净就只查
+       整串），「垃圾」这种次长段从来没被查过——候选从三字词直接掉到
+       首音节单字，看着像排序错了，实际是中间那段根本没进列表。 */
     std::vector<ImeCandidate> words;
-    if (match_k > 0) {
-        match_len = (int)prefixes[match_k].size();
-        const std::string& key = prefixes[match_k];
-        std::vector<ImeCandidate> buf(512);
-        /* 先 EXACT：本键下的全部同字数词，权重已降序 */
+    std::vector<ImeCandidate> buf(512);
+    for (int k = nunit; k >= 1; --k) {
+        if (topw[(size_t)0 * W + k] <= 0.0f) continue;   /* 这段成不了词 */
+        const std::string& key = prefixes[k];
+        const int seg_len = (int)key.size();
+
+        /* EXACT：本键下的全部同字数词，权重已降序 */
         int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 512, buf.data());
         for (int i = 0; i < n; ++i) {
-            if (Utf8CharCount(buf[i].word) != match_k) continue;
+            if (Utf8CharCount(buf[i].word) != k) continue;
             ImeCandidate c = buf[i];
-            c.pinyin_len = match_len;
+            c.pinyin_len = seg_len;
             words.push_back(c);
         }
-        /* 段长 >= 2 时补前缀扩展词：打 kaifa 也能看到"开放(kaifang)"。
-           单音节前缀（如 qi）的子树太大，PREFIX 要 10ms，直接跳过。 */
-        if (match_k >= 2) {
+
+        /* 只给 DP 选中的那段补前缀扩展词：打 kaifa 也能看到"开放(kaifang)"。
+           单音节前缀（如 qi）的子树太大，PREFIX 要 10ms，直接跳过。
+
+           这些词的拼音比匹配段长，pinyin_len 用负数标记：绝对值仍是
+           "吃掉几个字母"（上屏时按它切），负号告诉调用方"这个词的完整
+           拼音不是这段，别拿它学词"。不标记的话，打 kaifa 选「开放」
+           会写成 kaifa → 开放，下次打 kaifa 就把「开放」顶到第一位，
+           而它真正该出现的时机是 kaifang。 */
+        if (k == match_k && match_k >= 2) {
             n = ime_query(eng, key.c_str(), IME_QUERY_PREFIX, 0, 512, buf.data());
             for (int i = 0; i < n; ++i) {
                 if (Utf8CharCount(buf[i].word) != match_k) continue;
                 ImeCandidate c = buf[i];
-                c.pinyin_len = match_len;
+                c.pinyin_len = -seg_len;
                 words.push_back(c);
             }
         }
-    }
-    if (words.empty()) {
-        /* 连首单位都没有同字数词：退回首单位的前缀查询兜底 */
-        match_k = 0;
-        match_len = (int)units[0].size();
     }
 
     std::unordered_set<std::string> seen;
@@ -1261,6 +1278,68 @@ static bool BuildSyllableGrid(const std::string& input, std::string* out,
 }
 
 }  // namespace
+
+/* 一串拼音最多能切成几个音节。' 是硬边界，按段独立算最大切分。
+   这里故意不套"整串是合法音节就不许再拆"那条规则——那条管的是出词，
+   这条要的是"物理上装不装得下"，两件事。返回 -1 表示切不开
+   （用户打了一半的音节，如 fenghl 末尾的 hl）。 */
+static int MaxSyllableCount(const std::string& py) {
+    int total = 0;
+    size_t start = 0;
+    for (;;) {
+        const size_t end = py.find('\'', start);
+        const size_t stop = (end == std::string::npos) ? py.size() : end;
+        const size_t seg_len = stop - start;
+        if (seg_len > 0) {
+            std::vector<int> dp(seg_len + 1, -1);
+            dp[0] = 0;
+            for (size_t i = 0; i < seg_len; ++i) {
+                if (dp[i] < 0) continue;
+                for (size_t len = 1; len <= 6 && i + len <= seg_len; ++len) {
+                    if (!SyllableIndex::IsSyllable(py, start + i, len)) continue;
+                    if (dp[i + len] < dp[i] + 1) dp[i + len] = dp[i] + 1;
+                }
+            }
+            if (dp[seg_len] < 0) return -1;
+            total += dp[seg_len];
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return total;
+}
+
+/* 共用的字数计算：返回 false 表示词里有 ASCII 字符（英文/数字），不校验 */
+static bool CjkCharCount(const std::string& word, int* chars) {
+    *chars = 0;
+    for (unsigned char c : word) {
+        if (c < 0x80) return false;
+        if ((c & 0xC0) != 0x80) ++*chars;
+    }
+    return true;
+}
+
+/* 查询端：键必须能完整切成音节，且音节数装得下词的字数。
+   切不开的键是"打一半就选词"留下的截断键（zenm、eng），存了也复现不了。 */
+static bool WordFitsPinyinQuery(const std::string& py, const std::string& word) {
+    int chars = 0;
+    if (!CjkCharCount(word, &chars)) return true;
+    if (chars <= 1) return true;
+    const int syl = MaxSyllableCount(py);
+    if (syl < 0) return false;
+    return chars <= syl;
+}
+
+/* 学词端：同一套规则，但"切不开"不再否决——简拼 nh、混拼 fenghl 的键
+   本来就不是完整拼音序列，这是刻意的缩写，学了才有置顶效果。 */
+static bool WordFitsPinyinLearn(const std::string& py, const std::string& word) {
+    int chars = 0;
+    if (!CjkCharCount(word, &chars)) return true;
+    if (chars <= 1) return true;
+    const int syl = MaxSyllableCount(py);
+    if (syl < 0) return py.size() >= (size_t)chars;   /* 缩写键至少要有这么多字母 */
+    return chars <= syl;
+}
 
 namespace {
 
@@ -1715,8 +1794,11 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
         out[n].word[len] = '\0';
         out[n].weight = p.weight;
         out[n].is_user = 0;
-        /* 纠正命中是"整词"：选中后吃掉整串输入 */
-        out[n].pinyin_len = (int)py.size();
+        /* 纠正命中是"整词"：选中后吃掉整串输入。
+           负数标记：拼音对不上（用户本来打错了），不能拿它学词——
+           否则 fenghangling → 凤凰岭 会写进词库，下次打错时把纠正结果
+           当成"这个词的拼音"置顶，越错越深。 */
+        out[n].pinyin_len = -(int)py.size();
         ++n;
     }
     return n;
@@ -1727,9 +1809,17 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
 
+    /* ' 只是音节分隔符，不进用户词库的键（查询时会剥掉，存进去就永远查不到） */
+    std::string py_key;
+    py_key.reserve(py.size());
+    for (char c : py) if (c != '\'') py_key.push_back(c);
+
     /* 整句上屏（>4 字）不塞进用户词库——那种条目下次多半用不上，只会
-       把 user.txt 撑大；句子的价值在词与词的搭配上，走下面的 bigram。 */
-    if (Utf8CharCount(w) <= 4) eng->user.Add(py, w, delta);
+       把 user.txt 撑大；句子的价值在词与词的搭配上，走下面的 bigram。
+       同时校验拼音键装得下这个词：自动成词在边界情况下会拼出
+       "neng → 能能用" 这种对不上的条目，学进去就会排在「能」旁边。 */
+    if (Utf8CharCount(w) <= 4 && WordFitsPinyinLearn(py, w))
+        eng->user.Add(py_key, w, delta);
 
     /* 学 bigram：上一个上屏词 + 这个词。组句靠它消歧
        （"在/再"、"是/事/时"这类纯靠上下文才能定的同音词）。

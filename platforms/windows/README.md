@@ -120,10 +120,12 @@ build\test_setup.exe
 按键 a-z → 构造拼音串 → RequestEditSession(OP_START/OP_UPDATE)
          → composition 显示"已选字 + 剩余拼音" → ime_query_phrase() → GDI 候选窗
            （"匹配"按字数算，不要求拼音完全相等：went 也能匹配 问题/问陶；
-             用 DP 把整串切成最少的段、每段都对应同字数的词，取第一段做候选：
-               qiyoucili → 岂有此理（整串 1 段）
-               youwenti  → 有问题   （整串 1 段；无整词时退到 有|问题）
-               haibushi  → 海|不是  （2 段，胜过 海捕|是）
+             用 DP 把整串切成最少的段、每段都对应同字数的词，作为切分依据；
+             候选按"从开头起能成词的段"排列，段长的在前：
+               qiyoucili → 岂有此理
+               lajixiang → 垃圾箱 / 垃圾 / 啦拉喇辣…（3 字词→2 字词→单字）
+               bukaixin  → 不开心 / 不开 / 不
+               youwenti  → 有问题 / 有  （无整词时直接退到首字）
              每个候选带 pinyin_len 表示消耗的拼音数）
 
 空格 → 提交当前高亮的候选（未翻页时即第一个），消耗 pinyin_len 个字符；
