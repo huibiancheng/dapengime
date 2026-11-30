@@ -1,0 +1,76 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 仓库根目录（platforms/android 往上两级）与运行时数据文件
+def repoRoot = rootProject.file('../..')
+def repoData = new File(repoRoot, 'data')
+def imeAssetsDir = layout.buildDirectory.dir('generated/imeAssets').get().asFile
+
+// 只把运行时需要的二进制词典同步进 assets，避免把 lexicon.txt 等源料打进 APK
+def syncImeData = tasks.register('syncImeData', Copy) {
+    from(repoData) {
+        include 'base.fst'
+        include 'keys.bin'
+        include 'candidates.bin'
+        include 'abbrev.bin'
+        include 'bigram_seed.bin'
+    }
+    into imeAssetsDir
+}
+
+android {
+    namespace 'com.dapeng.ime'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.dapeng.ime'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+
+        // 真机 arm64/armv7，模拟器 x86_64
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DDAPENGIME_REPO_ROOT=${repoRoot.absolutePath}"
+                cppFlags '-std=c++17 -fexceptions'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += imeAssetsDir
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn syncImeData
+}
+
+// 确保合并 assets 之前已经同步好词典
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
+        .configureEach { dependsOn syncImeData }

@@ -1,0 +1,109 @@
+package com.dapeng.ime;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * 核心引擎的 Java 封装。所有调用都同步到 UI 线程使用（内部加了 synchronized）。
+ */
+public final class ImeEngine implements AutoCloseable {
+
+    public static final int QUERY_PHRASE = 0;   // 分阶段整词
+    public static final int QUERY_ABBREV = 1;   // 简拼
+    public static final int QUERY_MIX = 2;      // 混拼
+    public static final int QUERY_CORRECT = 3;  // 拼错纠正
+    public static final int QUERY_SENTENCE = 4; // 整句组句
+
+    static {
+        System.loadLibrary("dapengime");
+    }
+
+    public static final class Candidate {
+        public final String word;
+        public final float weight;
+        public final int pinyinLen;
+
+        Candidate(String word, float weight, int pinyinLen) {
+            this.word = word;
+            this.weight = weight;
+            this.pinyinLen = pinyinLen;
+        }
+    }
+
+    private long ptr;
+
+    private ImeEngine(long ptr) {
+        this.ptr = ptr;
+    }
+
+    /** 失败返回 null。user 传 null 表示不启用用户词典。 */
+    public static ImeEngine open(String fst, String keys, String cand, String user) {
+        long p = nativeOpen(fst, keys, cand, user);
+        return p == 0L ? null : new ImeEngine(p);
+    }
+
+    public synchronized boolean isOpen() {
+        return ptr != 0L;
+    }
+
+    public synchronized List<Candidate> query(String input, int mode, int max) {
+        if (ptr == 0L || input == null || input.isEmpty() || max <= 0) {
+            return Collections.emptyList();
+        }
+        String[] words = new String[max];
+        float[] weights = new float[max];
+        int[] lens = new int[max];
+        int n = nativeQuery(ptr, input, mode, words, weights, lens);
+        if (n <= 0) return Collections.emptyList();
+        if (n > max) n = max;
+        List<Candidate> out = new ArrayList<>(n);
+        for (int i = 0; i < n; ++i) {
+            if (words[i] != null) {
+                out.add(new Candidate(words[i], weights[i], lens[i]));
+            }
+        }
+        return out;
+    }
+
+    public List<Candidate> queryPhrase(String pinyin, int max) {
+        return query(pinyin, QUERY_PHRASE, max);
+    }
+
+    public List<Candidate> queryAbbrev(String abbrev, int max) {
+        return query(abbrev, QUERY_ABBREV, max);
+    }
+
+    public List<Candidate> querySentence(String pinyin, int max) {
+        return query(pinyin, QUERY_SENTENCE, max);
+    }
+
+    public synchronized void learn(String pinyin, String word, float delta) {
+        if (ptr != 0L && pinyin != null && word != null) {
+            nativeLearn(ptr, pinyin, word, delta);
+        }
+    }
+
+    public synchronized void breakContext() {
+        if (ptr != 0L) nativeBreakContext(ptr);
+    }
+
+    @Override
+    public synchronized void close() {
+        if (ptr != 0L) {
+            nativeClose(ptr);
+            ptr = 0L;
+        }
+    }
+
+    private static native long nativeOpen(String fst, String keys, String cand, String user);
+
+    private static native int nativeQuery(long handle, String input, int mode,
+                                          String[] words, float[] weights, int[] lens);
+
+    private static native void nativeLearn(long handle, String pinyin, String word, float delta);
+
+    private static native void nativeBreakContext(long handle);
+
+    private static native void nativeClose(long handle);
+}

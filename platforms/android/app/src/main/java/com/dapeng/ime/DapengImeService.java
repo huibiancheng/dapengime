@@ -1,0 +1,342 @@
+package com.dapeng.ime;
+
+import android.content.Context;
+import android.inputmethodservice.InputMethodService;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 大鹏拼音的 Android 输入法服务。
+ *
+ * 首次启动会把 APK assets 里的二进制词典复制到 filesDir（assets 不能直接 mmap），
+ * 之后引擎用 mmap 打开真实文件，启动零构建。用户词库也放在 filesDir。
+ */
+public class DapengImeService extends InputMethodService
+        implements KeyboardLayout.Listener {
+
+    /** 必需词典 + 可选种子 bigram */
+    private static final String[] CORE_ASSETS = {
+            "base.fst", "keys.bin", "candidates.bin", "abbrev.bin"
+    };
+    private static final String[] OPTIONAL_ASSETS = {
+            "bigram_seed.bin"
+    };
+    private static final String ASSET_VERSION = ".v1";
+    private static final int CANDIDATE_LIMIT = 16;
+
+    private volatile ImeEngine engine;
+    private volatile boolean destroyed = false;
+
+    private KeyboardLayout keyboard;
+    private final StringBuilder buffer = new StringBuilder();
+    private List<ImeEngine.Candidate> candidates = Collections.emptyList();
+    /* Shift 只影响大小写，不切换中英模式 */
+    private boolean shiftOneShot = false;
+    private boolean capsLock = false;
+
+    // ------------------------------------------------------------------
+    // 生命周期
+    // ------------------------------------------------------------------
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        new Thread(this::initEngine, "ime-init").start();
+    }
+
+    @Override
+    public View onCreateInputView() {
+        keyboard = new KeyboardLayout(this, this);
+        keyboard.setComposing(buffer.toString());
+        keyboard.setCandidates(candidates);
+        updateShiftUi();
+        return keyboard;
+    }
+
+    @Override
+    public void onStartInputView(EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        buffer.setLength(0);
+        candidates = Collections.emptyList();
+        ImeEngine e = engine;
+        if (e != null) e.breakContext();
+        refresh();
+    }
+
+    @Override
+    public void onFinishInput() {
+        super.onFinishInput();
+        buffer.setLength(0);
+        candidates = Collections.emptyList();
+        ImeEngine e = engine;
+        if (e != null) e.breakContext();
+    }
+
+    @Override
+    public boolean onEvaluateFullscreenMode() {
+        return false;
+    }
+
+    @Override
+    public void onDestroy() {
+        destroyed = true;
+        ImeEngine e = engine;
+        engine = null;
+        if (e != null) e.close();
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------
+    // 引擎初始化（后台线程，完成后回主线刷新）
+    // ------------------------------------------------------------------
+
+    private void initEngine() {
+        ImeEngine opened = null;
+        try {
+            File dataDir = ensureAssets(this);
+            File userFile = new File(getFilesDir(), "user.txt");
+            opened = ImeEngine.open(
+                    new File(dataDir, "base.fst").getAbsolutePath(),
+                    new File(dataDir, "keys.bin").getAbsolutePath(),
+                    new File(dataDir, "candidates.bin").getAbsolutePath(),
+                    userFile.getAbsolutePath());
+        } catch (IOException e) {
+            opened = null;
+        }
+        if (destroyed) {
+            if (opened != null) opened.close();
+            return;
+        }
+        engine = opened;
+        new Handler(Looper.getMainLooper()).post(this::refresh);
+    }
+
+    /** 把 assets 里的词典解压到 filesDir/ime；带版本标记，避免每次启动重解压 */
+    private static File ensureAssets(Context context) throws IOException {
+        File dir = new File(context.getFilesDir(), "ime");
+        File marker = new File(dir, ASSET_VERSION);
+        if (marker.isFile()) return dir;
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("无法创建目录: " + dir);
+        }
+
+        for (String name : CORE_ASSETS) {
+            copyAsset(context, name, dir);
+        }
+        for (String name : OPTIONAL_ASSETS) {
+            try {
+                copyAsset(context, name, dir);
+            } catch (FileNotFoundException ignored) {
+                // 老数据包里可能没有，运行时自动回退
+            }
+        }
+        if (!marker.createNewFile()) {
+            throw new IOException("无法写入标记: " + marker);
+        }
+        return dir;
+    }
+
+    private static void copyAsset(Context context, String name, File dir)
+            throws IOException {
+        File dst = new File(dir, name);
+        File tmp = new File(dir, name + ".tmp");
+        byte[] buf = new byte[1 << 20];
+        try (InputStream in = context.getAssets().open(name);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            out.getFD().sync();
+        }
+        if (dst.exists() && !dst.delete()) {
+            throw new IOException("无法覆盖: " + dst);
+        }
+        if (!tmp.renameTo(dst)) {
+            throw new IOException("无法重命名: " + tmp);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 按键回调
+    // ------------------------------------------------------------------
+
+    @Override
+    public void onLetter(char c) {
+        boolean upper = capsLock ^ shiftOneShot;
+        buffer.append(upper ? Character.toUpperCase(c) : c);
+        if (shiftOneShot) {
+            shiftOneShot = false;
+            updateShiftUi();
+        }
+        refresh();
+    }
+
+    @Override
+    public void onShift() {
+        if (capsLock) {
+            capsLock = false;
+            shiftOneShot = false;
+        } else {
+            shiftOneShot = !shiftOneShot;
+        }
+        updateShiftUi();
+    }
+
+    @Override
+    public void onShiftLong() {
+        capsLock = !capsLock;
+        shiftOneShot = false;
+        updateShiftUi();
+    }
+
+    private void updateShiftUi() {
+        if (keyboard != null) keyboard.setShiftState(shiftOneShot, capsLock);
+    }
+
+    @Override
+    public void onBackspace() {
+        if (buffer.length() > 0) {
+            buffer.deleteCharAt(buffer.length() - 1);
+            refresh();
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.deleteSurroundingText(1, 0);
+    }
+
+    @Override
+    public void onSpace() {
+        if (!candidates.isEmpty()) {
+            commitCandidate(0);
+        } else if (buffer.length() > 0) {
+            commitRaw();
+        } else {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.commitText(" ", 1);
+        }
+    }
+
+    @Override
+    public void onEnter() {
+        // 有组合内容时回车只负责把「已选中文 + 剩余字母」原样上屏，不再额外换行
+        if (buffer.length() > 0) {
+            commitRaw();
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) {
+            ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+            ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+        }
+    }
+
+    @Override
+    public void onPunct(String text) {
+        commitRaw();
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(text, 1);
+    }
+
+    @Override
+    public void onCandidate(int index) {
+        commitCandidate(index);
+    }
+
+    // ------------------------------------------------------------------
+    // 组合/上屏
+    // ------------------------------------------------------------------
+
+    private void refresh() {
+        InputConnection ic = getCurrentInputConnection();
+
+        if (buffer.length() == 0) {
+            candidates = Collections.emptyList();
+            if (ic != null) {
+                ic.setComposingText("", 1);
+                ic.finishComposingText();
+            }
+        } else {
+            if (ic != null) ic.setComposingText(buffer.toString(), 1);
+            ImeEngine e = engine;
+            String query = buffer.toString().toLowerCase(Locale.ROOT);
+            candidates = e == null
+                    ? Collections.emptyList()
+                    : e.queryPhrase(query, CANDIDATE_LIMIT);
+        }
+
+        if (keyboard != null) {
+            String status;
+            if (buffer.length() > 0) {
+                status = buffer.toString();
+            } else {
+                status = (engine == null) ? "词库初始化中…" : "";
+            }
+            keyboard.setComposing(status);
+            keyboard.setCandidates(candidates);
+        }
+    }
+
+    private void commitCandidate(int index) {
+        if (index < 0 || index >= candidates.size()) return;
+        ImeEngine.Candidate cand = candidates.get(index);
+
+        int consume = cand.pinyinLen > 0
+                ? Math.min(cand.pinyinLen, buffer.length())
+                : buffer.length();
+        if (consume <= 0) return;
+
+        String pinyin = buffer.substring(0, consume).toLowerCase(Locale.ROOT);
+        ImeEngine e = engine;
+        if (e != null) e.learn(pinyin, cand.word, 1.0f);
+
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(cand.word, 1);
+
+        buffer.delete(0, consume);
+        candidates = Collections.emptyList();
+
+        if (buffer.length() > 0) {
+            refresh();
+        } else {
+            if (ic != null) {
+                ic.setComposingText("", 1);
+                ic.finishComposingText();
+            }
+            if (keyboard != null) {
+                keyboard.setComposing("");
+                keyboard.setCandidates(candidates);
+            }
+        }
+    }
+
+    private void commitRaw() {
+        InputConnection ic = getCurrentInputConnection();
+        if (buffer.length() > 0 && ic != null) {
+            ic.commitText(buffer.toString(), 1);
+        }
+        buffer.setLength(0);
+        candidates = Collections.emptyList();
+        if (ic != null) {
+            ic.setComposingText("", 1);
+            ic.finishComposingText();
+        }
+        if (keyboard != null) {
+            keyboard.setComposing("");
+            keyboard.setCandidates(candidates);
+        }
+    }
+}
