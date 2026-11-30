@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.dapeng.IBus</name>
+  <description>Dapeng Pinyin Input Method</description>
+  <exec>@EXEC@</exec>
+  <version>0.1.0</version>
+  <author>dapengime</author>
+  <license>GPL-3.0</license>
+  <homepage></homepage>
+  <textdomain>ibus-dapeng</textdomain>
+  <engines>
+    <engine>
+      <name>dapeng</name>
+      <longname>大鹏拼音</longname>
+      <description>大鹏拼音输入法</description>
+      <language>zh</language>
+      <license>GPL-3.0</license>
+      <author>dapengime</author>
+      <icon>ibus-keyboard</icon>
+      <layout>us</layout>
+      <rank>1</rank>
+    </engine>
+  </engines>
+</component>
