@@ -31,3 +31,6 @@ platforms/android/app/build/
 # Linux 打包产物
 packaging/linux/*/build/
 packaging/linux/*/dist/
+
+# IBus 构建产物
+platforms/linux/ibus/build/
