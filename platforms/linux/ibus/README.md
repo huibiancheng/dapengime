@@ -53,7 +53,6 @@ export XMODIFIERS="@im=ibus"
 - `~/.config/im-config/data/40_dapeng-ibus.rc` → phase 2 启动
   `ibus-daemon -drx -c disable`，并延迟执行 `ibus engine dapeng`
 - `~/.xsessionrc` / `~/.profile` 导出 IBus 环境变量
-- `~/.config/autostart/dapeng-xim.desktop.disabled`：XIM 版本不再随登录启动
 
 ## 按键
 
@@ -66,7 +65,7 @@ export XMODIFIERS="@im=ibus"
 
 ## 数据
 
-词库目录与 XIM 版本一致，按以下顺序查找：
+词库目录按以下顺序查找：
 `DAPENGIME_DATADIR` → 可执行文件附近的 `data/` → `~/.local/share/dapengime` →
 `/usr/share/dapengime`。
 
@@ -84,7 +83,6 @@ GTK3 输入框、X11、IBus 1.5.34：
 
 ## 说明
 
-- X11 下的 Electron/Chromium 仍走 XIM，但此时对端是 IBus 自带、长期维护的
-  XIM 前端（`ibus-daemon -x`），不再是本项目精简的 XIM 服务器。
+- 本项目只维护 IBus 前端。X11 下的 Electron/Chromium 仍通过 XIM 通信，该
+  XIM 由 `ibus-daemon -x` 提供，不属于本项目。
 - Wayland 原生应用通过 text-input 协议由合成器转交 IBus，同样可用。
-- `platforms/linux/xim/` 保留作兜底，但默认不再随登录启动。
