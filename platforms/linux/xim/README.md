@@ -6,6 +6,7 @@
 ## 功能
 
 - 全拼输入，候选来自 `core` 的 `ime_query_phrase`
+- 单击 `Shift` 切换中英文（`Shift` + 字母/快捷键不触发切换）
 - 空格 / Tab / 数字键 `1`–`9` 选词，选中后写入用户词频
 - `←` / `→`、`PageUp` / `PageDown` 翻页
 - `BackSpace` 退格；`Esc` 清空；`Enter` 把原始拼音上屏
