@@ -36,7 +36,6 @@ Chromium / Electron 都通过各自成熟的 IBus 桥接工作，X11 与 Wayland
 
 IBus 默认不会扫描 `~/.local/share/ibus/component`，需要把用户组件目录加进
 `IBUS_COMPONENT_PATH`：
-
 ```bash
 export IBUS_COMPONENT_PATH="$HOME/.local/share/ibus/component:/usr/share/ibus/component"
 ibus-daemon -drx -c disable
@@ -96,3 +95,14 @@ GTK3 输入框、X11、IBus 1.5.34：
 - 本项目只维护 IBus 前端。X11 下的 Electron/Chromium 仍通过 XIM 通信，该
   XIM 由 `ibus-daemon -x` 提供，不属于本项目。
 - Wayland 原生应用通过 text-input 协议由合成器转交 IBus，同样可用。
+
+## 打包
+
+DEB / RPM 安装包（含引擎、组件与词典，安装到 `/usr`）：
+
+```bash
+./packaging/linux/deb/build-deb.sh 0.1.0
+./packaging/linux/rpm/build-rpm.sh 0.1.0
+```
+
+详见 `packaging/linux/README.md`。
