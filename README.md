@@ -130,7 +130,7 @@ ime/
 │   ├── test_config.cpp         # 配置模块自检（默认值/坏文件/路径推导）
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
-│   ├── build_bigram.py         # 从词库挖字级搭配种子 bigram_seed.txt（组句冷启动用）
+│   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
@@ -348,7 +348,7 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **字级搭配种子**（`bigram_seed.txt`，随词典发布 2.4 MB）：从词库内部相邻字统计——
+2. **字级搭配种子**（`bigram_seed.bin`，随词典发布 2.8 MB）：从词库内部相邻字统计——
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。

@@ -38,17 +38,19 @@ static const wchar_t* kUninstKey   =
 
 static const wchar_t* kPayload[] = {
     L"ime_tsf.dll", L"base.fst", L"keys.bin",
-    L"candidates.bin", L"abbrev.bin", L"bigram_seed.txt",
+    L"candidates.bin", L"abbrev.bin", L"bigram_seed.bin",
     L"ime_setup.exe", L"dapeng_tray.exe",
 };
 
 /* 托盘程序不是输入法的必需品：缺它就只是没有右键菜单，不影响打字。
    简拼索引同理：老安装包里没有 abbrev.bin 时只是没有简拼，全拼照常；
-   字级搭配种子缺了则组句退化成纯词频，仍可用 */
+   字级搭配种子缺了则组句退化成纯词频，仍可用。
+   种子优先发 bigram_seed.bin（预编译，mmap 直接查）；老包里只有
+   bigram_seed.txt 时 core 会自己退回文本解析，所以两个都算可选 */
 static bool IsOptionalPayload(const wchar_t* name) {
     return _wcsicmp(name, L"dapeng_tray.exe") == 0 ||
            _wcsicmp(name, L"abbrev.bin") == 0 ||
-           _wcsicmp(name, L"bigram_seed.txt") == 0;
+           _wcsicmp(name, L"bigram_seed.bin") == 0;
 }
 
 static const wchar_t* UninstallDisplayName() {
@@ -277,6 +279,13 @@ static bool DoInstall(const std::wstring& src_dir, const std::wstring& dst_dir) 
         if (!ReplaceFileSafe(src, dst)) return false;
     }
 
+    /* 旧版发的是 bigram_seed.txt（2.4 MB 文本，解析要 42 ms）。种子换成预编译
+       .bin 之后，安装目录里的旧 .txt 没人再读，白占空间，装新包时顺手清掉。
+       只在 .bin 已经就位时才删，否则老包升级上来会把唯一可用的种子删没。 */
+    if (FileExists(dst_dir + L"bigram_seed.bin")) {
+        DeleteFileSafe(dst_dir + L"bigram_seed.txt");
+    }
+
     std::wstring dll = dst_dir + L"ime_tsf.dll";
     if (!CallDllEntry(dll, "DllRegisterServer")) return false;
 
@@ -345,6 +354,8 @@ static bool DoUninstall() {
             DeleteFileSafe(dst_dir + name + L".old");   /* 重启替换留下的旧 DLL */
         }
         DeleteFileSafe(dst_dir + L"user.txt");
+        /* 早期安装包发的种子文本，不在 kPayload 里了，单独清一次 */
+        DeleteFileSafe(dst_dir + L"bigram_seed.txt");
         RemoveTree(dst_dir + L"settings\\");
         RemoveDirectoryW(dst_dir.c_str());
     }
