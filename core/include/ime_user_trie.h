@@ -16,6 +16,11 @@
  *   xxx.dat  [header][DatUnit × cap][uint32 n][Entry × n][uint32 ps][pool]
  *   xxx.txt  每行 "拼音\t词\t次数"（沿用旧格式，可直接当 WAL 重放）
  *
+ * 启动时 .dat 直接 mmap 只读，查询走映射，零拷贝；
+ * 只有真正写入（学习新词）或需要重放 WAL 时才拷进可写数组。
+ * 快照落盘成功后立即截断 WAL，因此每次启动只重放"上次整理之后"的增量；
+ * 迁移场景（老 user.txt 很长）在打开时一次整理掉，不会反复重放。
+ *
  * 设计取舍：插入时不做 Darts 那样的全局最优节点搬迁，只用单调递增的 base
  * 游标找空位。因为节点只增不删，失败过的 base 永远失败，单调扫描是安全的，
  * 代价是数组稀疏（约 3-5 倍）——用户词库万级规模下完全可接受。
@@ -36,7 +41,7 @@ struct UserHit {
 
 struct UserTrieOptions {
     /* 日志累积多少条后整理成快照。0 = 从不自动整理 */
-    int compact_threshold = 2000;
+    int compact_threshold = 200;
     /* 初始槽位数，按 2 的幂增长 */
     int initial_capacity = 4096;
 };
@@ -66,9 +71,9 @@ public:
     bool Save();
 
     /* 条目数 / 节点数 / 槽位数 / 内存估算字节数 */
-    size_t EntryCount() const { return words_.size(); }
+    size_t EntryCount() const { return (size_t)WSize(); }
     size_t NodeCount() const { return used_; }
-    size_t SlotCount() const { return u_.size(); }
+    size_t SlotCount() const { return (size_t)USize(); }
     size_t MemoryBytes() const;
 
     /* 待整理的日志条数 */
@@ -92,9 +97,19 @@ private:
     static const uint32_t kNoNext = 0xFFFFFFFFu;
 
     void Reset();
-    bool Load();
+    bool LoadSnapshot();
+    bool Materialize();
+    void UnmapSnapshot();
     int  ReplayLog();
     void MaybeCompact();
+
+    /* 只读访问：有快照映射时读映射，否则读可写数组 */
+    const DatUnit* U() const { return snap_ ? snap_u_ : u_.data(); }
+    int32_t USize() const { return snap_ ? (int32_t)snap_u_n_ : (int32_t)u_.size(); }
+    const Entry* W() const { return snap_ ? snap_w_ : words_.data(); }
+    int32_t WSize() const { return snap_ ? (int32_t)snap_w_n_ : (int32_t)words_.size(); }
+    const char* Pool() const { return snap_ ? snap_pool_ : pool_.data(); }
+    size_t PoolSize() const { return snap_ ? snap_pool_n_ : pool_.size(); }
 
     int32_t Child(int32_t s, int c) const;
     int32_t Find(const std::string& key) const;
@@ -109,6 +124,19 @@ private:
     std::vector<DatUnit> u_;
     std::vector<Entry>   words_;
     std::string          pool_;      /* 用 string 当连续字节缓冲 */
+
+    /* 快照只读映射（未写入前保持有效，避免启动时 memcpy 整个词库） */
+    const DatUnit* snap_u_ = nullptr;
+    int32_t        snap_u_n_ = 0;
+    const Entry*   snap_w_ = nullptr;
+    int32_t        snap_w_n_ = 0;
+    const char*    snap_pool_ = nullptr;
+    size_t         snap_pool_n_ = 0;
+    void*          snap_map_ = nullptr;
+    size_t         snap_map_size_ = 0;
+    bool           snap_ = false;
+    /* 快照已消费的 WAL 字节数 */
+    uint32_t       log_consumed_ = 0;
 
     std::string dat_path_;
     std::string log_path_;

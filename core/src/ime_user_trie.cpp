@@ -1,5 +1,6 @@
 #include "ime_user_trie.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,9 @@
 #  include <io.h>
 #  include <windows.h>
 #else
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -16,7 +20,8 @@ namespace ime {
 namespace {
 
 const uint32_t kDatMagic = 0x54414455u;  /* 'UDAT' */
-const uint32_t kDatVersion = 1;
+const uint32_t kDatVersion = 2;          /* v2：表头 5 个 u32（第 5 个预留给 WAL 偏移） */
+const uint32_t kDatVersionOld = 1;
 const int      kAlphabet = 26;           /* 拼音只含 a-z */
 const size_t   kMaxSlots = (size_t)1 << 26;
 
@@ -45,9 +50,26 @@ std::string CleanKey(const std::string& s) {
 
 UserTrie::UserTrie() { Reset(); }
 
-UserTrie::~UserTrie() = default;
+UserTrie::~UserTrie() { UnmapSnapshot(); }
+
+void UserTrie::UnmapSnapshot() {
+    if (snap_map_) {
+#ifdef _WIN32
+        UnmapViewOfFile(snap_map_);
+#else
+        munmap(snap_map_, snap_map_size_);
+#endif
+    }
+    snap_map_ = nullptr;
+    snap_map_size_ = 0;
+    snap_u_ = nullptr; snap_u_n_ = 0;
+    snap_w_ = nullptr; snap_w_n_ = 0;
+    snap_pool_ = nullptr; snap_pool_n_ = 0;
+    snap_ = false;
+}
 
 void UserTrie::Reset() {
+    UnmapSnapshot();
     int cap = opt_.initial_capacity > 0 ? opt_.initial_capacity : 4096;
     if (cap < 64) cap = 64;
     u_.assign((size_t)cap, DatUnit{0, 0, -1});
@@ -57,16 +79,17 @@ void UserTrie::Reset() {
     words_.clear();
     pool_.clear();
     pending_ = 0;
+    log_consumed_ = 0;
 }
 
 size_t UserTrie::MemoryBytes() const {
-    return u_.capacity() * sizeof(DatUnit) + words_.capacity() * sizeof(Entry) +
-           pool_.capacity() + sizeof(*this);
+    return USize() * sizeof(DatUnit) + WSize() * sizeof(Entry) +
+           PoolSize() + sizeof(*this);
 }
 
 std::string UserTrie::WordOf(const Entry& e) const {
-    if (e.off + (size_t)e.len > pool_.size()) return std::string();
-    return std::string(pool_.data() + e.off, e.len);
+    if ((size_t)e.off + (size_t)e.len > PoolSize()) return std::string();
+    return std::string(Pool() + e.off, e.len);
 }
 
 /* ------------------------------------------------------------------ */
@@ -74,12 +97,14 @@ std::string UserTrie::WordOf(const Entry& e) const {
 /* ------------------------------------------------------------------ */
 
 int32_t UserTrie::Child(int32_t s, int c) const {
-    if (s < 0 || s >= (int32_t)u_.size()) return -1;
-    int32_t b = u_[s].base;
+    const DatUnit* u = U();
+    int32_t n = USize();
+    if (s < 0 || s >= n) return -1;
+    int32_t b = u[s].base;
     if (b <= 0) return -1;
     int32_t t = b + c;   /* c 已由调用方保证落在 1..26 */
-    if (t <= 0 || t >= (int32_t)u_.size()) return -1;
-    if (u_[t].check != s + 1) return -1;
+    if (t <= 0 || t >= n) return -1;
+    if (u[t].check != s + 1) return -1;
     return t;
 }
 
@@ -189,6 +214,7 @@ bool UserTrie::Relocate(int32_t s, int32_t must_free) {
 }
 
 int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
+    if (create && !Materialize()) return -1;
     int32_t s = 0;
     for (size_t i = 0; i < len; ++i) {
         int c = Label(key[i]);
@@ -246,6 +272,7 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
 void UserTrie::Add(const std::string& pinyin, const std::string& word,
                    float delta) {
     if (pinyin.empty() || word.empty() || delta <= 0.0f) return;
+    if (!Materialize()) return;
 
     int32_t s = Traverse(pinyin.data(), pinyin.size(), true);
     if (s < 0) return;
@@ -291,14 +318,17 @@ void UserTrie::MaybeCompact() {
 
 void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const {
     int32_t s = Find(pinyin);
-    if (s < 0 || u_[s].term < 0) return;
+    if (s < 0) return;
+    const DatUnit* u = U();
+    if (u[s].term < 0) return;
     std::string key = CleanKey(pinyin);
-    for (int32_t e = u_[s].term; e >= 0 && e < (int32_t)words_.size();
-         e = (int32_t)words_[e].next) {
+    const Entry* w = W();
+    int32_t wn = WSize();
+    for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
         UserHit h;
         h.pinyin = key;
-        h.word = WordOf(words_[e]);
-        h.count = words_[e].count;
+        h.word = WordOf(w[e]);
+        h.count = w[e].count;
         out.push_back(h);
     }
 }
@@ -311,20 +341,23 @@ void UserTrie::Prefix(const std::string& pinyin, std::vector<UserHit>& out) cons
 }
 
 void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const {
-    for (int32_t e = u_[s].term; e >= 0 && e < (int32_t)words_.size();
-         e = (int32_t)words_[e].next) {
+    const DatUnit* u = U();
+    int32_t un = USize();
+    const Entry* w = W();
+    int32_t wn = WSize();
+    for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
         UserHit h;
         h.pinyin = cur;
-        h.word = WordOf(words_[e]);
-        h.count = words_[e].count;
+        h.word = WordOf(w[e]);
+        h.count = w[e].count;
         out.push_back(h);
     }
-    int32_t b = u_[s].base;
+    int32_t b = u[s].base;
     if (b <= 0) return;
     for (int c = 1; c <= kAlphabet; ++c) {
         int32_t t = b + c;
-        if (t <= 0 || t >= (int32_t)u_.size()) continue;
-        if (u_[t].check != s + 1) continue;
+        if (t <= 0 || t >= un) continue;
+        if (u[t].check != s + 1) continue;
         cur.push_back((char)('a' + c - 1));
         Dfs(t, cur, out);
         cur.pop_back();
@@ -335,72 +368,131 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
 /* 持久化：快照 + WAL                                                    */
 /* ------------------------------------------------------------------ */
 
-bool UserTrie::Load() {
+bool UserTrie::LoadSnapshot() {
     if (dat_path_.empty()) return false;
-    FILE* f = std::fopen(dat_path_.c_str(), "rb");
-    if (!f) return false;   /* 不存在属于正常情况 */
-
-    uint32_t hdr[4] = {0, 0, 0, 0};
-    if (std::fread(hdr, sizeof(uint32_t), 4, f) != 4 ||
-        hdr[0] != kDatMagic || hdr[2] < 64 || hdr[2] > kMaxSlots) {
-        std::fclose(f);
-        return false;       /* 损坏则当作空词库，日志可重建 */
+    const char* path = dat_path_.c_str();
+#ifdef _WIN32
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(file, &sz) || sz.QuadPart <= 0) {
+        CloseHandle(file); return false;
     }
+    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!map) return false;
+    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(map);
+    if (!base) return false;
+    size_t size = (size_t)sz.QuadPart;
+#else
+    int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { ::close(fd); return false; }
+    size_t size = (size_t)st.st_size;
+    void* base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (base == MAP_FAILED) return false;
+#endif
 
-    u_.assign((size_t)hdr[2], DatUnit{0, 0, -1});
-    if (std::fread(u_.data(), sizeof(DatUnit), hdr[2], f) != hdr[2]) {
-        std::fclose(f);
-        Reset();
+    auto fail = [&]() -> bool {
+#ifdef _WIN32
+        UnmapViewOfFile(base);
+#else
+        munmap(base, size);
+#endif
         return false;
-    }
-    u_[0].check = -1;
-    used_ = (int32_t)hdr[3];
+    };
 
+    const uint32_t* hdr = (const uint32_t*)base;
+    if (size < 16 || hdr[0] != kDatMagic) return fail();
+    uint32_t version = hdr[1];
+    size_t hdr_size = 0;
+    if (version == kDatVersionOld) {
+        hdr_size = 16;
+        log_consumed_ = 0;
+    } else if (version == kDatVersion) {
+        hdr_size = 20;
+        if (size < 20) return fail();
+        log_consumed_ = hdr[4];
+    } else {
+        return fail();
+    }
+
+    uint32_t cap = hdr[2];
+    uint32_t used = hdr[3];
+    if (cap < 64 || cap > kMaxSlots || used > cap) return fail();
+    size_t off = hdr_size;
+    if (size < off + (size_t)cap * sizeof(DatUnit)) return fail();
+    const DatUnit* su = (const DatUnit*)((const char*)base + off);
+    off += (size_t)cap * sizeof(DatUnit);
+
+    if (size < off + 4) return fail();
     uint32_t nw = 0;
-    if (std::fread(&nw, sizeof(uint32_t), 1, f) != 1 || nw > (1u << 26)) {
-        std::fclose(f);
-        Reset();
-        return false;
-    }
-    words_.resize(nw);
-    if (nw && std::fread(words_.data(), sizeof(Entry), nw, f) != nw) {
-        std::fclose(f);
-        Reset();
-        return false;
-    }
+    std::memcpy(&nw, (const char*)base + off, 4);
+    off += 4;
+    if (nw > (1u << 26)) return fail();
+    if (size < off + (size_t)nw * sizeof(Entry) + 4) return fail();
+    const Entry* sw = (const Entry*)((const char*)base + off);
+    off += (size_t)nw * sizeof(Entry);
 
     uint32_t ps = 0;
-    if (std::fread(&ps, sizeof(uint32_t), 1, f) != 1 || ps > (64u << 20)) {
-        std::fclose(f);
-        Reset();
-        return false;
-    }
-    pool_.resize(ps);
-    if (ps && std::fread(&pool_[0], 1, ps, f) != ps) {
-        std::fclose(f);
-        Reset();
-        return false;
-    }
+    std::memcpy(&ps, (const char*)base + off, 4);
+    off += 4;
+    if (ps > (64u << 20)) return fail();
+    if (size < off + ps) return fail();
+    const char* sp = (const char*)base + off;
 
-    std::fclose(f);
+    snap_map_ = base;
+    snap_map_size_ = size;
+    snap_u_ = su; snap_u_n_ = (int32_t)cap;
+    snap_w_ = sw; snap_w_n_ = (int32_t)nw;
+    snap_pool_ = sp; snap_pool_n_ = ps;
+    snap_ = true;
+    used_ = (int32_t)used;
 
     /* 快照里的 base 都是最终值，游标续到最大值之后即可 */
     cursor_ = 1;
-    for (const auto& u : u_) {
-        if (u.base > cursor_) cursor_ = u.base;
+    for (int32_t i = 0; i < (int32_t)cap; ++i) {
+        if (su[i].base > cursor_) cursor_ = su[i].base;
     }
+    return true;
+}
+
+bool UserTrie::Materialize() {
+    if (!snap_) return true;
+    try {
+        u_.assign(snap_u_, snap_u_ + snap_u_n_);
+        words_.assign(snap_w_, snap_w_ + snap_w_n_);
+        pool_.clear();
+        if (snap_pool_n_ > 0) pool_.assign(snap_pool_, snap_pool_n_);
+    } catch (...) {
+        return false;
+    }
+    UnmapSnapshot();
     return true;
 }
 
 int UserTrie::ReplayLog() {
     if (log_path_.empty()) return 0;
-    std::ifstream f(log_path_);
+    std::ifstream f(log_path_, std::ios::binary);
     if (!f) return 0;
+
+    /* 跳过快照已经包含的部分，只重放增量 */
+    if (log_consumed_ > 0) {
+        f.seekg(0, std::ios::end);
+        std::streamoff total = f.tellg();
+        f.seekg(std::min<std::streamoff>((std::streamoff)log_consumed_,
+                                          total < 0 ? 0 : total));
+    }
 
     replaying_ = true;
     int n = 0;
     std::string line;
     while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         size_t p1 = line.find('\t');
         if (p1 == std::string::npos) continue;
@@ -425,20 +517,22 @@ bool UserTrie::Save() {
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;
 
-    uint32_t hdr[4] = {kDatMagic, kDatVersion, (uint32_t)u_.size(),
-                       (uint32_t)used_};
-    bool ok = std::fwrite(hdr, sizeof(uint32_t), 4, f) == 4;
-    ok = ok && std::fwrite(u_.data(), sizeof(DatUnit), u_.size(), f) == u_.size();
+    /* 快照写完后紧接着截断 WAL，因此表头里的"已消费字节数"恒为 0；
+       字段保留是为了兼容后续可能的增量方案。 */
+    uint32_t hdr[5] = {kDatMagic, kDatVersion, (uint32_t)USize(),
+                       (uint32_t)used_, 0};
+    bool ok = std::fwrite(hdr, sizeof(uint32_t), 5, f) == 5;
+    ok = ok && std::fwrite(U(), sizeof(DatUnit), (size_t)USize(), f) == (size_t)USize();
 
-    uint32_t nw = (uint32_t)words_.size();
+    uint32_t nw = (uint32_t)WSize();
     ok = ok && std::fwrite(&nw, sizeof(uint32_t), 1, f) == 1;
     if (ok && nw) {
-        ok = std::fwrite(words_.data(), sizeof(Entry), nw, f) == nw;
+        ok = std::fwrite(W(), sizeof(Entry), nw, f) == nw;
     }
-    uint32_t ps = (uint32_t)pool_.size();
+    uint32_t ps = (uint32_t)PoolSize();
     ok = ok && std::fwrite(&ps, sizeof(uint32_t), 1, f) == 1;
     if (ok && ps) {
-        ok = std::fwrite(pool_.data(), 1, ps, f) == ps;
+        ok = std::fwrite(Pool(), 1, ps, f) == ps;
     }
     ok = ok && std::fflush(f) == 0;
 #ifdef _WIN32
@@ -472,6 +566,7 @@ bool UserTrie::Save() {
         if (lf) std::fclose(lf);
         log_out_.open(log_path_, std::ios::app | std::ios::binary);
     }
+    log_consumed_ = 0;
     pending_ = 0;
     return true;
 }
@@ -486,8 +581,16 @@ bool UserTrie::Open(const std::string& dat_path, const std::string& log_path,
     dat_path_ = dat_path;
     log_path_ = log_path;
     Reset();
-    Load();          /* 失败不影响，日志仍可重放 */
-    ReplayLog();
+    LoadSnapshot();          /* 失败不影响，日志仍可重放 */
+    int replayed = ReplayLog();
+    if (replayed > 0) {
+        /* 老安装/迁移场景日志可能很长：一次整理掉，别让它每次启动都重放 */
+        if (opt_.compact_threshold > 0 && replayed >= opt_.compact_threshold) {
+            if (!Save()) pending_ = replayed;
+        } else {
+            pending_ = replayed;
+        }
+    }
     if (!log_path_.empty()) {
         log_out_.open(log_path_, std::ios::app | std::ios::binary);
     }

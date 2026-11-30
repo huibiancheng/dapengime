@@ -302,11 +302,98 @@ void AbbrevTable::for_each(uint64_t offset,
     }
 }
 
-}  // namespace
+/* ------------------------------------------------------------------ */
+/* 字级搭配种子：bigram_seed.bin（构建期排序好的定长记录，启动 mmap）    */
+/*                                                                     */
+/* 布局：[u32 magic 'BIGS'][u32 version][u32 count]                     */
+/*       [entry x count]  entry = {u32 a, u32 b, f32 count}，按 (a,b) 排序 */
+/* a/b 是 UTF-8 单字的 Unicode 码点；CJK 全在 BMP 内。                   */
+/* ------------------------------------------------------------------ */
 
-/* =================================================================== */
-/* ImeEngine                                                            */
-/* =================================================================== */
+static const uint32_t kSeedBiMagic = 0x53474942u;  // 'BIGS'
+static const uint32_t kSeedBiVersion = 1u;
+
+struct SeedBiEntry {
+    uint32_t a;
+    uint32_t b;
+    float    count;
+};
+
+class SeedBigram {
+public:
+    bool open(const char* path) {
+#ifdef _WIN32
+        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz;
+        if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 12) {
+            CloseHandle(file); return false;
+        }
+        HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        CloseHandle(file);
+        if (!map) return false;
+        void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(map);
+        if (!base) return false;
+        base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
+#else
+        int fd = ::open(path, O_RDONLY);
+        if (fd < 0) return false;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || st.st_size < 12) { ::close(fd); return false; }
+        size_ = (size_t)st.st_size;
+        void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (base == MAP_FAILED) return false;
+        base_ = base; owns_ = true;
+#endif
+        const uint32_t* head = (const uint32_t*)base_;
+        if (head[0] != kSeedBiMagic || head[1] != kSeedBiVersion) return false;
+        uint32_t n = head[2];
+        if (size_ < 12 + (size_t)n * sizeof(SeedBiEntry)) return false;
+        count_ = n;
+        entries_ = (const SeedBiEntry*)((const char*)base_ + 12);
+        return true;
+    }
+
+    bool valid() const { return entries_ != nullptr && count_ > 0; }
+
+    bool lookup(uint32_t a, uint32_t b, float* out) const {
+        if (!valid()) return false;
+        uint32_t lo = 0, hi = count_;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            const SeedBiEntry& e = entries_[mid];
+            bool less = (e.a < a) || (e.a == a && e.b < b);
+            if (less) lo = mid + 1; else hi = mid;
+        }
+        if (lo >= count_) return false;
+        const SeedBiEntry& e = entries_[lo];
+        if (e.a != a || e.b != b) return false;
+        if (out) *out = e.count;
+        return true;
+    }
+
+    ~SeedBigram() {
+        if (base_ && owns_) {
+#ifdef _WIN32
+            UnmapViewOfFile(base_);
+#else
+            munmap((void*)base_, size_);
+#endif
+        }
+    }
+
+private:
+    const void*          base_ = nullptr;
+    size_t               size_ = 0;
+    bool                 owns_ = false;
+    const SeedBiEntry*   entries_ = nullptr;
+    uint32_t             count_ = 0;
+};
+
+}  // namespace
 
 struct ImeEngine {
     ime::FstReader fst;
@@ -324,6 +411,7 @@ struct ImeEngine {
     /* 字级搭配种子（与词典同目录的 bigram_seed.txt），从词库内部相邻字统计，
        给整句组句做冷启动：句首的"这是/这时"没有左上下文，只能靠字对。 */
     std::unordered_map<std::string, float> seed_bi;
+    SeedBigram seed_bin;     /* 预编译种子（优先），缺失时退回文本 seed_bi */
     std::string bigram_path;
     bool has_bigram_path = false;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
@@ -348,7 +436,14 @@ std::string AbbrevPathOf(const char* cand_path) {
     return p.substr(0, sep + 1) + "abbrev.bin";
 }
 
-/* 字级搭配种子与候选表同目录，固定叫 bigram_seed.txt */
+/* 字级搭配种子与候选表同目录：优先 bigram_seed.bin，缺失时退回 .txt */
+std::string SeedBigramBinPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "bigram_seed.bin";
+    return p.substr(0, sep + 1) + "bigram_seed.bin";
+}
+
 std::string SeedBigramPathOf(const char* cand_path) {
     std::string p(cand_path ? cand_path : "");
     size_t sep = p.find_last_of("\\/");
@@ -412,8 +507,11 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         eng->has_bigram_path = true;
         LoadBigram(eng->bigram_path, eng->bigram);
     }
-    /* 字级搭配种子：缺失就当没有，组句退化成纯 unigram */
-    LoadBigram(SeedBigramPathOf(cand_path), eng->seed_bi);
+    /* 字级搭配种子：优先 mmap 预编译索引，缺失时退回文本解析。
+       都没有就当没有，组句退化成纯 unigram */
+    if (!eng->seed_bin.open(SeedBigramBinPathOf(cand_path).c_str())) {
+        LoadBigram(SeedBigramPathOf(cand_path), eng->seed_bi);
+    }
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     return eng;
@@ -978,6 +1076,24 @@ std::string LastUtf8Char(const std::string& s) {
     return s.substr(i);
 }
 
+/* 单个 UTF-8 字符 → Unicode 码点；非法/空返回 0。种子索引只收 BMP。 */
+uint32_t Utf8Codepoint(const std::string& s) {
+    if (s.empty()) return 0;
+    const unsigned char* p = (const unsigned char*)s.data();
+    size_t n = s.size();
+    if (p[0] < 0x80) return p[0];
+    if ((p[0] & 0xE0) == 0xC0 && n >= 2)
+        return ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+    if ((p[0] & 0xF0) == 0xE0 && n >= 3)
+        return ((uint32_t)(p[0] & 0x0F) << 12) |
+               ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    if ((p[0] & 0xF8) == 0xF0 && n >= 4)
+        return ((uint32_t)(p[0] & 0x07) << 18) |
+               ((uint32_t)(p[1] & 0x3F) << 12) |
+               ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+    return 0;
+}
+
 /* 上下文加分：先查用户词级 bigram（明确的选择，权重大），
    没命中再退到字级种子（词库里相邻字的统计，权重小且封顶）。
    "这时我的责任"和"这是我的责任"在词频上只差 0.09，全靠这一项分开。 */
@@ -993,9 +1109,18 @@ float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& c
        （这是/这时、请/青、几/机），且这些候选的词频差往往只有 0.1 量级，
        0.5 的封顶刚好够翻转它们，不足以掀翻更远的差距。 */
     if (Utf8CharCount(prev) != 1 || Utf8CharCount(cur) != 1) return 0.0f;
-    auto jt = eng->seed_bi.find(LastUtf8Char(prev) + '\x01' + FirstUtf8Char(cur));
-    if (jt == eng->seed_bi.end()) return 0.0f;
-    float s = kSentSeedScale * std::log10(1.0f + jt->second);
+    const std::string pc = LastUtf8Char(prev);
+    const std::string cc = FirstUtf8Char(cur);
+    float cnt = 0.0f;
+    bool hit = false;
+    if (eng->seed_bin.valid()) {
+        hit = eng->seed_bin.lookup(Utf8Codepoint(pc), Utf8Codepoint(cc), &cnt);
+    } else {
+        auto jt = eng->seed_bi.find(pc + '\x01' + cc);
+        if (jt != eng->seed_bi.end()) { hit = true; cnt = jt->second; }
+    }
+    if (!hit) return 0.0f;
+    float s = kSentSeedScale * std::log10(1.0f + cnt);
     return s > kSentSeedMax ? kSentSeedMax : s;
 }
 

@@ -18,6 +18,8 @@
 
 namespace ime {
 
+static inline uint32_t fnv1a(const char* p, size_t n);
+
 /* ================================================================== */
 /* FstBuilder                                                          */
 /* ================================================================== */
@@ -116,12 +118,26 @@ bool FstBuilder::save(const char* fst_path, const char* keys_path,
         if (!f.good()) return false;
     }
 
-    /* 写 keys.bin：按 key 字典序（调用者保证 values 已排序） */
+    /* 写 keys.bin：哈希槽在构建期算好，运行期 mmap 后直接查 */
     {
         std::ofstream f(keys_path, std::ios::binary);
         if (!f) return false;
         uint32_t n = (uint32_t)values.size();
-        f.write((const char*)&n, 4);
+        size_t cap = 1;
+        while (cap < (size_t)n + (size_t)n / 2 + 1) cap <<= 1;
+        std::vector<uint32_t> slots(cap, 0);
+        uint32_t mask = (uint32_t)(cap - 1);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t h = fnv1a(values[i].first.data(), values[i].first.size()) & mask;
+            while (slots[h] != 0) h = (h + 1) & mask;
+            slots[h] = i + 1;
+        }
+
+        uint32_t hdr[4] = { kKeysMagic, kKeysVersion,
+                            (uint32_t)cap, n };
+        f.write((const char*)hdr, sizeof(hdr));
+        f.write((const char*)slots.data(), sizeof(uint32_t) * cap);
+
         std::vector<uint32_t> offsets(n);
         uint32_t cursor = 0;
         for (uint32_t i = 0; i < n; ++i) {
@@ -166,6 +182,7 @@ void FstReader::reset() {
     key_offsets_ = nullptr; key_blob_ = nullptr; owns_keys_ = false;
     hash_slots_.clear();
     hash_slots_.shrink_to_fit();
+    hash_slots_ptr_ = nullptr;
     hash_mask_ = 0;
 }
 
@@ -217,7 +234,37 @@ bool FstReader::open_memory(const void* fst_data, size_t fst_size,
     if (fst_size < need) return false;
 
     if (!keys_data || keys_size < 8) return false;
-    uint32_t n = *(const uint32_t*)keys_data;
+
+    const uint32_t* head = (const uint32_t*)keys_data;
+    if (head[0] == kKeysMagic) {
+        /* v2：magic/version/hash_cap/count + 槽数组 + 偏移数组 + blob */
+        if (keys_size < 16) return false;
+        uint32_t version = head[1];
+        uint32_t cap     = head[2];
+        uint32_t n       = head[3];
+        if (version != kKeysVersion || cap == 0 || (cap & (cap - 1)) != 0) return false;
+        if (n > (1u << 26)) return false;
+        size_t need = 16 + (size_t)cap * 4 + (size_t)n * 4;
+        if (keys_size < need) return false;
+
+        mapped_ = fst_data; mapped_size_ = fst_size; header_ = h;
+        states_ = (const FstState*)((const char*)fst_data + sizeof(FstHeader));
+        arcs_ = (const FstArc*)((const char*)states_ + sizeof(FstState) * h->num_states);
+        owns_mapping_ = false;
+
+        keys_base_ = keys_data; keys_size_ = keys_size;
+        key_count_ = n;
+        hash_slots_ptr_ = head + 4;
+        hash_mask_ = cap - 1;
+        key_offsets_ = (const uint32_t*)((const char*)keys_data + 16 + (size_t)cap * 4);
+        key_blob_ = (const char*)key_offsets_ + (size_t)n * 4;
+        owns_keys_ = false;
+        return true;
+    }
+
+    /* v1：无 magic，首 u32 就是 count；只能启动时重建哈希 */
+    uint32_t n = head[0];
+    if (n > (1u << 26)) return false;
     if (keys_size < 8 + (size_t)n * 4) return false;
 
     mapped_ = fst_data; mapped_size_ = fst_size; header_ = h;
@@ -269,7 +316,7 @@ bool FstReader::open(const char* fst_path, const char* keys_path) {
     }
     owns_mapping_ = fo;
     owns_keys_ = ko;
-    build_key_index();
+    if (!hash_slots_ptr_ && hash_slots_.empty()) build_key_index();
     return true;
 }
 
@@ -323,13 +370,16 @@ void FstReader::build_key_index() {
 
 uint64_t FstReader::lookup(const std::string& key) const {
     if (key_count_ == 0) return 0;
-    if (hash_slots_.empty()) return lookup_binary(key);
+    const uint32_t* slots = hash_slots_ptr_
+                                ? hash_slots_ptr_
+                                : (hash_slots_.empty() ? nullptr : hash_slots_.data());
+    if (!slots) return lookup_binary(key);
     const char* kb = key_blob_;
     const char* kend = kb + keys_size_;
     const size_t m = key.size();
     uint32_t h = fnv1a(key.data(), m) & hash_mask_;
     for (uint32_t probes = 0; probes <= hash_mask_; ++probes) {
-        uint32_t slot = hash_slots_[h];
+        uint32_t slot = slots[h];
         if (slot == 0) return 0;
         const char* p = kb + key_offsets_[slot - 1];
         if (p + 2 <= kend) {

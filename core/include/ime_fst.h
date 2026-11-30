@@ -21,11 +21,15 @@
  *       label:u8, pad:3, target:u32
  *
  *   keys.bin:
- *     [u32 count]
- *     [u32 offsets[count]]        按 key 字典序，指向 blob
- *     [blob] 每项:
- *       [u16 key_len][key bytes][u64 value=候选表偏移]
+ *     v2（当前）: magic='IKEY', version=1, hash_cap, count,
+ *                 [u32 slots[hash_cap]]   开放寻址，0=空，否则 key 下标+1
+ *                 [u32 offsets[count]]    按 key 字典序，指向 blob
+ *                 [blob] 每项:
+ *                   [u16 key_len][key bytes][u64 value=候选表偏移]
+ *     v1（旧文件，仍可打开）:
+ *                 [u32 count][u32 offsets[count]][blob]
  *
+ * 哈希槽在构建期算好落盘，启动时 mmap 后直接查，不必再花几十毫秒重建。
  * 两份文件都可用 mmap 只读映射，无需字节序转换。
  */
 
@@ -59,6 +63,8 @@ struct FstArc {
 
 static const uint32_t kFstMagic   = 0x46454D49u;  // 'IMEF'
 static const uint32_t kFstVersion = 2u;
+static const uint32_t kKeysMagic  = 0x59454B49u;  // 'IKEY'
+static const uint32_t kKeysVersion = 1u;
 
 /* ------------------------------------------------------------------ */
 /* 构建期：可变 trie -> 最小化 DFA                                      */
@@ -142,8 +148,10 @@ private:
        花在二分上（每次 20 次随机内存访问），换 O(1) 后单次只要一次探测。 */
     void build_key_index();
 
-    /* hash 索引：槽存 key 下标+1，0 表示空；线性探测 */
+    /* hash 索引：槽存 key 下标+1，0 表示空；线性探测。
+       v2 keys.bin 直接 mmap 槽数组（hash_slots_ptr_），旧格式才在内存里建。 */
     std::vector<uint32_t> hash_slots_;
+    const uint32_t*       hash_slots_ptr_ = nullptr;
     uint32_t              hash_mask_ = 0;
     /* 从 key_offsets_[i] 取 key 字符串 */
     std::string key_at(uint32_t i) const;

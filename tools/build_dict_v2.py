@@ -89,9 +89,33 @@ def write_fst(path, states, start):
     return len(buf)
 
 
+KEYS_MAGIC = 0x59454B49  # 'IKEY'
+KEYS_VERSION = 1
+
+
+def fnv1a(data):
+    h = 2166136261
+    for c in data:
+        h ^= c
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
 def write_keyindex(path, key_values):
-    """写排序 key-value 数组，返回字节数。key_values: [(key_bytes, offset_u64)] 已排序"""
+    """写排序 key-value 数组 + 构建期算好的哈希槽，返回字节数。
+    key_values: [(key_bytes, offset_u64)] 已排序"""
     n = len(key_values)
+    cap = 1
+    while cap < n + n // 2 + 1:
+        cap <<= 1
+    mask = cap - 1
+    slots = [0] * cap
+    for i, (key, _) in enumerate(key_values):
+        h = fnv1a(key) & mask
+        while slots[h] != 0:
+            h = (h + 1) & mask
+        slots[h] = i + 1
+
     offsets = []
     blob = bytearray()
     for key, value in key_values:
@@ -101,11 +125,11 @@ def write_keyindex(path, key_values):
         blob += struct.pack('<Q', value)
 
     with open(path, 'wb') as f:
-        f.write(struct.pack('<I', n))
-        for o in offsets:
-            f.write(struct.pack('<I', o))
+        f.write(struct.pack('<IIII', KEYS_MAGIC, KEYS_VERSION, cap, n))
+        f.write(struct.pack('<%dI' % cap, *slots))
+        f.write(struct.pack('<%dI' % n, *offsets))
         f.write(blob)
-    return 4 + n * 4 + len(blob)
+    return 16 + cap * 4 + n * 4 + len(blob)
 
 
 def write_candidates(path, groups):
