@@ -27,3 +27,7 @@ platforms/android/.idea/
 platforms/android/local.properties
 platforms/android/build/
 platforms/android/app/build/
+
+# Linux 打包产物
+packaging/linux/*/build/
+packaging/linux/*/dist/
