@@ -751,6 +751,10 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* 候选窗的 map/unmap/paint 都走 Xlib，必须及时冲刷，
+           否则选词后没有后续按键时窗口不会消失 */
+        XFlush(g_dpy);
+
         if (xcb_connection_has_error(conn)) {
             break;
         }
