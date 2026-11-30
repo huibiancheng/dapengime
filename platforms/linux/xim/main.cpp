@@ -53,6 +53,11 @@ std::map<xcb_im_input_context_t *, ImeState *> g_states;
 std::map<xcb_im_client_t *, bool> g_clientUtf8;
 ImeState *g_focused = nullptr;
 
+/* 中英文模式：单击 Shift 切换（Shift+其它键不触发） */
+bool g_english = false;
+bool g_shiftDown = false;
+bool g_shiftUsed = false;
+
 volatile sig_atomic_t g_quit = 0;
 
 /* ------------------------------------------------------------------ */
@@ -321,10 +326,52 @@ void changePage(xcb_im_input_context_t *ic, ImeState *st, int delta) {
     refresh(ic, st);
 }
 
+void toggleEnglish(xcb_im_input_context_t *ic, ImeState *st) {
+    g_english = !g_english;
+    if (g_english) {
+        /* 切到英文时，把还没上屏的拼音原样送出，避免丢输入 */
+        if (!st->buffer.empty()) {
+            commitRaw(ic, st);
+        }
+    } else {
+        hideWindow(st);
+    }
+}
+
 void handleKey(xcb_im_input_context_t *ic, ImeState *st,
                xcb_key_press_event_t *ev) {
-    /* 只处理按下；松开一律还给客户端 */
-    if ((ev->response_type & ~0x80) == XCB_KEY_RELEASE) {
+    const bool isPress = (ev->response_type & ~0x80) == XCB_KEY_PRESS;
+    const KeySym sym = lookupKeysym(ev);
+
+    /* 单击 Shift 切换中英文；Shift 与其它键组合时不算 */
+    if (sym == XK_Shift_L || sym == XK_Shift_R) {
+        if (isPress) {
+            g_shiftDown = true;
+            g_shiftUsed = false;
+        } else if (g_shiftDown) {
+            if (!g_shiftUsed) {
+                toggleEnglish(ic, st);
+            }
+            g_shiftDown = false;
+        }
+        xcb_im_forward_event(g_im, ic, ev);
+        return;
+    }
+    if (isPress && g_shiftDown) {
+        g_shiftUsed = true;
+    }
+
+    /* 松开事件一律还给客户端 */
+    if (!isPress) {
+        xcb_im_forward_event(g_im, ic, ev);
+        return;
+    }
+
+    /* 英文模式：所有按键直接交给客户端 */
+    if (g_english) {
+        if (!st->buffer.empty()) {
+            clearComposition(ic, st);
+        }
         xcb_im_forward_event(g_im, ic, ev);
         return;
     }
@@ -338,8 +385,6 @@ void handleKey(xcb_im_input_context_t *ic, ImeState *st,
         xcb_im_forward_event(g_im, ic, ev);
         return;
     }
-
-    const KeySym sym = lookupKeysym(ev);
 
     /* 未在输入状态 */
     if (st->buffer.empty()) {
