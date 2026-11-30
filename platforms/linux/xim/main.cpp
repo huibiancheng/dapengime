@@ -53,10 +53,9 @@ std::map<xcb_im_input_context_t *, ImeState *> g_states;
 std::map<xcb_im_client_t *, bool> g_clientUtf8;
 ImeState *g_focused = nullptr;
 
-/* 中英文模式：单击 Shift 切换（Shift+其它键不触发） */
-bool g_english = false;
-bool g_shiftDown = false;
-bool g_shiftUsed = false;
+/* 输入法开关：Ctrl+Space 关闭/开启；关闭时按键全部放行 */
+bool g_imeOff = false;
+bool g_swallowSpaceRelease = false;
 
 volatile sig_atomic_t g_quit = 0;
 
@@ -326,10 +325,10 @@ void changePage(xcb_im_input_context_t *ic, ImeState *st, int delta) {
     refresh(ic, st);
 }
 
-void toggleEnglish(xcb_im_input_context_t *ic, ImeState *st) {
-    g_english = !g_english;
-    if (g_english) {
-        /* 切到英文时，把还没上屏的拼音原样送出，避免丢输入 */
+void toggleImeOff(xcb_im_input_context_t *ic, ImeState *st) {
+    g_imeOff = !g_imeOff;
+    if (g_imeOff) {
+        /* 关闭前把还没上屏的拼音原样送出，避免丢输入 */
         if (!st->buffer.empty()) {
             commitRaw(ic, st);
         }
@@ -343,22 +342,19 @@ void handleKey(xcb_im_input_context_t *ic, ImeState *st,
     const bool isPress = (ev->response_type & ~0x80) == XCB_KEY_PRESS;
     const KeySym sym = lookupKeysym(ev);
 
-    /* 单击 Shift 切换中英文；Shift 与其它键组合时不算 */
-    if (sym == XK_Shift_L || sym == XK_Shift_R) {
+    /* Ctrl+Space 关闭/开启输入法；按住产生的重复按键不重复切换 */
+    if (sym == XK_space &&
+        (g_swallowSpaceRelease ||
+         (isPress && (ev->state & XCB_MOD_MASK_CONTROL)))) {
         if (isPress) {
-            g_shiftDown = true;
-            g_shiftUsed = false;
-        } else if (g_shiftDown) {
-            if (!g_shiftUsed) {
-                toggleEnglish(ic, st);
+            if (!g_swallowSpaceRelease) {
+                toggleImeOff(ic, st);
+                g_swallowSpaceRelease = true;
             }
-            g_shiftDown = false;
+        } else {
+            g_swallowSpaceRelease = false;
         }
-        xcb_im_forward_event(g_im, ic, ev);
         return;
-    }
-    if (isPress && g_shiftDown) {
-        g_shiftUsed = true;
     }
 
     /* 松开事件一律还给客户端 */
@@ -367,8 +363,8 @@ void handleKey(xcb_im_input_context_t *ic, ImeState *st,
         return;
     }
 
-    /* 英文模式：所有按键直接交给客户端 */
-    if (g_english) {
+    /* 输入法已关闭：所有按键直接交给客户端 */
+    if (g_imeOff) {
         if (!st->buffer.empty()) {
             clearComposition(ic, st);
         }
