@@ -8,6 +8,7 @@ platforms/windows/assets/_*.png
 platforms/windows/build/
 platforms/windows/release/*
 !platforms/windows/release/一键更新安装.bat
+platforms/linux/xim/build/
 *.exe
 *.dll
 *.pdb
