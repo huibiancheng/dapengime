@@ -147,6 +147,30 @@ void refresh(DapengEngine *self) {
     }
     st->cands.resize(static_cast<size_t>(n));
 
+    /* 整句组句：整串能被完整解码成多个词时，把整句压到候选最前，
+       按一次空格就整句上屏。与 Windows TSF 前端保持一致。 */
+    if (st->buffer.size() >= 4) {
+        ImeCandidate sent[3];
+        const int sn =
+            ime_query_sentence(g_engine, st->buffer.c_str(), 3, sent);
+        int pos = 0;
+        for (int i = 0; i < sn && pos < 3; ++i) {
+            bool dup = false;
+            for (const auto &c : st->cands) {
+                if (std::strcmp(c.word, sent[i].word) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
+            st->cands.insert(st->cands.begin() + pos, sent[i]);
+            ++pos;
+        }
+        n = static_cast<int>(st->cands.size());
+    }
+
     const int pages = std::max(1, (n + kPageSize - 1) / kPageSize);
     if (st->page >= pages) {
         st->page = pages - 1;
@@ -321,6 +345,8 @@ void onFocusOut(IBusEngine *engine) {
     if (!self->state->buffer.empty()) {
         commitRaw(self);
     }
+    /* 换应用就断上下文，避免把别的窗口的上屏词带进 bigram 组句 */
+    ime_break_context(g_engine);
     hideAll(engine);
 }
 

@@ -4,6 +4,16 @@
 Chromium / Electron 都通过各自成熟的 IBus 桥接工作，X11 与 Wayland 均可用。
 拼音查询、候选、用户词频全部复用仓库 `core` 的 C 接口。
 
+## 功能
+
+- 全拼 / 简拼 / 混拼候选
+- 整句组句：多词拼音可完整解码时，用 `ime_query_sentence`（bigram）把整句
+  置顶，按一次空格即可上屏，与 Windows TSF 前端一致
+- 数字键 `1`–`9` 选词，`←` / `→` 翻页，空格取首选，回车提交原始拼音，
+  `Esc` 清空
+- 选中即学习，用户词频写入 `~/.local/share/dapengime/user-ibus.txt`
+- 焦点移出时调用 `ime_break_context`，避免跨窗口污染组句上下文
+
 ## 依赖
 
 - 运行时：`ibus-daemon`（本机 1.5.34 已装）、IBus 面板 `ibus-ui-gtk3`
