@@ -1,0 +1,429 @@
+/*
+ * dapeng-ibus —— 大鹏拼音的 IBus 引擎
+ *
+ * 作为独立引擎进程由 ibus-daemon 拉起，通过 IBus D-Bus 协议与客户端
+ * （GTK/Qt/Chromium/Electron）交互；拼音查询与学习全部复用 core。
+ */
+
+#include <ibus.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+#include "ime_core.h"
+
+namespace {
+
+constexpr int kPageSize = 9;
+constexpr int kMaxCandidates = 64;
+
+ImeEngine *g_engine = nullptr;
+
+/* ------------------------------------------------------------------ */
+/* 词库路径                                                            */
+/* ------------------------------------------------------------------ */
+
+std::string dirnameOf(const std::string &path) {
+    const size_t pos = path.find_last_of('/');
+    return pos == std::string::npos ? std::string(".") : path.substr(0, pos);
+}
+
+bool fileReadable(const std::string &path) {
+    return access(path.c_str(), R_OK) == 0;
+}
+
+std::string executablePath() {
+    char buf[4096];
+    const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        return {};
+    }
+    buf[n] = '\0';
+    return buf;
+}
+
+std::string resolveDataDir() {
+    std::vector<std::string> candidates;
+    if (const char *env = std::getenv("DAPENGIME_DATADIR"); env && *env) {
+        candidates.emplace_back(env);
+    }
+    const std::string exe = executablePath();
+    if (!exe.empty()) {
+        const std::string dir = dirnameOf(exe);
+        candidates.emplace_back(dir + "/data");
+        candidates.emplace_back(dir + "/../../../../data");
+        candidates.emplace_back(dir + "/../../../data");
+        candidates.emplace_back(dir + "/../../data");
+    }
+    if (const char *home = std::getenv("HOME"); home && *home) {
+        candidates.emplace_back(std::string(home) + "/.local/share/dapengime");
+    }
+    candidates.emplace_back("/usr/share/dapengime");
+
+    for (const auto &dir : candidates) {
+        if (fileReadable(dir + "/base.fst")) {
+            char resolved[4096];
+            if (realpath(dir.c_str(), resolved)) {
+                return resolved;
+            }
+            return dir;
+        }
+    }
+    return {};
+}
+
+std::string resolveUserDict() {
+    if (const char *env = std::getenv("DAPENGIME_USERDICT"); env && *env) {
+        return env;
+    }
+    const char *home = std::getenv("HOME");
+    if (!home || !*home) {
+        return {};
+    }
+    const std::string dir = std::string(home) + "/.local/share/dapengime";
+    mkdir(dir.c_str(), 0755);
+    return dir + "/user-ibus.txt";
+}
+
+}  // namespace
+
+/* ------------------------------------------------------------------ */
+/* 引擎状态                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct _DapengEngine {
+    IBusEngine parent;
+    struct EngineState *state;
+} DapengEngine;
+
+typedef struct _DapengEngineClass {
+    IBusEngineClass parent;
+} DapengEngineClass;
+
+struct EngineState {
+    std::string buffer;
+    std::vector<ImeCandidate> cands;
+    int page = 0;
+};
+
+G_DEFINE_TYPE(DapengEngine, dapeng_engine, IBUS_TYPE_ENGINE)
+
+namespace {
+
+void hideAll(IBusEngine *engine) {
+    ibus_engine_hide_preedit_text(engine);
+    ibus_engine_hide_lookup_table(engine);
+}
+
+void commitText(IBusEngine *engine, const std::string &text) {
+    if (text.empty()) {
+        return;
+    }
+    ibus_engine_commit_text(engine, ibus_text_new_from_string(text.c_str()));
+}
+
+void refresh(DapengEngine *self) {
+    IBusEngine *engine = IBUS_ENGINE(self);
+    EngineState *st = self->state;
+
+    if (st->buffer.empty()) {
+        st->cands.clear();
+        st->page = 0;
+        hideAll(engine);
+        return;
+    }
+
+    st->cands.resize(kMaxCandidates);
+    int n = ime_query_phrase(g_engine, st->buffer.c_str(), kMaxCandidates,
+                             st->cands.data());
+    if (n < 0) {
+        n = 0;
+    }
+    st->cands.resize(static_cast<size_t>(n));
+
+    const int pages = std::max(1, (n + kPageSize - 1) / kPageSize);
+    if (st->page >= pages) {
+        st->page = pages - 1;
+    }
+    if (st->page < 0) {
+        st->page = 0;
+    }
+
+    ibus_engine_update_preedit_text(
+        engine, ibus_text_new_from_string(st->buffer.c_str()),
+        static_cast<guint>(g_utf8_strlen(st->buffer.c_str(), -1)), TRUE);
+
+    IBusLookupTable *table = ibus_lookup_table_new(kPageSize, 0, TRUE, FALSE);
+    for (int i = 0; i < n; ++i) {
+        ibus_lookup_table_append_candidate(
+            table, ibus_text_new_from_string(st->cands[i].word));
+    }
+    const guint cursor =
+        n > 0 ? static_cast<guint>(std::min(st->page * kPageSize, n - 1)) : 0;
+    ibus_lookup_table_set_cursor_pos(table, cursor);
+    ibus_engine_update_lookup_table(engine, table, n > 0);
+}
+
+void commitCandidate(DapengEngine *self, int index) {
+    IBusEngine *engine = IBUS_ENGINE(self);
+    EngineState *st = self->state;
+    if (index < 0 || index >= static_cast<int>(st->cands.size())) {
+        return;
+    }
+
+    const ImeCandidate cand = st->cands[index];
+    int consume = cand.pinyin_len > 0 ? cand.pinyin_len
+                                      : static_cast<int>(st->buffer.size());
+    consume = std::min(consume, static_cast<int>(st->buffer.size()));
+
+    ime_learn(g_engine,
+              st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
+              cand.word, 1.0f);
+    commitText(engine, cand.word);
+
+    st->buffer.erase(0, static_cast<size_t>(consume));
+    st->page = 0;
+    if (st->buffer.empty()) {
+        st->cands.clear();
+        hideAll(engine);
+    } else {
+        refresh(self);
+    }
+}
+
+void commitRaw(DapengEngine *self) {
+    IBusEngine *engine = IBUS_ENGINE(self);
+    EngineState *st = self->state;
+    commitText(engine, st->buffer);
+    st->buffer.clear();
+    st->cands.clear();
+    st->page = 0;
+    hideAll(engine);
+}
+
+gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
+                      guint state) {
+    (void)keycode;
+    DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
+    EngineState *st = self->state;
+
+    /* 松开事件不参与组词，否则每个字母会被处理两次 */
+    if (state & IBUS_RELEASE_MASK) {
+        return FALSE;
+    }
+
+    if (state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) {
+        if (!st->buffer.empty()) {
+            commitRaw(self);
+        }
+        return FALSE;
+    }
+
+    guint k = keyval;
+    if (k >= 'A' && k <= 'Z') {
+        k = k - 'A' + 'a';
+    }
+    if (k >= 'a' && k <= 'z') {
+        st->buffer.push_back(static_cast<char>(k));
+        st->page = 0;
+        refresh(self);
+        return TRUE;
+    }
+
+    if (st->buffer.empty()) {
+        return FALSE;
+    }
+
+    switch (keyval) {
+    case IBUS_KEY_BackSpace:
+        st->buffer.pop_back();
+        st->page = 0;
+        if (st->buffer.empty()) {
+            st->cands.clear();
+            hideAll(engine);
+        } else {
+            refresh(self);
+        }
+        return TRUE;
+    case IBUS_KEY_space:
+        if (!st->cands.empty()) {
+            commitCandidate(self, st->page * kPageSize);
+        } else {
+            commitRaw(self);
+        }
+        return TRUE;
+    case IBUS_KEY_Return:
+    case IBUS_KEY_KP_Enter:
+        commitRaw(self);
+        return TRUE;
+    case IBUS_KEY_Escape:
+        st->buffer.clear();
+        st->cands.clear();
+        st->page = 0;
+        hideAll(engine);
+        return TRUE;
+    case IBUS_KEY_Page_Up:
+    case IBUS_KEY_Left:
+        if (st->page > 0) {
+            --st->page;
+            refresh(self);
+        }
+        return TRUE;
+    case IBUS_KEY_Page_Down:
+    case IBUS_KEY_Right: {
+        const int pages =
+            std::max(1, (static_cast<int>(st->cands.size()) + kPageSize - 1) /
+                            kPageSize);
+        if (st->page + 1 < pages) {
+            ++st->page;
+            refresh(self);
+        }
+        return TRUE;
+    }
+    default:
+        break;
+    }
+
+    int digit = 0;
+    if (keyval >= IBUS_KEY_1 && keyval <= IBUS_KEY_9) {
+        digit = static_cast<int>(keyval - IBUS_KEY_1) + 1;
+    } else if (keyval >= IBUS_KEY_KP_1 && keyval <= IBUS_KEY_KP_9) {
+        digit = static_cast<int>(keyval - IBUS_KEY_KP_1) + 1;
+    }
+    if (digit > 0) {
+        const int index = st->page * kPageSize + (digit - 1);
+        if (index < static_cast<int>(st->cands.size())) {
+            commitCandidate(self, index);
+        }
+        return TRUE;
+    }
+
+    /* 其它按键：先把拼音原样上屏，再把按键交给应用 */
+    commitRaw(self);
+    return FALSE;
+}
+
+void onCandidateClicked(IBusEngine *engine, guint index, guint button,
+                        guint state) {
+    (void)button;
+    (void)state;
+    commitCandidate(reinterpret_cast<DapengEngine *>(engine), static_cast<int>(index));
+}
+
+void onFocusOut(IBusEngine *engine) {
+    DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
+    if (!self->state->buffer.empty()) {
+        commitRaw(self);
+    }
+    hideAll(engine);
+}
+
+void onReset(IBusEngine *engine) {
+    DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
+    self->state->buffer.clear();
+    self->state->cands.clear();
+    self->state->page = 0;
+    hideAll(engine);
+}
+
+}  // namespace
+
+/* G_DEFINE_TYPE 在全局作用域声明了这两个函数，定义也必须放在全局作用域 */
+void dapeng_engine_init(DapengEngine *self) {
+    self->state = new EngineState();
+}
+
+void dapeng_engine_class_init(DapengEngineClass *klass) {
+    G_OBJECT_CLASS(klass)->finalize = [](GObject *obj) {
+        DapengEngine *self = reinterpret_cast<DapengEngine *>(obj);
+        delete self->state;
+        self->state = nullptr;
+        G_OBJECT_CLASS(dapeng_engine_parent_class)->finalize(obj);
+    };
+
+    IBusEngineClass *engine_class = IBUS_ENGINE_CLASS(klass);
+    engine_class->process_key_event = onProcessKey;
+    engine_class->candidate_clicked = onCandidateClicked;
+    engine_class->focus_out = onFocusOut;
+    engine_class->reset = onReset;
+}
+
+int main(int argc, char **argv) {
+    /* ibus-daemon 刷新缓存时会用 `--xml` 询问引擎自带的组件描述 */
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--xml") == 0) {
+            std::printf(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                "<engines>\n"
+                "  <engine>\n"
+                "    <name>dapeng</name>\n"
+                "    <longname>大鹏拼音</longname>\n"
+                "    <description>大鹏拼音输入法</description>\n"
+                "    <language>zh</language>\n"
+                "    <license>GPL-3.0</license>\n"
+                "    <author>dapengime</author>\n"
+                "    <icon>ibus-keyboard</icon>\n"
+                "    <layout>us</layout>\n"
+                "    <rank>1</rank>\n"
+                "  </engine>\n"
+                "</engines>\n");
+            return 0;
+        }
+    }
+
+    ibus_init();
+
+    const std::string dataDir = resolveDataDir();
+    if (dataDir.empty()) {
+        std::fprintf(stderr,
+                     "dapeng-ibus: 找不到词库目录（base.fst）。可用 "
+                     "DAPENGIME_DATADIR 指定。\n");
+        return 1;
+    }
+    const std::string userDict = resolveUserDict();
+    g_engine = ime_open((dataDir + "/base.fst").c_str(),
+                        (dataDir + "/keys.bin").c_str(),
+                        (dataDir + "/candidates.bin").c_str(),
+                        userDict.empty() ? nullptr : userDict.c_str());
+    if (!g_engine) {
+        std::fprintf(stderr, "dapeng-ibus: 打开词库失败: %s\n",
+                     ime_last_error());
+        return 1;
+    }
+
+    IBusBus *bus = ibus_bus_new();
+    if (!ibus_bus_is_connected(bus)) {
+        std::fprintf(stderr, "dapeng-ibus: 未连接到 ibus-daemon\n");
+        return 1;
+    }
+
+    const std::string exec = executablePath();
+    IBusComponent *component = ibus_component_new(
+        "org.dapeng.IBus", "Dapeng Pinyin", "0.1.0", "GPL-3.0", "dapengime",
+        "", exec.c_str(), "ibus-dapeng");
+    ibus_component_add_engine(
+        component,
+        ibus_engine_desc_new("dapeng", "大鹏拼音", "大鹏拼音输入法", "zh",
+                             "GPL-3.0", "dapengime", "ibus-keyboard", "us"));
+    ibus_bus_register_component(bus, component);
+
+    IBusFactory *factory =
+        ibus_factory_new(ibus_bus_get_connection(bus));
+    ibus_factory_add_engine(factory, "dapeng", dapeng_engine_get_type());
+
+    ibus_bus_request_name(bus, "org.dapeng.IBus", 0);
+
+    ibus_main();
+
+    if (g_engine) {
+        ime_close(g_engine);
+        g_engine = nullptr;
+    }
+    return 0;
+}
