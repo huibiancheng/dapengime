@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../../core/include/ime_core.h"
+#include "ime_core.h"
 
 static void dump(const char* tag, ImeEngine* eng, const char* py) {
     ImeCandidate out[12];

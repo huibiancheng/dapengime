@@ -20,6 +20,7 @@ set ROOT=%~dp0
 set INC=%ROOT%core\include
 set SRC=%ROOT%core\src
 set TOOLS=%ROOT%tools
+set TEST=%ROOT%test
 set OUT=%ROOT%build
 if not exist "%OUT%" mkdir "%OUT%"
 
@@ -42,7 +43,7 @@ if errorlevel 1 exit /b 1
 
 echo [4/4] 编译测试程序...
 cl /nologo /EHsc /O2 /I"%INC%" ^
-   "%TOOLS%\test_core.cpp" "%SRC%\ime_fst.cpp" "%SRC%\ime_core.cpp" ^
+   "%TEST%\test_core.cpp" "%SRC%\ime_fst.cpp" "%SRC%\ime_core.cpp" ^
    /Fe:"%OUT%\test_core.exe"
 if errorlevel 1 exit /b 1
 
