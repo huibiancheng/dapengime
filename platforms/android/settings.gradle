@@ -1,0 +1,20 @@
+// 在 Android Studio 中直接打开 platforms/android 目录即可。
+// 也可命令行：cd platforms/android && ./gradlew assembleDebug
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'dapengime-android'
+include ':app'

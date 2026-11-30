@@ -568,6 +568,27 @@ static bool IsLetterKey(WPARAM wp) {
     return wp >= 'A' && wp <= 'Z';
 }
 
+/* 字母键该不该大写：Shift 与 CapsLock 异或，和系统行为一致。
+   大鹏没有中英模式，Shift 只影响大小写，不切换语言。 */
+static bool UpperLetter() {
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
+    return shift != caps;
+}
+
+static char LetterChar(WPARAM wp, bool upper) {
+    return upper ? (char)wp : (char)(wp - 'A' + 'a');
+}
+
+/* 引擎只认小写 a-z：查询/学习用这份，显示与上屏保留用户输入的原样大小写 */
+static std::string LowerAscii(const std::string& s) {
+    std::string out(s);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return out;
+}
+
 /* 中性键名（配置文件里存的）→ Windows 虚拟键码。
    配置存名字而不是 VK，同一份 config.json 才能在 Linux/macOS/Android 上复用。 */
 static bool KeyNameEq(const char* a, const char* b) {
@@ -794,7 +815,7 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         }
         ResetCompositionState();
         pinyin_.clear();
-        pinyin_.push_back((char)(wp - 'A' + 'a'));
+        pinyin_.push_back(LetterChar(wp, UpperLetter()));
         composing_ = true;
         RequestEdit(OP_START, Utf8ToWide(pinyin_.c_str()));
         RefreshCandidates();
@@ -804,7 +825,7 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     if (IsLetterKey(wp)) {
         /* 继续输入剩余拼音；composition 文本 = 已选字 + 剩余拼音 */
         if (pinyin_.size() < 32) {
-            pinyin_.push_back((char)(wp - 'A' + 'a'));
+            pinyin_.push_back(LetterChar(wp, UpperLetter()));
             stage_ = STAGE_PHRASE;
             RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
             RefreshCandidates();
@@ -1071,17 +1092,20 @@ void CTsfTextService::RefreshCandidates() {
     page_ = 0;
     if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
 
+    /* 引擎只认小写；pinyin_ 保留原样大小写用于显示和原样上屏 */
+    const std::string q = LowerAscii(pinyin_);
+
     int n = 0;
     ImeCandidate buf[256];
     if (fuzzy_mode_) {
         /* ` 触发的模糊搜索：整串按编辑距离 <=3 匹配，命中词消耗全部拼音 */
-        n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)pinyin_.size();
+        n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
+        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)q.size();
     } else if (stage_ == STAGE_CHAR) {
         /* Tab 强制首音节单字列表 */
         char syl[32][32];
-        int sn = ime_split_syllables(pinyin_.c_str(), syl, 32);
-        const char* first = sn > 0 ? syl[0] : pinyin_.c_str();
+        int sn = ime_split_syllables(q.c_str(), syl, 32);
+        const char* first = sn > 0 ? syl[0] : q.c_str();
         n = ime_query(engine_, first, IME_QUERY_EXACT, 0, 256, buf);
         int m = 0;
         for (int i = 0; i < n; ++i) {
@@ -1092,14 +1116,14 @@ void CTsfTextService::RefreshCandidates() {
         n = m;
     } else {
         /* 默认：最长完美匹配前缀的词优先，再追加单字 */
-        n = ime_query_phrase(engine_, pinyin_.c_str(), 256, buf);
+        n = ime_query_phrase(engine_, q.c_str(), 256, buf);
         /* 简拼：整串只打了声母（nh → 你好、zg → 中国）。
            只在整串拼音基本没命中时才补（n < 4）：全拼已经给出半屏候选时，
            "ma" 追加「民膏/马鞍」这种简拼噪声只会碍事；而 "nh" 这种根本不是
            合法拼音的输入，全拼必然 0 条，简拼就是唯一来源。 */
-        if (IsAbbrevInput(pinyin_) && n < 4) {
+        if (IsAbbrevInput(q) && n < 4) {
             ImeCandidate extra[64];
-            const int m = ime_query_abbrev(engine_, pinyin_.c_str(), 64, extra);
+            const int m = ime_query_abbrev(engine_, q.c_str(), 64, extra);
             if (m > 0) {
                 /* 全拼只凑出几个单字（"sh" → 是/说/上）时，声母对应的词
                    （上海/时候/生活）才是用户想要的，放前面；否则全拼结果在前 */
@@ -1143,7 +1167,7 @@ void CTsfTextService::RefreshCandidates() {
             }
             if (n < 4 || all_single) {
                 ImeCandidate extra[64];
-                const int m = ime_query_mix(engine_, pinyin_.c_str(), 64, extra);
+                const int m = ime_query_mix(engine_, q.c_str(), 64, extra);
                 if (m > 0) {
                     std::vector<ImeCandidate> merged;
                     merged.reserve((size_t)n + m);
@@ -1172,9 +1196,9 @@ void CTsfTextService::RefreshCandidates() {
            词会再被提到前面。 */
         /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
-        if (n == 0 && pinyin_.size() >= 3) {
-            n = ime_query(engine_, pinyin_.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)pinyin_.size();
+        if (n == 0 && q.size() >= 3) {
+            n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
+            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)q.size();
         }
     }
     if (n > 0) candidates_.assign(buf, buf + n);
@@ -1184,9 +1208,9 @@ void CTsfTextService::RefreshCandidates() {
        fuzzy/STAGE_CHAR 是用户明确要走"整串模糊"或"逐字"的路径，不掺进来；
        ime_query_sentence 自己会在"只解出一个词"和"解不全"时返回 0，
        所以正常词组输入（nihao/kaifa）不会多出重复候选。 */
-    if (!fuzzy_mode_ && stage_ != STAGE_CHAR && pinyin_.size() >= 4) {
+    if (!fuzzy_mode_ && stage_ != STAGE_CHAR && q.size() >= 4) {
         ImeCandidate sent[3];
-        const int sn = ime_query_sentence(engine_, pinyin_.c_str(), 3, sent);
+        const int sn = ime_query_sentence(engine_, q.c_str(), 3, sent);
         int pos = 0;
         for (int i = 0; i < sn && pos < 3; ++i) {
             bool dup = false;
@@ -1214,7 +1238,8 @@ void CTsfTextService::CommitCurrent() {
     if (consumed <= 0 || consumed > (int)pinyin_.size()) {
         consumed = (int)pinyin_.size();
     }
-    std::string py = pinyin_.substr(0, consumed);
+    std::string py_raw = pinyin_.substr(0, consumed);
+    std::string py = LowerAscii(py_raw);
     std::string rest = pinyin_.substr(consumed);
 
     ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
@@ -1225,14 +1250,15 @@ void CTsfTextService::CommitCurrent() {
        第一位就是它。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
     if (!history_.empty()) {
         const std::pair<std::string, std::string>& prev = history_.back();
-        const std::string combo_py = prev.second + py;
+        const std::string combo_py = LowerAscii(prev.second + py_raw);
         const std::string combo_word = prev.first + word;
         if (Utf8Count(combo_word) <= 4 && combo_py.size() <= 32) {
             ime_learn(engine_, combo_py.c_str(), combo_word.c_str(), 1.0f);
         }
     }
 
-    history_.push_back(std::make_pair(word, py));
+    /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入 */
+    history_.push_back(std::make_pair(word, py_raw));
     committed_prefix_ += word;
     pinyin_ = rest;
     /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
@@ -1267,11 +1293,12 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
 
     int consumed = pick.pinyin_len;
     if (consumed <= 0 || consumed > (int)pinyin_.size()) consumed = (int)pinyin_.size();
-    std::string py = pinyin_.substr(0, consumed);
+    std::string py_raw = pinyin_.substr(0, consumed);
+    std::string py = LowerAscii(py_raw);
     std::string rest = pinyin_.substr(consumed);
 
     ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
-    history_.push_back(std::make_pair(word, py));
+    history_.push_back(std::make_pair(word, py_raw));
     committed_prefix_ += word;
 
     /* 剩余拼音一并原样上屏（跟回车的行为一致），再接标点 */
@@ -1282,7 +1309,7 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
 void CTsfTextService::EnterCharStage() {
     /* Tab：只显示首音节单字；选完一个字后 CommitCurrent 会回到词组优先 */
     char syl[32][32];
-    int n = ime_split_syllables(pinyin_.c_str(), syl, 32);
+    int n = ime_split_syllables(LowerAscii(pinyin_).c_str(), syl, 32);
     if (n <= 0) return;
     stage_ = STAGE_CHAR;
     selected_ = 0;

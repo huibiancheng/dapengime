@@ -7,3 +7,10 @@ platforms/windows/assets/_*.png
 platforms/windows/release/settings/
 apps/settings/build/
 apps/settings/.dart_tool/
+
+# Android 构建产物
+platforms/android/.gradle/
+platforms/android/.idea/
+platforms/android/local.properties
+platforms/android/build/
+platforms/android/app/build/
