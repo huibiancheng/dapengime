@@ -591,6 +591,12 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
 
     std::string py(pinyin);
+    /* ' 只是音节分隔符，查词典时要把它去掉（xi'an 查的就是 xian 这个键） */
+    if (py.find('\'') != std::string::npos) {
+        std::string t;
+        for (char c : py) if (c != '\'') t.push_back(c);
+        py.swap(t);
+    }
     std::vector<ime::QueryResult> hits;
 
     /* 精确匹配的候选块偏移：前缀/模糊查询时用它给完全匹配的词加权置顶。
@@ -889,7 +895,7 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
        正常输入不会进来——kaifa→开发(5/5)、nihao→你好(5/5)、
        xianzai→现在(7/7) 都算被完整覆盖，直接给精确结果。 */
     {
-        const int total = (int)std::strlen(pinyin);
+        const int total = (int)prefixes[nunit].size();   /* 字母数，不含 ' */
         bool whole_covered = false;
         for (const auto& c : words) {
             if (c.pinyin_len == total && Utf8CharCount(c.word) >= 2) {
@@ -897,7 +903,9 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                 break;
             }
         }
-        if (!whole_covered) {
+        /* 带 ' 的输入不做纠正：用户已经明确指定音节边界，
+           这时候再按编辑距离猜"打错了"只会把正确的切分搅乱。 */
+        if (!whole_covered && std::strchr(pinyin, '\'') == nullptr) {
             /* 只要 top5：d=1/2/3 一共能命中几十个近似词，全铺出来会把
                用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。 */
             const int kCorrectTop = 5;
@@ -1005,9 +1013,15 @@ const int   kSentMaxChars = 6;       /* 单个词最多 6 字 */
    都在 0.1~0.8，不会被这条挡掉。 */
 const float kSentAltMargin = 1.80f;
 
-/* s 能否恰好切成 n 个完整音节。带 (位置, 剩余个数) 记忆化：
-   "xian" 既能当 1 个音节（先），也能当 2 个（西安），两个字数的词都合法，
-   这正是组句要的——由打分决定取哪个，而不是靠固定切分规则。 */
+/* s 能否恰好切成 n 个完整音节。带 (位置, 剩余个数) 记忆化。
+
+   但有一条例外，也是中文输入法约定俗成的规则：**整串本身就是一个合法音节时，
+   不许再切成多个音节**。
+     qie  → 切/且，不是 qi|e（企鹅）
+     xian → 先/线，不是 xi|an（西安）
+   想按两音节打，用户必须显式写 qi'e / xi'an（见 BuildSyllableGrid）。
+   没有这条约束时，"woyaoxian" 的候选第一名会是「我要西岸/我要西安」，
+   把最自然的那句「我要先」挤到第三。 */
 bool CanSplitNRec(const std::string& s, size_t pos, int left,
                   std::vector<signed char>& memo, int W) {
     if (pos >= s.size()) return left == 0;
@@ -1026,6 +1040,7 @@ bool CanSplitNRec(const std::string& s, size_t pos, int left,
 
 bool CanSplitN(const std::string& s, int n) {
     if (n <= 0 || n > 8) return false;
+    if (n > 1 && SyllableIndex::IsSyllable(s, 0, s.size())) return false;
     const int W = n + 1;
     std::vector<signed char> memo((s.size() + 1) * W, -1);
     return CanSplitNRec(s, 0, n, memo, W);
@@ -1187,22 +1202,61 @@ static void EnumSplits(const std::string& s, size_t pos,
 
 /* 切成音节单位：能完整切分就全是合法音节；否则前面尽量切出合法音节，
  * 剩余字母作为一个"半个音节"单位。went → wen|t，hello → he|llo。 */
+/* 把拼音串切成音节单位。
+   ' 是显式音节边界：xi'an 一定是 xi|an，qi'e 一定是 qi|e，不再靠猜。
+   没有 ' 的地方按最长匹配贪心切（qie 是一个音节，fangan 是 fang|an）；
+   末尾切不动的部分留成半音节（went 的 t），表示"还在打字"。 */
 static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& parts) {
-    std::string clean;
+    std::vector<std::string> segs(1);
     for (char c : pinyin) {
-        if (c >= 'a' && c <= 'z') clean.push_back(c);
-    }
-    if (clean.empty()) return false;
-    if (SplitRec(clean, 0, parts, 32)) return true;
-    for (size_t len = clean.size() - 1; len >= 1; --len) {
-        std::vector<std::string> pre;
-        if (SplitRec(clean.substr(0, len), 0, pre, 32)) {
-            parts = pre;
-            parts.push_back(clean.substr(len));
-            return true;
+        if (c == '\'') {
+            if (!segs.back().empty()) segs.emplace_back();
+            continue;
         }
+        if (c >= 'a' && c <= 'z') segs.back().push_back(c);
     }
-    parts.push_back(clean);
+    bool any = false;
+    for (const auto& seg : segs) {
+        if (seg.empty()) continue;
+        any = true;
+        std::vector<std::string> pre;
+        if (SplitRec(seg, 0, pre, 32)) {
+            parts.insert(parts.end(), pre.begin(), pre.end());
+            continue;
+        }
+        bool done = false;
+        for (size_t len = seg.size() - 1; len >= 1; --len) {
+            std::vector<std::string> p2;
+            if (SplitRec(seg.substr(0, len), 0, p2, 32)) {
+                parts.insert(parts.end(), p2.begin(), p2.end());
+                parts.push_back(seg.substr(len));
+                done = true;
+                break;
+            }
+        }
+        if (!done) parts.push_back(seg);
+    }
+    return any;
+}
+
+/* 输入 → 「去掉 ' 的字母串」+「音节边界网格」。
+   网格是每个音节的起止位置（含 0 与末尾），组句直接在网格上做 DP：
+   一条边覆盖 k 个音节，就要求词的字数也正好是 k。
+   没有这条约束，「我要西安」和「我要先」会用同一串字母互相打架。 */
+static bool BuildSyllableGrid(const std::string& input, std::string* out,
+                              std::vector<int>* grid) {
+    out->clear();
+    grid->clear();
+    grid->push_back(0);
+    std::vector<std::string> units;
+    if (!SplitUnits(input, units)) {
+        grid->clear();
+        return false;
+    }
+    for (const auto& u : units) {
+        out->append(u);
+        grid->push_back((int)out->size());
+    }
     return true;
 }
 
@@ -1241,48 +1295,42 @@ struct DecodedSentence {
    整串必须能被完整解码；解不全（还在打字/打错）返回 false，交给 phrase。
    抽成独立函数是为了让 ime_learn 在整句上屏时能按同一套切分逐词记 bigram，
    否则学到的只有"整句"这一个单位，上下文永远学不出来。 */
-bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
+bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     std::vector<DecodedSentence>* out) {
+    /* 先切音节网格：' 是用户写的硬边界，其余按最长匹配。
+       网格定死之后，一条边覆盖几个音节就是几个字——「xian」只能是「先」，
+       要「西安」得打「xi'an」。 */
+    std::string s;
+    std::vector<int> grid;
+    if (!BuildSyllableGrid(input, &s, &grid)) return false;
+
     const int L = (int)s.size();
     if (L < 4 || L > 32) return false;   /* 太短不必组句，太长错一字母整句就崩 */
+    const int S = (int)grid.size() - 1;  /* 音节数 */
+    if (S <= 0) return false;
 
     std::vector<std::string> pool_word;
-    std::vector<std::vector<SentState>> dp(L + 1);
+    std::vector<std::vector<SentState>> dp(S + 1);
     dp[0].push_back(SentState{0.0f, -1, -1, -1});
 
-    std::vector<char> reach(L + 1, 0);
-    for (int i = 0; i < L; ++i) {
-        if (dp[i].empty()) continue;
-
-        /* 从 i 出发能落到哪些"完整音节边界"。
-           women → wo+men 可达，wo+meng 也可达（meng 是合法音节），两条切分
-           都留着让打分去选；但 wom 不可达，永远不会成为边。 */
-        std::fill(reach.begin(), reach.end(), 0);
-        reach[i] = 1;
-        for (int p = i; p < L; ++p) {
-            if (!reach[p]) continue;
-            for (int len = 1; len <= 6 && p + len <= L; ++len) {
-                if (SyllableIndex::IsSyllable(s, (size_t)p, (size_t)len)) {
-                    reach[p + len] = 1;
-                }
-            }
-        }
-
-        for (int j = i + 1; j <= L && j - i <= kSentSpanMax; ++j) {
-            if (!reach[j]) continue;
+    for (int g = 0; g < S; ++g) {
+        if (dp[g].empty()) continue;
+        const int i = grid[g];
+        /* 从第 g 个音节往后取 k 个音节做一条边，词的字数必须等于 k */
+        for (int k = 1; g + k <= S && k <= kSentMaxChars; ++k) {
+            const int j = grid[g + k];
+            if (j - i > kSentSpanMax) break;
+            const int chars = k;
             const std::string key = s.substr((size_t)i, (size_t)(j - i));
             ImeCandidate buf[64];
             const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
             if (n <= 0) continue;
 
             int added = 0;
-            for (int k = 0; k < n && added < kSentTopW; ++k) {
-                const int chars = Utf8CharCount(buf[k].word);
-                if (chars < 1 || chars > kSentMaxChars) continue;
-                /* 词的字数必须等于这段拼音能切出的音节数，否则是错配 */
-                if (!CanSplitN(key, chars)) continue;
+            for (int t = 0; t < n && added < kSentTopW; ++t) {
+                if (Utf8CharCount(buf[t].word) != chars) continue;
 
-                float w = buf[k].weight;
+                float w = buf[t].weight;
                 /* 字典词的权重是 10000 + log10(词频)*100（所以普遍 >10000）；
                    用户词额外带 +100000 的置顶常数。判"学过"必须用 50000 这条线，
                    用 10000 会把整本字典都当成用户词。 */
@@ -1292,7 +1340,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                     /* 用户词的 100000+ 是排序常数，不是词频，当词频用会变成 900 分，
                        "今天帮你做点什么"会输给"今天帮你做的按什么"（的/按 都被学过）。
                        所以回词典取原始词频，取不到（纯自造词）才给中性值。 */
-                    float dw = DictLogFreq(eng, key, buf[k].word);
+                    float dw = DictLogFreq(eng, key, buf[t].word);
                     if (dw < 0) dw = (chars >= 2) ? 4.30f : 4.00f;
                     else dw += 0.20f;      /* 学过 = 用户常用，给一点点加成 */
                     wl = dw;
@@ -1304,7 +1352,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                 float uni = wl - kSentSegCost + kSentLenBonus * (chars - 1);
                 if (chars == 1) {
                     uni -= kSentSinglePen;
-                    if (IsCliticChar(buf[k].word)) uni -= kSentCliticPen;
+                    if (IsCliticChar(buf[t].word)) uni -= kSentCliticPen;
                 } else {
                     /* 可信词频门槛按字数分档：词越长，词频天然越低，
                        用同一个门槛会把"这件事/岂有此理"这类正常长词全毙掉。
@@ -1316,11 +1364,11 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                     if (wl < gate) uni -= (gate - wl) * kSentLowPen;
                 }
 
-                pool_word.push_back(buf[k].word);
+                pool_word.push_back(buf[t].word);
                 const int wid = (int)pool_word.size() - 1;
                 if (g_sent_debug) {
                     std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
-                                 i, j, buf[k].word, (double)w, chars, (double)uni);
+                                 i, j, buf[t].word, (double)w, chars, (double)uni);
                 }
 
                 /* 前驱取前 kSentPerWord 条，而不是只取最优的那一条。
@@ -1328,12 +1376,12 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                    的「这是我的责任」和「这时我的责任」结尾都是「责任」，
                    选最优前驱后只留下「这时」，另一条被无声删掉。 */
                 std::vector<std::pair<float, int>> tops;
-                tops.reserve(dp[i].size());
-                for (int ps = 0; ps < (int)dp[i].size(); ++ps) {
-                    float sc = dp[i][ps].score + uni;
-                    if (dp[i][ps].word_id >= 0) {
-                        sc += ContextBonus(eng, pool_word[dp[i][ps].word_id],
-                                           buf[k].word);
+                tops.reserve(dp[g].size());
+                for (int ps = 0; ps < (int)dp[g].size(); ++ps) {
+                    float sc = dp[g][ps].score + uni;
+                    if (dp[g][ps].word_id >= 0) {
+                        sc += ContextBonus(eng, pool_word[dp[g][ps].word_id],
+                                           buf[t].word);
                     }
                     tops.push_back(std::make_pair(sc, ps));
                 }
@@ -1344,10 +1392,10 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                                       return a.first > b.first;
                                   });
 
-                std::vector<SentState>& vec = dp[j];
-                for (size_t t = 0; t < take; ++t) {
-                    const float sc = tops[t].first;
-                    const int ps = tops[t].second;
+                std::vector<SentState>& vec = dp[g + k];
+                for (size_t u = 0; u < take; ++u) {
+                    const float sc = tops[u].first;
+                    const int ps = tops[u].second;
                     /* 每个词最多留 kSentPerWord 条（同词不同前驱），超了替换最差的 */
                     int same = 0, worst = -1;
                     for (int s = 0; s < (int)vec.size(); ++s) {
@@ -1356,9 +1404,9 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
                         if (worst < 0 || vec[s].score < vec[worst].score) worst = s;
                     }
                     if (same < kSentPerWord) {
-                        vec.push_back(SentState{sc, wid, i, ps});
+                        vec.push_back(SentState{sc, wid, g, ps});
                     } else if (worst >= 0 && sc > vec[worst].score) {
-                        vec[worst] = SentState{sc, wid, i, ps};
+                        vec[worst] = SentState{sc, wid, g, ps};
                     }
                 }
                 if ((int)vec.size() > kSentStates) {
@@ -1373,7 +1421,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
         }
     }
 
-    if (dp[L].empty()) return false;
+    if (dp[S].empty()) return false;
 
     /* 同一个句子可能有多种切分（做点什么 = 整词，也可以 做|点|什么），
        文本相同就该只留一条，而且要留**分数最高**的那条。
@@ -1381,9 +1429,9 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
        于是「今天帮你坐垫什么」赢了「今天帮你做点什么」。 */
     std::unordered_map<std::string, size_t> seen;
     std::vector<DecodedSentence> cands;
-    for (int e = 0; e < (int)dp[L].size(); ++e) {
+    for (int e = 0; e < (int)dp[S].size(); ++e) {
         std::vector<int> path;
-        int pos = L, idx = e;
+        int pos = S, idx = e;
         while (pos > 0 && idx >= 0) {
             const SentState& st = dp[pos][idx];
             if (st.word_id < 0) break;
@@ -1397,7 +1445,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
         if (path.size() < 2) continue;   /* 单词句：phrase 已经排第一，不重复 */
 
         DecodedSentence d;
-        d.score = dp[L][e].score;
+        d.score = dp[S][e].score;
         /* 句末语气词加分：只影响最终排序，不参与 Viterbi，
            否则会把前面所有路径的分数基准都带偏 */
         if (!path.empty()) {
@@ -1449,14 +1497,18 @@ bool DecodeSentence(ImeEngine* eng, const std::string& s, int max_paths,
 IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
                                int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
-    std::string s;
+    /* 原样传给 DecodeSentence：' 是音节分隔符，必须保留；
+       只把非小写字母的字符剔掉（大写由调用方先转小写） */
+    std::string raw;
+    int letters = 0;
     for (const char* p = pinyin; *p; ++p) {
-        if (*p >= 'a' && *p <= 'z') s.push_back(*p);
+        if (*p >= 'a' && *p <= 'z') { raw.push_back(*p); ++letters; }
+        else if (*p == '\'') raw.push_back(*p);
     }
 
     std::vector<DecodedSentence> cands;
     /* 多要几条：下面会过滤掉 3 字以下的短句，不预留余地会把好候选顶掉 */
-    if (!DecodeSentence(eng, s, max_results + 4, &cands)) return 0;
+    if (!DecodeSentence(eng, raw, max_results + 4, &cands)) return 0;
 
     int n = 0;
     for (const auto& c : cands) {
@@ -1471,7 +1523,7 @@ IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
         out[n].word[sizeof(out[n].word) - 1] = '\0';
         out[n].weight = c.score;
         out[n].is_user = 0;
-        out[n].pinyin_len = (int)s.size();   /* 一次吃掉全部输入 */
+        out[n].pinyin_len = letters;   /* 一次吃掉全部输入 */
         if (++n >= max_results) break;
     }
     return n;
@@ -1480,22 +1532,12 @@ IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
 IME_API int ime_split_syllables(const char* pinyin,
                                 char out[][32], int max_syllables) {
     if (!pinyin || !out || max_syllables <= 0) return 0;
-    std::string s(pinyin);
-    /* 只保留 a-z，过滤非字母 */
-    std::string clean;
-    for (char c : s) if (c >= 'a' && c <= 'z') clean.push_back(c);
-    if (clean.empty()) return 0;
-
+    /* SplitUnits 已经把 ' 当硬边界处理，这里只需要去掉非法字符的兜底 */
     std::vector<std::string> parts;
-    if (!SplitRec(clean, 0, parts, max_syllables)) {
-        /* 完全无法切分：把整串作为一个音节返回，交给调用方兜底 */
-        if (max_syllables >= 1) {
-            std::strncpy(out[0], clean.c_str(), 31);
-            out[0][31] = '\0';
-        }
-        return 1;
-    }
+    if (!SplitUnits(std::string(pinyin), parts) || parts.empty()) return 0;
+
     int n = (int)parts.size();
+    if (n > max_syllables) n = max_syllables;
     for (int i = 0; i < n; ++i) {
         std::strncpy(out[i], parts[i].c_str(), 31);
         out[i][31] = '\0';
