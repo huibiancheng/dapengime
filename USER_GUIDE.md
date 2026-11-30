@@ -278,7 +278,7 @@ Android 端目前不读取该配置文件。
 
 ### 8.2 备份与重置
 
-- **备份**：先退出输入法（Windows 托盘 → 退出；Linux 注销或结束 fcitx5 进程），再复制 `user.dat` 和 `user.txt`。
+- **备份**：先退出输入法（Windows 托盘 → 退出；Linux 注销或结束 `ibus-daemon`），再复制用户词库（Windows/Android 为 `user.dat`/`user.txt`，Linux IBus 为 `~/.local/share/dapengime/user-ibus.txt`）。
 - **重置**：同样先退出输入法，删除 `user.dat` 和 `user.txt`，下次启动会重新学习。
 - **Android**：设置 → 应用 → 大鹏输入法 → 存储 → 清除数据（会同时删除词典副本，下次使用会重新解压）。
 
@@ -308,9 +308,9 @@ Android 端目前不读取该配置文件。
 
 输入法会逐渐学习你的选词。想恢复默认，按 8.2 重置用户词库。
 
-**Linux 的 fcitx5 里看不到大鹏**
+**Linux 的 IBus 里看不到大鹏**
 
-确认依赖已安装、`install.sh` 执行成功，然后运行 `fcitx5 -r -d`。仍不行可以用 `fcitx5-diagnose` 查看插件加载情况；用户级安装还要检查 `LD_LIBRARY_PATH`。
+确认已执行 `platforms/linux/ibus/build.sh install`，并且启动 `ibus-daemon` 时设置了 `IBUS_COMPONENT_PATH`（包含 `~/.local/share/ibus/component`）。用 `ibus list-engine | grep dapeng` 检查是否注册；仍不行就重启 `ibus-daemon`，并在新启动的应用里重试。
 
 **Android 第一次使用很慢**
 
