@@ -202,13 +202,20 @@ void commitCandidate(DapengEngine *self, int index) {
     }
 
     const ImeCandidate cand = st->cands[index];
-    int consume = cand.pinyin_len > 0 ? cand.pinyin_len
-                                      : static_cast<int>(st->buffer.size());
+    /* pinyin_len 为负 = 这段拼音不是这个词的完整拼音（词典前缀扩展、拼错纠正、
+       模糊命中），上屏照样按绝对值吃掉字母，但不学词——否则 kaifa 选「开放」
+       会写成 kaifa → 开放。 */
+    int consume = cand.pinyin_len;
+    const bool learnable = consume >= 0;
+    if (consume < 0) consume = -consume;
+    if (consume <= 0) consume = static_cast<int>(st->buffer.size());
     consume = std::min(consume, static_cast<int>(st->buffer.size()));
 
-    ime_learn(g_engine,
-              st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
-              cand.word, 1.0f);
+    if (learnable) {
+        ime_learn(g_engine,
+                  st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
+                  cand.word, 1.0f);
+    }
     commitText(engine, cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));
