@@ -65,7 +65,7 @@
 
 ## 设计原则
 
-1. **一份核心引擎，多个原生宿主**：核心是 C ABI 的静态库，Windows TSF / Linux Fcitx5 / Android IME / iOS 键盘扩展各自写薄壳调用。
+1. **一份核心引擎，多个原生宿主**：核心是 C ABI 的静态库，Windows TSF / Linux IBus / Android IME / iOS 键盘扩展各自写薄壳调用。
 2. **静态词典不可变**：`base.fst` 是最小化 DFA（DAWG），随程序发布，运行时 mmap 只读加载。
 3. **用户词频本地可写**：用双数组 Trie（DAT）建本地词库，前缀可遍历、权重可原地改；快照 + WAL 落盘，不靠无限追加日志重放。
 4. **完全离线**：没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限。
@@ -151,6 +151,11 @@ ime/
     ├── build_ts.bat            # MinGW 一键构建 + 生成安装脚本
     └── build/                  # 输出：ime_tsf.dll + 三个词典文件 + 安装脚本
 
+├── platforms/linux/ibus/
+│   ├── engine.cpp              # IBusEngine：拼音 buffer / 候选 / 上屏 / 用户词频
+│   ├── dapeng.xml.in           # IBus 组件描述（引擎名 dapeng）
+│   └── build.sh                # 构建并安装到 ~/.local（无需 root）
+│
 └── apps/settings/              # Flutter 设置页（Windows/Linux/macOS/Android/iOS）
     ├── lib/src/config.dart     # 配置模型（与 ime_config.cpp 逐字段对应）
     ├── lib/src/config_store.dart  # 路径推导 + JSON 读写
@@ -520,6 +525,7 @@ TSF 外壳已实现：
 | 用户词频覆盖 + 排序 | ✅ 已实现 |
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |
+| Linux IBus 引擎 | ✅ 已实现，GTK3 实测中文上屏 / 数字选词 / 零延迟整词 |
 | Windows 托盘菜单 | ✅ 独立进程 + 图标常驻可见区 + 开机自启 |
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
@@ -530,7 +536,7 @@ TSF 外壳已实现：
 | 平台 | 入口 | 接核心的方式 |
 |---|---|---|
 | Windows | TSF in-proc COM DLL | C ABI 直接链接 |
-| Linux | Fcitx5 addon | C ABI 静态链接 |
+| Linux | IBus engine | C ABI 静态链接 |
 | Android | InputMethodService | JNI 加载 .so |
 | iOS | 键盘扩展 + App Group | C ABI / `@_silgen_name` |
 
