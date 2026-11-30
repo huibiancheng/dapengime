@@ -1,6 +1,6 @@
 # 大鹏输入法 用户手册
 
-版本 0.1.0 · 适用于 Windows / Linux（fcitx5）/ Android
+版本 0.1.0 · 适用于 Windows / Linux（IBus）/ Android
 
 大鹏输入法是一个**纯本地**的中文拼音输入法：不联网、不登录、不收集数据、没有广告。词典和你的输入习惯都只保存在本机。
 
@@ -23,7 +23,7 @@
 | 平台 | 状态 | 要求 |
 |---|---|---|
 | Windows | 可用，提供一键安装包 | Windows 10 / 11 64 位 |
-| Linux | 可用，fcitx5 插件 | fcitx5 5.1+，需要自行编译安装 |
+| Linux | 可用，IBus 引擎 | `ibus-daemon` 1.5+，无需 root |
 | Android | 可用，早期版本 | Android 8.0（API 26）及以上，需自行构建 APK |
 | macOS / iOS | 规划中 | 暂不可用 |
 
@@ -45,11 +45,11 @@
 
 ### 3.2 选词与翻页
 
-| 操作 | Windows | Linux（fcitx5） | Android |
+| 操作 | Windows | Linux（IBus） | Android |
 |---|---|---|---|
 | 选第一个候选 | 空格 | 空格 | 空格或点按候选 |
 | 选第 1–9 个 | 数字键 `1`–`9` | 数字键 `1`–`9` | 点按候选 |
-| 上一页 / 下一页 | `-` / `=`（可配置） | `-` / `=`（可配置） | 候选栏左右滑动 |
+| 上一页 / 下一页 | `-` / `=`（可配置） | `←` / `→` | 候选栏左右滑动 |
 | 翻页（固定键） | `PageUp` / `PageDown` | `PageUp` / `PageDown` | 无 |
 | 切换候选 | `↑` / `↓` | 无 | 点按 |
 | 取消本次输入 | `Esc` | `Esc` | 退格删完 |
@@ -126,71 +126,71 @@ Android 目前软键盘上只提供 `，` 和 `。` 两个标点键。
 
 ---
 
-## 5. Linux（fcitx5）
+## 5. Linux（IBus）
+
+Linux 入口是 IBus 引擎，源码在 `platforms/linux/ibus/`，安装不需要 root。
 
 ### 5.1 安装依赖
 
 Debian / Ubuntu：
 
 ```bash
-sudo apt install cmake pkg-config libfcitx5core-dev libfcitx5config-dev \
-                 libfcitx5utils-dev fcitx5-modules-dev
+sudo apt install ibus libibus-1.0-dev libglib2.0-dev
 ```
-
-其他发行版请安装对应的 fcitx5 开发包。
 
 ### 5.2 编译安装
 
 ```bash
-cd platforms/linux/fcitx5
-./install.sh          # 安装到 /usr，需要 sudo
+cd platforms/linux/ibus
+./build.sh install      # 安装到 ~/.local，无需 sudo
 ```
 
-不想动系统目录可以用用户级安装：
+安装内容：
+
+- `~/.local/libexec/ibus-engine-dapeng`
+- `~/.local/share/ibus/component/dapeng.xml`
+
+### 5.3 启动与启用
+
+IBus 默认不扫描 `~/.local/share/ibus/component`，需要把用户目录加进 `IBUS_COMPONENT_PATH`：
 
 ```bash
-./install.sh --user
-# 启动 fcitx5 前确保能找到插件：
-export LD_LIBRARY_PATH="$HOME/.local/lib/fcitx5:$LD_LIBRARY_PATH"
+export IBUS_COMPONENT_PATH="$HOME/.local/share/ibus/component:/usr/share/ibus/component"
+ibus-daemon -drx -c disable
+ibus engine dapeng
 ```
 
-### 5.3 启用
+客户端使用 IBus：
 
 ```bash
-fcitx5 -r -d
+export GTK_IM_MODULE=ibus
+export QT_IM_MODULE=ibus
+export XMODIFIERS="@im=ibus"
 ```
 
-然后打开 fcitx5 配置 → 输入法 → 添加 → 搜索「大鹏输入法」。
-
-词典默认装在 `/usr/share/dapengime`；需要换目录时设置环境变量：
-
-```bash
-export DAPENGIME_DICT_DIR=/你的/词典目录
-```
+`-x` 会同时提供 IBus 自带的 XIM 服务，供 X11 下的 Electron/Chromium 使用。
+更完整的说明见 `platforms/linux/ibus/README.md`。
 
 ### 5.4 配置
 
-Linux 没有图形设置页，直接编辑：
+候选窗方向由 IBus 面板管理：
 
-```
-$XDG_DATA_HOME/dapengime/config.json
-# 未设置 XDG_DATA_HOME 时：~/.local/share/dapengime/config.json
+```bash
+gsettings set org.freedesktop.ibus.panel lookup-table-orientation 0   # 0 横向，1 纵向
 ```
 
-字段见第 7 节。改完重新激活输入法即可生效。
+词典目录按 `DAPENGIME_DATADIR` → 可执行文件附近 `data/` → `~/.local/share/dapengime`
+→ `/usr/share/dapengime` 查找；用户词频写入
+`~/.local/share/dapengime/user-ibus.txt`。
 
 ### 5.5 卸载
 
 ```bash
-sudo rm -f /usr/lib/*/fcitx5/libdapengime.so
-sudo rm -f /usr/share/fcitx5/addon/dapengime.conf
-sudo rm -f /usr/share/fcitx5/inputmethod/dapengime.conf
-sudo rm -rf /usr/share/dapengime
-rm -rf ~/.local/share/dapengime
-fcitx5 -r -d
+rm -f ~/.local/libexec/ibus-engine-dapeng
+rm -f ~/.local/share/ibus/component/dapeng.xml
 ```
 
-用户级安装时，把 `/usr/...` 换成 `~/.local/...` 下对应路径。
+删除后重启 `ibus-daemon` 即可。
 
 ---
 
