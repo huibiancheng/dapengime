@@ -1,5 +1,5 @@
 /* 配置模块自检：默认值、正常解析、缺字段、坏文件、越界夹取、键名匹配。
- * 构建：g++ -O2 -std=c++17 -I core/include tools/test_config.cpp core/src/ime_config.cpp
+ * 构建：g++ -O2 -std=c++17 -I core/include test/test_config.cpp core/src/ime_config.cpp
  */
 #include "ime_config.h"
 

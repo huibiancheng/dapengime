@@ -1,7 +1,7 @@
 /* 用户词库 DAT 单元测试
  *   覆盖：基本读写、权重累加、前缀遍历、节点搬迁、快照往返、WAL 重放、
  *         大规模随机数据下的正确性与内存占用。
- *   用 g++ -std=c++17 -O2 -Icore/include tools/test_user_trie.cpp \
+ *   用 g++ -std=c++17 -O2 -Icore/include test/test_user_trie.cpp \
  *            core/src/ime_user_trie.cpp -o build/test_user_trie.exe
  */
 
