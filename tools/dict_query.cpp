@@ -13,7 +13,7 @@
 #include "../../core/include/ime_core.h"
 
 enum QueryKind { Q_EXACT, Q_ABBR, Q_MIX, Q_FUZZY, Q_PREFIX, Q_CORRECT, Q_PHRASE,
-                 Q_SENTENCE };
+                 Q_SENTENCE, Q_SPLIT };
 
 int main(int argc, char** argv) {
     int first = 4;
@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
     if (argc > 4 && std::strcmp(argv[4], "--correct") == 0) { kind = Q_CORRECT; first = 5; }
     if (argc > 4 && std::strcmp(argv[4], "--phrase") == 0) { kind = Q_PHRASE; first = 5; }
     if (argc > 4 && std::strcmp(argv[4], "--sentence") == 0) { kind = Q_SENTENCE; first = 5; }
+    if (argc > 4 && std::strcmp(argv[4], "--split") == 0) { kind = Q_SPLIT; first = 5; }
     if (argc <= first) {
         std::fprintf(stderr,
             "用法: dict_query <base.fst> <keys.bin> <candidates.bin> "
@@ -54,6 +55,15 @@ int main(int argc, char** argv) {
             for (int i = 0; i < n; ++i) {
                 std::printf(" %s(%d字,%.0f)", out[i].word, out[i].pinyin_len, out[i].weight);
             }
+            std::printf("\n");
+            continue;
+        }
+        if (kind == Q_SPLIT) {
+            /* 音节切分：' 是硬边界，其余最长匹配 */
+            char syl[32][32];
+            const int n = ime_split_syllables(py, syl, 32);
+            std::printf("\n[%s] 音节 %d 个: ", py, n);
+            for (int i = 0; i < n; ++i) std::printf("%s%s", i ? "|" : "", syl[i]);
             std::printf("\n");
             continue;
         }

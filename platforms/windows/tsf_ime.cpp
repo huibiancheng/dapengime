@@ -568,6 +568,14 @@ static bool IsLetterKey(WPARAM wp) {
     return wp >= 'A' && wp <= 'Z';
 }
 
+/* 单引号：汉语拼音的音节分隔符（xi'an = 西安，qi'e = 企鹅）。
+   没有它的时候，"xian" 只当一个音节（先/线/现），"qie" 只当「切」——
+   这是输入法的通行约定，也是组句能给对"我要先"的前提。
+   只在拼写过程中生效，且必须紧跟字母、不能连着两个。 */
+static bool IsApostropheKey(WPARAM wp) {
+    return wp == VK_OEM_7;
+}
+
 /* 字母键该不该大写：Shift 与 CapsLock 异或，和系统行为一致。
    大鹏没有中英模式，Shift 只影响大小写，不切换语言。 */
 static bool UpperLetter() {
@@ -587,6 +595,29 @@ static std::string LowerAscii(const std::string& s) {
         if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
     }
     return out;
+}
+
+/* 去掉音节分隔符：词典键里没有 '（xi'an 查的键就是 xian），学词时也不能带 */
+static std::string NoApostrophe(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c != '\'') out.push_back(c);
+    }
+    return out;
+}
+
+/* 引擎给出的 pinyin_len 数的是字母，pinyin_ 里却可能夹着 '。
+   按字母数定位到原串下标，并顺手吃掉紧跟的分隔符（留在串首没有意义）。 */
+static size_t CutAfterLetters(const std::string& s, int letters) {
+    size_t i = 0;
+    int seen = 0;
+    while (i < s.size() && seen < letters) {
+        if (s[i] != '\'') ++seen;
+        ++i;
+    }
+    if (i < s.size() && s[i] == '\'') ++i;
+    return i;
 }
 
 /* 中性键名（配置文件里存的）→ Windows 虚拟键码。
@@ -771,6 +802,8 @@ bool CTsfTextService::ShouldEatKey(WPARAM wp) const {
         if (ShiftDown() && wp >= '0' && wp <= '9') return true;   /* Shift+数字 -> ！＠＃… */
     }
     if (!composing_) return false;
+    /* 拼写中的单引号是音节分隔符（xi'an），要吃掉；没在拼写时交给标点逻辑 */
+    if (IsApostropheKey(wp)) return true;
     if (wp == VK_BACK || wp == VK_RETURN || wp == VK_ESCAPE ||
         wp == VK_SPACE || wp == VK_TAB ||             /* Tab 进逐字阶段 */
         wp == VK_OEM_3 ||                            /* ` 切换模糊搜索 */
@@ -826,6 +859,17 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         /* 继续输入剩余拼音；composition 文本 = 已选字 + 剩余拼音 */
         if (pinyin_.size() < 32) {
             pinyin_.push_back(LetterChar(wp, UpperLetter()));
+            stage_ = STAGE_PHRASE;
+            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+            RefreshCandidates();
+        }
+        return S_OK;
+    }
+
+    /* 单引号：显式音节边界。连着两个、或者打头都没意义，直接吃掉不作数 */
+    if (IsApostropheKey(wp)) {
+        if (!pinyin_.empty() && pinyin_.back() != '\'' && pinyin_.size() < 32) {
+            pinyin_.push_back('\'');
             stage_ = STAGE_PHRASE;
             RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
             RefreshCandidates();
@@ -1100,7 +1144,7 @@ void CTsfTextService::RefreshCandidates() {
     if (fuzzy_mode_) {
         /* ` 触发的模糊搜索：整串按编辑距离 <=3 匹配，命中词消耗全部拼音 */
         n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)q.size();
+        for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)NoApostrophe(q).size();
     } else if (stage_ == STAGE_CHAR) {
         /* Tab 强制首音节单字列表 */
         char syl[32][32];
@@ -1198,7 +1242,7 @@ void CTsfTextService::RefreshCandidates() {
            免得候选窗空着什么都不给。正常输入不会走到这里。 */
         if (n == 0 && q.size() >= 3) {
             n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)q.size();
+            for (int i = 0; i < n; ++i) buf[i].pinyin_len = (int)NoApostrophe(q).size();
         }
     }
     if (n > 0) candidates_.assign(buf, buf + n);
@@ -1235,12 +1279,12 @@ void CTsfTextService::CommitCurrent() {
 
     /* 候选自带"应消耗多少拼音"：词=完美匹配前缀长度，单字=首音节长度 */
     int consumed = pick.pinyin_len;
-    if (consumed <= 0 || consumed > (int)pinyin_.size()) {
-        consumed = (int)pinyin_.size();
-    }
-    std::string py_raw = pinyin_.substr(0, consumed);
-    std::string py = LowerAscii(py_raw);
-    std::string rest = pinyin_.substr(consumed);
+    if (consumed <= 0) consumed = (int)pinyin_.size();
+    /* consumed 数的是字母，pinyin_ 可能带 '，按字母定位再切 */
+    const size_t cut = CutAfterLetters(pinyin_, consumed);
+    std::string py_raw = pinyin_.substr(0, cut);
+    std::string py = NoApostrophe(LowerAscii(py_raw));
+    std::string rest = pinyin_.substr(cut);
 
     ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
 
@@ -1292,10 +1336,11 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
     std::string word = pick.word;
 
     int consumed = pick.pinyin_len;
-    if (consumed <= 0 || consumed > (int)pinyin_.size()) consumed = (int)pinyin_.size();
-    std::string py_raw = pinyin_.substr(0, consumed);
-    std::string py = LowerAscii(py_raw);
-    std::string rest = pinyin_.substr(consumed);
+    if (consumed <= 0) consumed = (int)pinyin_.size();
+    const size_t cut = CutAfterLetters(pinyin_, consumed);
+    std::string py_raw = pinyin_.substr(0, cut);
+    std::string py = NoApostrophe(LowerAscii(py_raw));
+    std::string rest = pinyin_.substr(cut);
 
     ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
     history_.push_back(std::make_pair(word, py_raw));
