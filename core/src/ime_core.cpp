@@ -602,8 +602,7 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         if (has_exact) hits.push_back({ exact_value, 0 });
     } else if (mode == IME_QUERY_FUZZY) {
         eng->fst.fuzzy(py, max_edit, &hits);
-        /* 编辑距离 4/5 时命中可达数万条，逐条去候选表挖词会把耗时拖到上百毫秒。
-           按距离升序只保留最近的一批：距离小的才是"手滑打错一个键"的真实意图，
+        /* 模糊命中数按距离升序截断：距离小的才是"手滑打错一个键"的真实意图，
            距离大的即使词频高也基本不是用户想要的结果。 */
         const size_t kFuzzyMaxHits = 6000;
         if (hits.size() > kFuzzyMaxHits) {
@@ -1636,9 +1635,9 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
     struct Pick { std::string word; float weight; int dist; };
     std::vector<Pick> picked;
     /* 距离从 1 递进：d=1 覆盖"漏打/多打/打错一个字母"（实测 8~35 us），
-       d=2 覆盖"错两个字母 / 相邻两键换位"（0.1~0.5 ms），
-       d=3 只在完全打不出东西时兜底（1~3 ms）。前一级有结果就不再往下试。 */
-    for (int k = 1; k <= 3 && picked.empty(); ++k) {
+       d=2 覆盖"错两个字母 / 相邻两键换位"（0.1~0.5 ms）。
+       模糊搜索上限固定为 2：距离再大误召和耗时都不划算。 */
+    for (int k = 1; k <= 2 && picked.empty(); ++k) {
         std::vector<ime::QueryResult> hits;
         eng->fst.fuzzy(py, k, &hits);
         for (const auto& h : hits) {

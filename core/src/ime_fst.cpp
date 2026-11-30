@@ -533,7 +533,7 @@ void FstReader::fuzzy(const std::string& key, int max_edit,
     if (m <= 0 || m >= 40) return;             /* 拼音键远短于 40 */
     int k = max_edit;
     if (k < 0) k = 0;
-    if (k > 8) k = 8;                          /* 再大没有实用价值，且栈深有上限 */
+    if (k > 2) k = 2;                          /* 模糊搜索最多 2 个编辑距离 */
 
     static const int kMaxDepth = 56;      /* m<=39, k<=8, 再留余量 */
     uint8_t dp[kMaxDepth][40];
