@@ -212,7 +212,7 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 |---|---|
 | `IME_QUERY_PREFIX` | 前缀查询，输入法默认：输入 `zhong` 返回 `中/种/重/中文/中国...` |
 | `IME_QUERY_EXACT` | 精确查询：只返回完整拼音对应的候选 |
-| `IME_QUERY_FUZZY` | 模糊查询：编辑距离 ≤ max_edit 的所有候选（DAWG 上跑 Levenshtein DP） |
+| `IME_QUERY_FUZZY` | 模糊查询：编辑距离 ≤ max_edit 的所有候选（DAWG 上跑 Levenshtein DP，max_edit 上限 2） |
 | `ime_query_abbrev` | 简拼查询：`nh` → `你好`、`zg` → `中国`、`wsm` → `为什么` |
 | `ime_query_mix` | 混拼查询：`fenghl` → `风火轮`、`zhongguor` → `中国人` |
 | `ime_query_correct` | 拼错纠正：整串只出单字时按编辑距离找回整词，`fenghangling` → `凤凰岭` |
