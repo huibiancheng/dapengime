@@ -2,7 +2,7 @@ Name:           dapeng-ime
 Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Dapeng Pinyin input method engine for IBus
-License:        GPLv3+
+License:        BSD-3-Clause
 URL:            https://github.com/dapengime/dapengime
 Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  gcc-c++

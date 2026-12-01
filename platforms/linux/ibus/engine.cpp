@@ -520,7 +520,7 @@ int main(int argc, char **argv) {
                 "    <longname>大鹏拼音</longname>\n"
                 "    <description>大鹏拼音输入法</description>\n"
                 "    <language>zh</language>\n"
-                "    <license>GPL-3.0</license>\n"
+                "    <license>BSD-3-Clause</license>\n"
                 "    <author>dapengime</author>\n"
                 "    <icon>ibus-keyboard</icon>\n"
                 "    <layout>us</layout>\n"
@@ -559,12 +559,12 @@ int main(int argc, char **argv) {
 
     const std::string exec = executablePath();
     IBusComponent *component = ibus_component_new(
-        "org.dapeng.IBus", "Dapeng Pinyin", "0.1.0", "GPL-3.0", "dapengime",
+        "org.dapeng.IBus", "Dapeng Pinyin", "0.1.0", "BSD-3-Clause", "dapengime",
         "", exec.c_str(), "ibus-dapeng");
     ibus_component_add_engine(
         component,
         ibus_engine_desc_new("dapeng", "大鹏拼音", "大鹏拼音输入法", "zh",
-                             "GPL-3.0", "dapengime", "ibus-keyboard", "us"));
+                             "BSD-3-Clause", "dapengime", "ibus-keyboard", "us"));
     ibus_bus_register_component(bus, component);
 
     IBusFactory *factory =
