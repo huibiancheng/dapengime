@@ -34,3 +34,6 @@ packaging/linux/*/dist/
 
 # IBus 构建产物
 platforms/linux/ibus/build/
+
+# macOS 构建产物
+platforms/macos/build/
