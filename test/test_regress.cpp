@@ -521,6 +521,26 @@ static void TestLearnedRank(ImeEngine* e) {
     Check(Find(g, "能用") < 0, "phrase eng 不显示 能用（查询端过滤）", Dump(g));
 }
 
+/* 全拼学词（li→里）只能影响全拼，不能被声母整句当成"li 两个字母=里一个字" */
+static void TestUserWordNotAbbrev(const std::string& data, const std::string& dir) {
+    Section("全拼学词不能当缩写（li→里 不该让 lixg 变 里效果）");
+    const std::string up = dir + "/user_li.txt";
+    {
+        std::ofstream f(up.c_str(), std::ios::binary | std::ios::trunc);
+        f << "li\t里\t1\n";
+    }
+    std::remove((dir + "/user_li.dat").c_str());
+    Eng eng(data, up);
+    if (!eng.ok()) {
+        Check(false, "打开 li 用户库", "");
+        return;
+    }
+    auto v = AbbrevSentence(eng.e, "lixg", 5);
+    Check(!v.empty() && First(v) == "理想国",
+          "lixg 首位=理想国（用户词 li→里 不干扰）", Dump(v, 3));
+    Check(Find(v, "里效果") < 0, "lixg 不含 里效果", Dump(v, 3));
+}
+
 /* ------------------------------------------------------------------ */
 /* 8. 老用户库里的垃圾条目：查询时过滤                                 */
 /* ------------------------------------------------------------------ */
@@ -937,6 +957,7 @@ int main(int argc, char** argv) {
     }
 
     TestLegacyFilter(data, user_dir);
+    TestUserWordNotAbbrev(data, user_dir);
 
     {
         const std::string rank_user = user_dir + "/user_rank_api.txt";
