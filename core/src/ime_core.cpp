@@ -2113,6 +2113,20 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
               [](const DecodedInitials& a, const DecodedInitials& b) {
                   return a.score > b.score;
               });
+    /* 整串恰好是一个词（最全匹配）时，只留这类整词路径，不再给"拆成几段"
+       的备选。rmjfj 本来有 人民解放军 这一条完整命中，解码器却又用
+       人们 + 解放军 凑出个 人们解放军 排在后面 —— 词库里根本没有这个词，
+       它只是两个词的临时拼接，放进候选窗只会让人以为词库脏了。
+       多个整词（wm 的 我们 / 完美）仍然都留着，按词频排。 */
+    if (whole_first && cands[0].words.size() == 1) {
+        std::vector<DecodedInitials> whole;
+        whole.reserve(cands.size());
+        for (const auto& c : cands) {
+            if (c.words.size() == 1) whole.push_back(c);
+        }
+        cands.swap(whole);
+    }
+
     /* 明显更差的切法不给：候选窗里塞满硬凑的病句只会干扰选择。
        整词置顶后分数会拉开一大截，但至少保留 2 条备选，方便用户改选。 */
     size_t keep = 1;
