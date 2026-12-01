@@ -10,15 +10,6 @@
 
 static const int kMaxCandidates = 64;
 
-/* UTF-8 字数：声母整句的触发条件之一（候选是不是单字） */
-static int Utf8CharCount(const std::string &s) {
-    int n = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xC0) != 0x80) ++n;
-    }
-    return n;
-}
-
 @implementation DapengCandidate
 
 - (instancetype)initWithText:(NSString *)text
@@ -139,7 +130,8 @@ static int Utf8CharCount(const std::string &s) {
     }
     for (int i = 0; i < n; ++i) merged.push_back(phrase[i]);
 
-    /* 声母整句：纯小写字母，且词组候选为空或只有单字时，按首字母解一句话 */
+    /* 声母整句：纯小写字母就尝试；合法全拼由 core 的 CanSplitAll 守卫返回 0，
+       不必先看候选是否单字（否则 pingpq 会被模糊候选挡住） */
     std::unordered_set<std::string> abbrevWords;
     if (pinyin.length >= 3 && pinyin.length <= 24) {
         bool letters = true;
@@ -147,12 +139,7 @@ static int Utf8CharCount(const std::string &s) {
             const unichar c = [pinyin characterAtIndex:i];
             if (c < 'a' || c > 'z') { letters = false; break; }
         }
-        bool headsSingle = true;
-        const size_t heads = std::min<size_t>(3, merged.size());
-        for (size_t i = 0; i < heads; ++i) {
-            if (Utf8CharCount(merged[i].word) != 1) { headsSingle = false; break; }
-        }
-        if (letters && (merged.empty() || headsSingle)) {
+        if (letters) {
             ImeCandidate ab[3];
             const int an = ime_query_abbrev_sentence(
                 _engine, pinyin.UTF8String, 3, ab);

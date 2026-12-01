@@ -12,7 +12,7 @@
 |---|---|---|
 | **全拼** | 完整拼音，词优先于字 | `nihao` → 你好 |
 | **简拼** | 只打声母也出词，多长词就吃几个字母 | `nh` → 你好、`wsm` → 为什么、`zgrm` → 中国人民 |
-| **混拼** | 前几个字打全拼、后面只打声母，两种打法不用切换 | `fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗 |
+| **混拼** | 前几个字打全拼、后面只打声母，两种打法不用切换 | `fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗、`pingpq` → 乒乓球 |
 | **多音字全读音** | 571 个多音字的每个读音都入库，不存在“打 tan 出不来弹” | `tan` → 弹、`hang` → 行、`chong` → 重 |
 | **词级读音** | 多音词用它在词里的真实读音，而不是拼单字 | `chongqing` → 重庆（不是 zhongqing） |
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
@@ -69,7 +69,7 @@
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
-| 简拼索引 | `abbrev.bin` 15.8 MB，15.9 万键 / 47.3 万候选（含混拼校验用的拼音） |
+| 简拼索引 | `abbrev.bin` 17.3 MB，18.1 万键 / 49.5 万候选（含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
 | 词级搭配表 | `word_bigram.bin` 0.8 MB，6.8 万条正 PMI 词对（开源语料统计，补"中国\|人民"这类多字词歧义） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
@@ -163,6 +163,7 @@ ime/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
+│   ├── extend_abbrev.py        # 往已有索引追加 7~10 字长词，不动老权重
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin（PMI）
@@ -286,7 +287,10 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 ### 简拼（只打声母）
 
 `abbrev.bin` 是独立索引：`build_abbrev.py` 把词键 `nihao` 按音节切开、每音节取首字母
-得到 `nh`，再按词权降序每键存最多 64 条（15.8 MB / 15.9 万键 / 47 万候选）。
+得到 `nh`，再按词权降序每键存最多 64 条（17.3 MB / 18.1 万键 / 49.5 万候选）。
+基础索引只收 2~6 字词；7~20 字的长专名（中华人民共和国、中国人民解放军）
+由 `extend_abbrev.py` 增量追加，**不重排老词权重**——全量重建会因词频语料不同
+让「你好」这类老词权重整体掉三成，排序回归。
 
 - 候选的 `pinyin_len` 等于**该词字数**，也就是"消耗几个声母"，所以 `nhm` 选中 `你好吗`
   一次吃完三个字母，`nh` 选中 `你好` 后剩下的还能继续拼。
@@ -298,6 +302,10 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 ### 混拼（前几个字打全拼，后面只打声母）
 
 `fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗、`woxih` → 我喜欢。
+
+前缀允许只有一个完整音节：`pingpq` = `ping` + `p` + `q` → 乒乓球。但整串本身
+能完整切成合法拼音时（`dao`、`nihao`）不走混拼/声母整句，否则 `dao` 会被拆成
+`da|o`，冒出「蛋糕偶」这类候选——没有手动输入 `'` 就不该强制断音节。
 
 索引格式里每个候选多存一份**连写拼音**（`py`），混拼查询就退化成三步：
 
@@ -333,11 +341,18 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
      单个字母查 `initial.bin` 的单字表（`m` → 没/吗/们…）。
    - **混打**：区间前缀是完整拼音、后缀是声母时（`weishenm` = `wei|shen` + `m`），
      折成声母键 `wsm` 查索引，再用候选自带的拼音校验前缀确实按全拼出现。
+     前缀可以只有一个音节（`pingpq` = `ping` + `p` + `q`）；但整串本身是合法
+     拼音时（`dao`/`nihao`）不进入声母整句，避免拆成 `da|o`。
      混打只在"这一段正好吃到输入末尾"时启用，避免句子中间凭空多出切法。
 2. 每个位置保留分数最高的 64 条状态（beam），必须完整消耗输入；
    一个字母区间只能出该字数（或用户学过的整串）的词。
 3. 打分与全拼整句同一套：`log10(词频) − 段成本 3.8 + 长度奖励 0.35/字
-   − 单字罚 1.2 − 附着助词罚 0.8`，再加用户 bigram 上下文与最近用词 0.35。
+   − 单字罚（全拼 1.2 / 声母整句 2.0）− 附着助词罚 0.8`，再加用户 bigram 上下文与最近用词 0.35。
+4. 整串正好等于某个词（≥5 个声母）的全部声母时加 15.0 整词优先：
+   `zhrmghg` → 中华人民共和国，不会被「之后+人+美国+火锅」这类拆法压住。
+   混打也遵守这条：`rensqhlyx`（ren+s+q+h+l+y+x）→ 人似秋鸿来有信。
+   注意混打只支持「前缀全拼 + 后缀声母」，中间或末尾单独一个音节打全拼
+   不在此规则内（评测里这类用法命中率为 0）。
 
 `initial.bin` 只有 12 KB（26 个首字母 × 最高频 64 个单字，由
 `tools/build_initial.py` 从 `lexicon.txt` 生成），缺文件时自动跳过单字边，
@@ -580,7 +595,8 @@ python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的�
 python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
-python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引
+python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引（2~6 字）
+python tools/extend_abbrev.py data/abbrev.bin data/lexicon.txt data/abbrev.bin  # 追加 7~10 字长词
 python tools/build_initial.py data/lexicon.txt data/initial.bin # 首字母单字表（声母整句）
 python tools/build_word_bigram.py --corpus <中文语料> --out data/word_bigram.bin  # 词级搭配
 python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
@@ -682,7 +698,7 @@ TSF 外壳已实现：
 | 开源词库下载 + 转换（95.0 万词条 / 64.4 万键） | ✅ 完成 |
 | FST v2 / DAWG 压缩（75.9%） | ✅ 已实现并通过 Python 验证 |
 | 精确 / 前缀 / 模糊查询 | ✅ 全部验证通过 |
-| 简拼索引（`abbrev.bin`，15.9 万键） | ✅ 已实现，缺文件自动降级为全拼 |
+| 简拼索引（`abbrev.bin`，18.1 万键） | ✅ 已实现，缺文件自动降级为全拼 |
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
 | 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
 | 整句组句（字母级 DAG + Viterbi） | ✅ 21 句实测 18 句正确（86%）；无统计语言模型，同音对仍会错 |

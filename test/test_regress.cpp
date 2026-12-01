@@ -232,6 +232,21 @@ static void TestSingleSyllable(ImeEngine* e) {
         auto v = Phrase(e, "qi'e");
         Check(First(v) == "企鹅", "phrase qi'e 首位=企鹅", "首位=" + First(v));
     }
+
+    /* 一批"整串就是一个合法音节"的输入：全拼要出常用字，不能被拆成
+       da|o、la|o 之类（dao 的历史 bug 是拆成"蛋糕偶"）。 */
+    struct WholeSyl { const char* py; const char* want; };
+    const WholeSyl whole[] = {
+        {"dao", "到"}, {"lao", "老"}, {"hao", "好"}, {"guo", "过"},
+        {"die", "跌"}, {"xue", "学"}, {"tian", "天"},
+    };
+    for (const auto& c : whole) {
+        auto v = Phrase(e, c.py);
+        Check(First(v) == c.want,
+              std::string("phrase ") + c.py + " 首位=" + c.want, "首位=" + First(v));
+        Check(Sentence(e, c.py).empty(),
+              std::string("整句 ") + c.py + " 不硬拆成两段");
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -379,6 +394,9 @@ static void TestAbbrevSentence(ImeEngine* e) {
         {"jintiantq",   "今天天气"},      /* 混打：jintian + tq */
         {"weishenm",    "为什么"},        /* 混打：weishen + m */
         {"zhongguorm",  "中国人民"},      /* 混打：zhongguo + rm */
+        {"pingpq",      "乒乓球"},        /* 混打：单音节全拼前缀 ping + pq */
+        {"zhrmghg",     "中华人民共和国"}, /* 整串正好是长词全部声母：整词优先 */
+        {"zgrmjfj",     "中国人民解放军"},
     };
     for (const auto& c : cases) {
         auto v = AbbrevSentence(e, c.py, 3);
@@ -398,6 +416,16 @@ static void TestAbbrevSentence(ImeEngine* e) {
     Check(AbbrevSentence(e, "a", 3).empty(), "声母整句 长度<2 返回 0");
     Check(AbbrevSentence(e, "Wsm", 3).empty(), "声母整句 大写返回 0");
     Check(AbbrevSentence(e, "ws1", 3).empty(), "声母整句 含数字返回 0");
+    /* 整串本身是合法全拼时不能走声母整句：dao 不该被拆成 da|o 出"蛋糕偶" */
+    Check(AbbrevSentence(e, "dao", 3).empty(), "合法全拼 dao 不进入声母整句");
+    Check(AbbrevSentence(e, "nihao", 3).empty(), "合法全拼 nihao 不进入声母整句");
+    /* 更多"单音节但能硬拆两段"的输入（la|o、di|e、xi|an…），必须全部归全拼 */
+    const char* whole_syl[] = {"lao", "hao", "guo", "die", "xue",
+                               "xian", "tian", "dian", "nian", "duo"};
+    for (const char* s : whole_syl) {
+        Check(AbbrevSentence(e, s, 3).empty(),
+              std::string("合法音节 ") + s + " 不进入声母整句");
+    }
     Check(AbbrevSentence(e, "aaaaaaaaaaaaaaaaaaaaaaaaa", 3).empty(),
           "声母整句 长度>24 返回 0");
     Check(AbbrevSentence(e, "wsm", 1).size() == 1,
