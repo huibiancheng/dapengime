@@ -39,6 +39,9 @@ static const wchar_t* kUninstKey   =
 static const wchar_t* kPayload[] = {
     L"ime_tsf.dll", L"base.fst", L"keys.bin",
     L"candidates.bin", L"abbrev.bin", L"bigram_seed.bin",
+    /* 声母整句的两张表：少了它们 decode 只能用词频，人民(411) 会输给
+       人们(478)，rmjfj 就被解成「人们解放军」 */
+    L"initial.bin", L"word_bigram.bin",
     L"ime_setup.exe", L"dapeng_tray.exe",
 };
 
@@ -50,7 +53,9 @@ static const wchar_t* kPayload[] = {
 static bool IsOptionalPayload(const wchar_t* name) {
     return _wcsicmp(name, L"dapeng_tray.exe") == 0 ||
            _wcsicmp(name, L"abbrev.bin") == 0 ||
-           _wcsicmp(name, L"bigram_seed.bin") == 0;
+           _wcsicmp(name, L"bigram_seed.bin") == 0 ||
+           _wcsicmp(name, L"initial.bin") == 0 ||
+           _wcsicmp(name, L"word_bigram.bin") == 0;
 }
 
 static const wchar_t* UninstallDisplayName() {
