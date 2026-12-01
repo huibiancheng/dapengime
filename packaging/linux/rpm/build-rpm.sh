@@ -30,7 +30,10 @@ sed -i "s/^Version:.*/Version:        $VERSION/" "$HERE/dapeng-ime.spec"
 tar -C "$WORK" -czf "$WORK/dapeng-ime-$VERSION.tar.gz" "dapeng-ime-$VERSION"
 
 echo "[rpm] 开始构建 ..."
+# --nodeps：spec 里的 BuildRequires 是 Fedora 包名（gcc-c++/glib2-devel/ibus-devel），
+# Debian/Ubuntu 的 rpm 认不出来。实际依赖由 platforms/linux/ibus/build.sh 检查并给出提示。
 rpmbuild -bb \
+    --nodeps \
     --define "_topdir $WORK/rpmbuild" \
     --define "_sourcedir $WORK" \
     "$HERE/dapeng-ime.spec"

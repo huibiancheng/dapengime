@@ -30,8 +30,11 @@ sudo dnf install rpm-build gcc-c++ ibus-devel glib2-devel   # Fedora
 sudo dnf install ./packaging/linux/rpm/dist/dapeng-ime-0.1.0-1.*.rpm
 ```
 
-说明：RPM 脚本在本仓库的 Debian 环境里没有 `rpmbuild`，未做实际出包验证；
-spec 按 Fedora 的路径与包名编写。
+说明：已在 Debian/Ubuntu 的 `rpm`（rpmbuild 6.x）上验证出包；spec 里关掉了
+debuginfo 子包（`%global debug_package %{nil}`），所以不需要 `eu-strip`/elfutils，
+也不会去读写 `/var/lib/rpm` 的系统数据库。构建时脚本固定加 `--nodeps`——
+spec 的 BuildRequires 写的是 Fedora 包名（`gcc-c++`/`glib2-devel`/`ibus-devel`），
+Debian 的 rpm 不认，真正的依赖检查在 `platforms/linux/ibus/build.sh` 里。
 
 ## 包内容
 
