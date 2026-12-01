@@ -152,9 +152,17 @@ CandTable::~CandTable() {
     }
 }
 
-/* 用户权重：大常数 + log(1+count)，确保用户选过的词稳定置顶 */
+/* 用户权重：选过 2 次以上才给置顶大常数；只选过 1 次只当"一个中频词"。
+ *
+ * 原来 count=1 就给 100000，等于一次误选永久钉死：rmjfj 手滑选了
+ * 「人们解放军」，之后任何路径都压不过它，还得手动清词库。第一次改成
+ * 10200（相当于词频 200 的位置）——比生僻词高，被常见词压得过；
+ * 同一条再选一次才升到置顶常数，与"确实常用"的语义对齐。 */
+const float kUserOnceWeight = 10200.0f;
+
 float user_boost(float count) {
-    return 100000.0f + std::log(1.0f + count);
+    if (count >= 2.0f) return 100000.0f + std::log(1.0f + count);
+    return kUserOnceWeight + std::log(1.0f + count);
 }
 
 /* ------------------------------------------------------------------ */

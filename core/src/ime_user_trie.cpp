@@ -277,27 +277,34 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
     int32_t s = Traverse(pinyin.data(), pinyin.size(), true);
     if (s < 0) return;
 
+    bool existed = false;
     for (int32_t e = u_[s].term; e >= 0 && e < (int32_t)words_.size();
          e = (int32_t)words_[e].next) {
         const Entry& old = words_[e];
         if (old.len == word.size() && old.off + word.size() <= pool_.size() &&
             std::memcmp(pool_.data() + old.off, word.data(), word.size()) == 0) {
             words_[e].count += delta;
-            return;
+            existed = true;
+            break;
         }
     }
 
-    Entry ne;
-    ne.next = (u_[s].term >= 0) ? (uint32_t)u_[s].term : kNoNext;
-    ne.off = (uint32_t)pool_.size();
-    ne.len = (uint16_t)word.size();
-    ne.pad = 0;
-    ne.count = delta;
-    pool_.append(word.data(), word.size());
-    words_.push_back(ne);
-    u_[s].term = (int32_t)words_.size() - 1;
+    if (!existed) {
+        Entry ne;
+        ne.next = (u_[s].term >= 0) ? (uint32_t)u_[s].term : kNoNext;
+        ne.off = (uint32_t)pool_.size();
+        ne.len = (uint16_t)word.size();
+        ne.pad = 0;
+        ne.count = delta;
+        pool_.append(word.data(), word.size());
+        words_.push_back(ne);
+        u_[s].term = (int32_t)words_.size() - 1;
+    }
 
     if (!replaying_) {
+        /* 计数累加也要落日志：原先只有"新词"才写 WAL，同一个词选第二次时
+           内存里 count=2、磁盘上仍是 1，重开引擎后次数倒退回 1 ——
+           "选过 2 次才算常用" 的判断就永远成立不了。 */
         if (log_out_.is_open()) {
             log_out_ << pinyin << '\t' << word << '\t' << delta << '\n';
             log_out_.flush();
