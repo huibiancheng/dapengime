@@ -309,7 +309,7 @@ Android 端目前不读取该配置文件。
 
 **能打字母，但一个候选都没有**
 
-通常是词典文件缺失或和 DLL 不在同一目录。重新运行安装程序，或确认 `base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin` 与 `ime_tsf.dll` 在同一目录。
+通常是词典文件缺失或和 DLL 不在同一目录。重新运行安装程序，或确认 `base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin`、`initial.bin` 与 `ime_tsf.dll` 在同一目录。
 
 **我打 `zh` 总被当成 `z`，能开模糊音吗**
 

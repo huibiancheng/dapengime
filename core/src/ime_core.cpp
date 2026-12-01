@@ -395,12 +395,117 @@ private:
     uint32_t             count_ = 0;
 };
 
+/* ------------------------------------------------------------------ */
+/* 首字母单字表：initial.bin（26 个首字母 → 高频单字，声母整句用）        */
+/*                                                                     */
+/* 布局：[u32 magic 'INIT']                                             */
+/*       26 个块（a..z）: [u16 n][n x {u16 wlen, word, f32 weight}]      */
+/* 块内按权重降序；缺失时声母整句自动跳过单字边。                        */
+/* ------------------------------------------------------------------ */
+
+static const uint32_t kInitialMagic = 0x544E4949u;  // 'INIT'
+
+class InitialTable {
+public:
+    bool open(const char* path);
+    bool valid() const { return base_ != nullptr && blocked_ == 26; }
+    /* 遍历某个首字母下的单字（已按权重降序） */
+    template <class F>
+    void for_each(char letter, F fn) const {
+        if (!valid() || letter < 'a' || letter > 'z') return;
+        const char* p = blocks_[letter - 'a'];
+        if (!p) return;
+        const char* end = (const char*)base_ + size_;
+        if (p + 2 > end) return;
+        uint16_t n = 0;
+        std::memcpy(&n, p, 2);
+        const char* q = p + 2;
+        for (uint16_t i = 0; i < n; ++i) {
+            if (q + 2 > end) return;
+            uint16_t len = 0;
+            std::memcpy(&len, q, 2);
+            q += 2;
+            if (q + len + 4 > end) return;
+            float w = 0.0f;
+            std::memcpy(&w, q + len, 4);
+            fn(q, len, w);
+            q += len + 4;
+        }
+    }
+
+    ~InitialTable() {
+        if (base_ && owns_) {
+#ifdef _WIN32
+            UnmapViewOfFile(base_);
+#else
+            munmap((void*)base_, size_);
+#endif
+        }
+    }
+
+private:
+    const void* base_ = nullptr;
+    size_t      size_ = 0;
+    bool        owns_ = false;
+    int         blocked_ = 0;
+    const char* blocks_[26] = {nullptr};
+};
+
+bool InitialTable::open(const char* path) {
+#ifdef _WIN32
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 4) { CloseHandle(file); return false; }
+    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!map) return false;
+    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(map);
+    if (!base) return false;
+    base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
+#else
+    int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 4) { ::close(fd); return false; }
+    size_ = (size_t)st.st_size;
+    void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (base == MAP_FAILED) return false;
+    base_ = base; owns_ = true;
+#endif
+    const uint32_t magic = *(const uint32_t*)base_;
+    if (magic != kInitialMagic) return false;
+    const char* p = (const char*)base_ + 4;
+    const char* end = (const char*)base_ + size_;
+    for (int i = 0; i < 26; ++i) {
+        if (p + 2 > end) return false;
+        blocks_[i] = p;
+        uint16_t n = 0;
+        std::memcpy(&n, p, 2);
+        p += 2;
+        for (uint16_t k = 0; k < n; ++k) {
+            if (p + 2 > end) return false;
+            uint16_t len = 0;
+            std::memcpy(&len, p, 2);
+            p += 2;
+            if (p + len + 4 > end) return false;
+            p += len + 4;
+        }
+    }
+    blocked_ = 26;
+    return true;
+}
+
 }  // namespace
 
 struct ImeEngine {
     ime::FstReader fst;
     CandTable cand;
     AbbrevTable abbrev;      /* 简拼索引，缺文件时 valid()=false，功能自动关闭 */
+    InitialTable initial;    /* 首字母单字表，声母整句的单字边，缺失时自动跳过 */
     ime::EmojiIndex emoji;   /* 表情索引，缺 emoji.bin 时 query 恒返回 0 */
     ime::UserTrie user;
     std::string user_path;
@@ -439,6 +544,14 @@ std::string AbbrevPathOf(const char* cand_path) {
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "abbrev.bin";
     return p.substr(0, sep + 1) + "abbrev.bin";
+}
+
+/* 首字母单字表与候选表同目录，固定叫 initial.bin —— 声母整句降级用 */
+std::string InitialPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "initial.bin";
+    return p.substr(0, sep + 1) + "initial.bin";
 }
 
 /* 表情索引与候选表同目录，缺文件时表情功能自动关闭 */
@@ -527,6 +640,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     }
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
+    /* 首字母单字表同样可选：没有 initial.bin 时声母整句只走多字词 */
+    eng->initial.open(InitialPathOf(cand_path).c_str());
     /* 表情索引同样可选，缺失不影响文字输入 */
     eng->emoji.load(EmojiPathOf(cand_path));
     return eng;
@@ -1613,6 +1728,266 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     return true;
 }
 
+/* ============ 声母整句：首字母词格 + beam 搜索 ============ */
+
+const int   kInitMaxSpan   = 12;    /* 一段最多覆盖 12 个声母（= 12 字词） */
+const int   kInitBeam      = 64;    /* 每个字母位置最多保留多少条状态 */
+const int   kInitTopWords  = 8;     /* 每条边最多取几个候选词 */
+const float kInitRecentBonus = 0.35f; /* 最近上屏词加分（与全拼排序一致） */
+
+struct InitEdge {
+    std::string word;
+    float       weight;
+    int         chars;
+};
+
+struct InitState {
+    float       score;
+    std::string word;    /* 该状态最后一个词，用于上下文加分回溯 */
+    int         from;    /* 起点字母位置 */
+    int         parent;  /* 前驱在 dp[from] 中的下标 */
+};
+
+struct DecodedInitials {
+    std::vector<std::string> words;
+    float score;
+};
+
+void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
+                      const std::string& word, float weight, int chars) {
+    if (chars <= 0) return;
+    auto it = merged->find(word);
+    if (it == merged->end() || weight > it->second.weight) {
+        (*merged)[word] = InitEdge{word, weight, chars};
+    }
+}
+
+/* 收集"从 pos 起、跨 span 个字母"的全部候选词。
+   两条来源：
+   1) 纯声母：span 个字母直接查 abbrev.bin；span==1 查 initial.bin 单字表。
+   2) 混打：前缀是完整拼音、后缀是声母（weishenm = wei|shen|m），
+      折成声母键查索引，再用候选自带的拼音校验前缀确实按全拼出现。 */
+void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
+                      std::vector<InitEdge>* out) {
+    std::unordered_map<std::string, InitEdge> merged;
+
+    if (span >= 2) {
+        ImeCandidate buf[16];
+        const int n =
+            ime_query_abbrev(eng, in.substr(pos, span).c_str(), 16, buf);
+        for (int i = 0; i < n; ++i) {
+            const int chars = Utf8CharCount(buf[i].word);
+            /* 字数通常等于字母数；用户按整串输入学过的整句允许不等 */
+            if (chars == span || buf[i].is_user) {
+                ConsiderInitWord(&merged, buf[i].word, buf[i].weight, chars);
+            }
+        }
+    } else if (span == 1 && eng->initial.valid()) {
+        eng->initial.for_each(in[pos], [&](const char* w, uint16_t len, float wt) {
+            ConsiderInitWord(&merged, std::string(w, len), wt, 1);
+        });
+    }
+
+    /* 混打只在"这一段正好吃到输入末尾"时启用。
+       句中间的混拼会凭空多出很多切法（weis 折成 w+s 命中"卫生"），
+       而输入后半段本来就是声母，没人会在句子中间换成全拼。
+       全拼前缀至少两个音节，避免把单个音节当成混拼前缀。 */
+    if (span >= 3 && pos + span == (int)in.size()) {
+        const std::string s = in.substr(pos, span);
+        for (int pre = span - 1; pre >= 1; --pre) {
+            if (span - pre > 5) break;    /* 尾部最多 5 个声母（6 字词） */
+            const std::string prefix = s.substr(0, pre);
+            if (!CanSplitAll(prefix)) continue;
+
+            /* 同一段全拼可能有多种切分（xian = xian 或 xi+an），全试 */
+            std::vector<std::vector<std::string>> cuts;
+            {
+                std::vector<std::string> cur;
+                EnumSplits(prefix, 0, cur, &cuts, 8);
+            }
+            for (const auto& cut : cuts) {
+                if (cut.size() < 2) continue;
+                std::string key;
+                key.reserve(cut.size() + (size_t)(span - pre));
+                for (const auto& sy : cut) key.push_back(sy[0]);
+                key.append(s, (size_t)pre, std::string::npos);
+
+                uint64_t off = 0;
+                if (!eng->abbrev.find(key, &off)) continue;
+                eng->abbrev.for_each(off,
+                    [&](const char* w, uint16_t wlen, float wt,
+                        const char* py, uint16_t pylen) {
+                        /* v1 索引没有拼音字段，无法校验混打 */
+                        if (!py || (int)pylen <= pre) return;
+                        if (std::memcmp(py, prefix.data(), (size_t)pre) != 0) {
+                            return;
+                        }
+                        std::string word(w, wlen);
+                        ConsiderInitWord(&merged, word, wt,
+                                         Utf8CharCount(word));
+                    });
+            }
+        }
+    }
+
+    /* 每条边只留权重最高的若干个，控制 beam 规模 */
+    std::vector<InitEdge> vec;
+    vec.reserve(merged.size());
+    for (auto& kv : merged) vec.push_back(kv.second);
+    const size_t keep = std::min(vec.size(), (size_t)kInitTopWords);
+    std::partial_sort(vec.begin(), vec.begin() + keep, vec.end(),
+                      [](const InitEdge& a, const InitEdge& b) {
+                          if (a.weight != b.weight) return a.weight > b.weight;
+                          return a.word < b.word;
+                      });
+    vec.resize(keep);
+    out->insert(out->end(), vec.begin(), vec.end());
+}
+
+/* 一条边的 unigram 分：词权还原成 log10 词频后套用与全拼整句同一套
+   段成本 / 单字惩罚。abbrev.bin 里的权重是 100*log10(词频) 量级，
+   直接取 log10 会被压成 2~3 的窄区间，导致"拆成更多词"永远占便宜
+   （wsm 会被拆成 我是+没 而不是 为什么）。用户词权重是置顶常数，
+   给一个固定的高词频值，靠上下文/最近用词体现个性。 */
+float InitEdgeScore(const InitEdge& e) {
+    float wl;
+    if (e.weight > 50000.0f) {
+        wl = 8.0f;                       /* 用户学过：压过任何词典组合 */
+    } else {
+        wl = e.weight / 100.0f;          /* 还原 log10(词频) */
+        if (wl > 6.0f) wl = 6.0f;        /* 字典最高频词约 5.5，再高是异常值 */
+    }
+    float uni = wl - kSentSegCost + kSentLenBonus * (e.chars - 1);
+    if (e.chars == 1) {
+        uni -= kSentSinglePen;
+        if (IsCliticChar(e.word)) uni -= kSentCliticPen;
+    } else {
+        const float gate = e.chars == 2 ? kSentLowFreq
+                         : (e.chars == 3 ? kSentLowFreq - 0.5f
+                                         : kSentLowFreq - 0.9f);
+        if (wl < gate) uni -= (gate - wl) * kSentLowPen;
+    }
+    return uni;
+}
+
+/* 声母串 → 最多 max_paths 条完整整句（按分数降序、已去重）。
+   每个字母位置按 beam 宽保留状态，必须完整消耗输入。 */
+bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
+                    std::vector<DecodedInitials>* out) {
+    const int n = (int)input.size();
+    if (n < 2 || n > 24) return false;
+    for (char c : input) {
+        if (c < 'a' || c > 'z') return false;
+    }
+
+    /* 边只跟 (起点, 跨度) 有关，先算好，DP 时直接复用 */
+    std::vector<std::vector<std::vector<InitEdge>>> edges((size_t)n);
+    for (int i = 0; i < n; ++i) {
+        const int max_span = std::min(kInitMaxSpan, n - i);
+        edges[i].resize((size_t)max_span + 1);
+        for (int span = 1; span <= max_span; ++span) {
+            CollectInitEdges(eng, input, i, span, &edges[i][span]);
+        }
+    }
+
+    std::vector<std::vector<InitState>> dp((size_t)n + 1);
+    dp[0].push_back(InitState{0.0f, std::string(), -1, -1});
+
+    for (int i = 0; i < n; ++i) {
+        if (dp[i].empty()) continue;
+        const int max_span = (int)edges[i].size() - 1;
+        for (int span = 1; span <= max_span; ++span) {
+            const std::vector<InitEdge>& es = edges[i][span];
+            if (es.empty()) continue;
+            const int j = i + span;
+            std::vector<InitState>& next = dp[j];
+            for (size_t si = 0; si < dp[i].size(); ++si) {
+                const InitState& st = dp[i][si];
+                for (const InitEdge& e : es) {
+                    float sc = st.score + InitEdgeScore(e);
+                    if (!st.word.empty()) {
+                        sc += ContextBonus(eng, st.word, e.word);
+                    }
+                    for (const auto& r : eng->recent_words) {
+                        if (r == e.word) { sc += kInitRecentBonus; break; }
+                    }
+                    next.push_back(InitState{sc, e.word, i, (int)si});
+                }
+            }
+            if ((int)next.size() > kInitBeam) {
+                std::partial_sort(next.begin(), next.begin() + kInitBeam,
+                                  next.end(),
+                                  [](const InitState& a, const InitState& b) {
+                                      return a.score > b.score;
+                                  });
+                next.resize(kInitBeam);
+            }
+        }
+    }
+
+    if (dp[n].empty()) return false;
+
+    std::vector<std::pair<float, int>> ends;
+    ends.reserve(dp[n].size());
+    for (int k = 0; k < (int)dp[n].size(); ++k) {
+        ends.push_back(std::make_pair(dp[n][k].score, k));
+    }
+    std::sort(ends.begin(), ends.end(),
+              [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
+                  return a.first > b.first;
+              });
+    if (ends.size() > 64) ends.resize(64);
+
+    std::vector<DecodedInitials> cands;
+    std::unordered_map<std::string, size_t> seen;
+    for (const auto& ep : ends) {
+        std::vector<std::string> rev;
+        int pos = n, idx = ep.second;
+        bool ok = true;
+        while (pos > 0) {
+            if (idx < 0 || idx >= (int)dp[pos].size()) { ok = false; break; }
+            const InitState& st = dp[pos][idx];
+            if (st.from < 0 || st.from >= pos) { ok = false; break; }
+            rev.push_back(st.word);
+            pos = st.from;
+            idx = st.parent;
+            if (rev.size() > 64) { ok = false; break; }
+        }
+        if (!ok || pos != 0 || rev.empty()) continue;
+        std::reverse(rev.begin(), rev.end());
+
+        std::string joined;
+        for (const auto& w : rev) joined += w;
+        if (Utf8CharCount(joined) < 2) continue;
+
+        auto it = seen.find(joined);
+        if (it != seen.end()) {
+            if (ep.first > cands[it->second].score) {
+                cands[it->second] = DecodedInitials{rev, ep.first};
+            }
+            continue;
+        }
+        seen.emplace(joined, cands.size());
+        cands.push_back(DecodedInitials{rev, ep.first});
+    }
+    if (cands.empty()) return false;
+
+    std::sort(cands.begin(), cands.end(),
+              [](const DecodedInitials& a, const DecodedInitials& b) {
+                  return a.score > b.score;
+              });
+    /* 明显更差的切法不给：候选窗里塞满硬凑的病句只会干扰选择 */
+    size_t keep = 1;
+    while (keep < cands.size() &&
+           cands[0].score - cands[keep].score <= kSentAltMargin) {
+        ++keep;
+    }
+    cands.resize(keep);
+    if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize(max_paths);
+    out->swap(cands);
+    return true;
+}
+
 }  // namespace
 
 IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
@@ -1648,6 +2023,85 @@ IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
         if (++n >= max_results) break;
     }
     return n;
+}
+
+IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
+                                      int max_results, ImeCandidate* out) {
+    if (!eng || !initials || !out || max_results <= 0) return 0;
+    const std::string key(initials);
+    std::vector<DecodedInitials> cands;
+    if (!DecodeInitials(eng, key, max_results, &cands)) return 0;
+
+    int n = 0;
+    for (const auto& c : cands) {
+        std::string joined;
+        for (const auto& w : c.words) joined += w;
+        if (joined.size() >= sizeof(out[0].word)) continue;
+        std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
+        out[n].word[sizeof(out[n].word) - 1] = '\0';
+        out[n].weight = c.score;
+        out[n].is_user = 0;
+        out[n].pinyin_len = (int)key.size();   /* 选中即吃掉整串 */
+        if (++n >= max_results) break;
+    }
+    return n;
+}
+
+IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
+                                       const char* sentence, float delta) {
+    if (!eng || !initials || !sentence || delta <= 0) return;
+    const std::string key(initials);
+    const std::string target(sentence);
+    if (target.empty()) return;
+
+    std::vector<DecodedInitials> cands;
+    if (DecodeInitials(eng, key, 8, &cands)) {
+        for (const auto& c : cands) {
+            std::string joined;
+            for (const auto& w : c.words) joined += w;
+            if (joined != target) continue;
+
+            /* 整句以声母串为键记进用户词库：下次同样的输入直接置顶。
+               字数超过 12 的太长，只学 bigram，不塞进用户词库。 */
+            const int chars = Utf8CharCount(target);
+            if (chars >= 1 && chars <= 12 && WordFitsPinyinLearn(key, target)) {
+                eng->user.Add(key, target, delta);
+            }
+
+            /* 最近用词：按顺序压栈，最后一个词留在队首（最新） */
+            for (const auto& w : c.words) {
+                eng->recent_words.push_front(w);
+            }
+            while (eng->recent_words.size() > 20) eng->recent_words.pop_back();
+
+            /* 逐词记 bigram，与全拼整句上屏走同一套落盘逻辑 */
+            std::FILE* fp = nullptr;
+            if (eng->has_bigram_path) {
+                for (const auto& cur : c.words) {
+                    if (!eng->last_word.empty() && eng->last_word != cur &&
+                        cur.size() < 32 && eng->last_word.size() < 32) {
+                        const std::string bk = eng->last_word + '\x01' + cur;
+                        float& cnt = eng->bigram[bk];
+                        cnt += delta;
+                        if (!fp) fp = std::fopen(eng->bigram_path.c_str(), "ab");
+                        if (fp) {
+                            std::fprintf(fp, "%s\t%s\t%.0f\n",
+                                         eng->last_word.c_str(), cur.c_str(),
+                                         (double)cnt);
+                        }
+                    }
+                    eng->last_word = cur;
+                }
+            } else if (!c.words.empty()) {
+                eng->last_word = c.words.back();
+            }
+            if (fp) std::fclose(fp);
+            return;
+        }
+    }
+
+    /* 解不出这条路径（候选被改过/输入已变）：退回普通学词 */
+    ime_learn(eng, initials, sentence, delta);
 }
 
 IME_API int ime_split_syllables(const char* pinyin,

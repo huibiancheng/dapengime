@@ -1,10 +1,11 @@
 {
   "version": "0.1.0",
-  "generated_at": "2026-11-30",
+  "generated_at": "2026-12-01",
   "note": "运行时词库产物；仅在源料或生成工具变化时重建，日常构建直接复用",
   "generator": {
     "dict": "tools/build_dict_v2.py",
     "abbrev": "tools/build_abbrev.py",
+    "initial": "tools/build_initial.py",
     "bigram": "tools/build_bigram.py"
   },
   "files": {
@@ -23,6 +24,10 @@
     "abbrev.bin": {
       "size": 16543276,
       "sha256": "c617c3d3ea6792bbc9dfbdd8f1d8c72732835a69c170b53a50663e65b811b4a0"
+    },
+    "initial.bin": {
+      "size": 12782,
+      "sha256": "e549149a42e6f4b0a65a30dc60fc65fc2d62b9f95ff5371ced6e5ebaf8acda5c"
     },
     "bigram_seed.bin": {
       "size": 2845188,

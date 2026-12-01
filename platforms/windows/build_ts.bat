@@ -72,6 +72,7 @@ copy /Y "%ROOT%\data\base.fst"       "%PKG%\base.fst"       >nul
 copy /Y "%ROOT%\data\keys.bin"       "%PKG%\keys.bin"       >nul
 copy /Y "%ROOT%\data\candidates.bin" "%PKG%\candidates.bin" >nul
 if exist "%ROOT%\data\abbrev.bin" copy /Y "%ROOT%\data\abbrev.bin" "%PKG%\abbrev.bin" >nul
+if exist "%ROOT%\data\initial.bin" copy /Y "%ROOT%\data\initial.bin" "%PKG%\initial.bin" >nul
 rem Ship precompiled seed (.bin): mmap at startup, ime_open 0.3 ms vs 42 ms text parse
 if exist "%ROOT%\data\bigram_seed.bin" copy /Y "%ROOT%\data\bigram_seed.bin" "%PKG%\bigram_seed.bin" >nul
 if exist "%ROOT%\data\bigram_seed.bin" if exist "%PKG%\bigram_seed.txt" del "%PKG%\bigram_seed.txt" >nul

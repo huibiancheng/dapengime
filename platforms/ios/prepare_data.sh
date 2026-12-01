@@ -15,7 +15,7 @@ DEST="$HERE/Resources/Data"
 
 FILES=(base.fst keys.bin candidates.bin emoji.bin)
 if [ "${1:-}" = "--full" ]; then
-    FILES+=(abbrev.bin bigram_seed.bin)
+    FILES+=(abbrev.bin initial.bin bigram_seed.bin)
 fi
 
 for f in "${FILES[@]}"; do

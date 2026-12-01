@@ -524,9 +524,14 @@ final class KeyboardViewController: UIInputViewController {
         let candidate = candidates[index]
 
         if !emojiMode && !englishMode && candidate.pinyinLength >= 0 && !buffer.isEmpty {
-            let consume = min(candidate.pinyinLength, buffer.count)
-            if consume > 0 {
-                engine.learn(pinyin: String(buffer.prefix(consume)), word: candidate.text)
+            if candidate.fromAbbrevSentence {
+                /* 声母整句：走专用接口，按解出的词序列记 bigram */
+                engine.learnAbbrevSentence(buffer, sentence: candidate.text)
+            } else {
+                let consume = min(candidate.pinyinLength, buffer.count)
+                if consume > 0 {
+                    engine.learn(pinyin: String(buffer.prefix(consume)), word: candidate.text)
+                }
             }
         }
 
