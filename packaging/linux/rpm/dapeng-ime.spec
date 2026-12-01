@@ -1,5 +1,9 @@
+# 这不是发行版官方包，不需要 debuginfo 子包；
+# 关掉它还能避免 Debian 的 rpm 缺少 eu-strip 时构建失败。
+%global debug_package %{nil}
+
 Name:           dapeng-ime
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Dapeng Pinyin input method engine for IBus
 License:        BSD-3-Clause
@@ -35,7 +39,7 @@ sed -e "s|@EXEC@|%{_libexecdir}/ibus-engine-dapeng|g" \
     platforms/linux/ibus/dapeng.xml.in \
     > %{buildroot}%{_datadir}/ibus/component/dapeng.xml
 mkdir -p %{buildroot}%{_datadir}/dapengime
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     install -m644 "data/$f" "%{buildroot}%{_datadir}/dapengime/$f"
 done
 
