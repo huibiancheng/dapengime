@@ -395,6 +395,7 @@ static void TestAbbrevSentence(ImeEngine* e) {
         {"weishenm",    "为什么"},        /* 混打：weishen + m */
         {"zhongguorm",  "中国人民"},      /* 混打：zhongguo + rm */
         {"pingpq",      "乒乓球"},        /* 混打：单音节全拼前缀 ping + pq */
+        {"yingwd",      "英伟达"},        /* 混打：ying + wd（Windows 上曾完全不出） */
         {"zhrmghg",     "中华人民共和国"}, /* 整串正好是长词全部声母：整词优先 */
         {"zgrmjfj",     "中国人民解放军"},
     };
@@ -408,8 +409,22 @@ static void TestAbbrevSentence(ImeEngine* e) {
         auto v = AbbrevSentence(e, "wsm", 3);
         Check(!v.empty() && v[0].pinyin_len == 3,
               "声母整句 pinyin_len=整串长度", Dump(v, 3));
+    }
+    {
+        /* nhma 没有整词命中（你好 + 敏感），仍保留备选 */
+        auto v = AbbrevSentence(e, "nhma", 3);
         Check(v.size() >= 2 && v[1].weight <= v[0].weight + 1e-4f,
-              "声母整句权重非递增", Dump(v, 3));
+              "声母整句权重非递增（多段输入仍给备选）", Dump(v, 3));
+    }
+    {
+        /* 整串恰好是一个词时，不许再拼「词典里没有的串」：rmjfj 只有
+           人民解放军，不能再冒出 人们 + 解放军 拼出来的 人们解放军 */
+        auto v = AbbrevSentence(e, "rmjfj", 3);
+        Check(v.size() == 1 && std::strcmp(v[0].word, "人民解放军") == 0,
+              "整词命中时不再给拼凑的备选（rmjfj）", Dump(v, 3));
+        auto wm = AbbrevSentence(e, "wm", 4);
+        Check(Find(wm, "我们") == 0 && Find(wm, "完美") >= 0,
+              "多个整词都保留（wm：我们 / 完美）", Dump(wm, 4));
     }
 
     /* 守卫：非纯小写、长度越界都返回 0 */
@@ -430,6 +445,84 @@ static void TestAbbrevSentence(ImeEngine* e) {
           "声母整句 长度>24 返回 0");
     Check(AbbrevSentence(e, "wsm", 1).size() == 1,
           "声母整句 max_results=1 只返回 1 条");
+}
+
+/* ------------------------------------------------------------------ */
+/* 6b. 整词命中：候选只能是词典里真有的词                              */
+/* ------------------------------------------------------------------ */
+
+/* 用户原话：「既然 rmjfj 能完美匹配到词典里的词，为什么还要再出一个
+   词典里没有的？这不和逻辑。」
+   症状：rmjfj 第一位是 人民解放军，后面还跟着 人们解放军 —— 词库里
+   没有这个词，是解码器把 人们 + 解放军 两段临时粘起来的。根因是
+   DecodeInitials 的裁剪逻辑写了「至少保留 2 条备选」，不管整串是不是
+   已经被一个词吃干净。
+
+   规则（改回去就会红）：
+     整串恰好等于某个词的完整声母时，每条候选都必须是「key 正好等于
+     输入、字数等于字母数」的词典词 —— 拼接出来的句子一条都不许有。
+   反向也守住：没有整词命中的输入（nhma、jintiantq）仍要给多段备选，
+   不能矫枉过正变成只认整词。 */
+static void TestWholeWordOnly(ImeEngine* e) {
+    Section("整词命中：候选必须是词典词，不许拼凑");
+
+    /* 最后一条是这次的原样本，单列出来最直观 */
+    Check(Find(AbbrevSentence(e, "rmjfj", 4), "人们解放军") < 0,
+          "rmjfj 不再冒出拼接的「人们解放军」",
+          Dump(AbbrevSentence(e, "rmjfj", 4), 4));
+
+    const char* whole_inputs[] = {
+        "rmjfj",     /* 人民解放军 */
+        "zgrmjfj",   /* 中国人民解放军 */
+        "zgrm",      /* 中国人民 */
+        "wsm",       /* 为什么 */
+        "zhrmghg",   /* 中华人民共和国 */
+        "wm",        /* 我们 / 文明 / 完美 / 外面，全部是整词 */
+    };
+    for (const char* in : whole_inputs) {
+        const int letters = (int)std::strlen(in);
+        auto v = AbbrevSentence(e, in, 4);
+        Check(!v.empty(), std::string("整词输入 ") + in + " 有候选", Dump(v, 4));
+        if (v.empty()) continue;
+
+        /* 词典里 key 恰好等于这串声母、且字数等于字母数的词 */
+        std::set<std::string> dict;
+        ImeCandidate buf[32];
+        const int dn = ime_query_abbrev(e, in, 32, buf);
+        for (int i = 0; i < dn; ++i) {
+            if (CountChars(buf[i].word) == letters) dict.insert(buf[i].word);
+        }
+        std::string dict_list;
+        for (const auto& w : dict) dict_list += (dict_list.empty() ? "" : "/") + w;
+        Check(!dict.empty(), std::string("词库里存在 ") + in + " 的整词", dict_list);
+
+        for (const auto& c : v) {
+            Check(dict.count(c.word) == 1,
+                  std::string("整词输入 ") + in + " 的候选「" + c.word +
+                      "」是词典词（不是拼接出来的）",
+                  "词典整词=" + dict_list);
+            Check(CountChars(c.word) == letters && c.pinyin_len == letters,
+                  std::string("整词输入 ") + in + " 的候选「" + c.word +
+                      "」吃满整串（字数=字母数，pinyin_len 也是）",
+                  Dump(v, 4));
+        }
+    }
+
+    /* 整串是一个词时，排序第一位必须也是整词（词库里没有的串不许当首选） */
+    {
+        auto v = AbbrevSentence(e, "zgrmjfj", 4);
+        Check(!v.empty() && std::strcmp(v[0].word, "中国人民解放军") == 0,
+              "zgrmjfj 首位=中国人民解放军", Dump(v, 4));
+    }
+
+    /* 反向守卫：没有整词命中的输入，多段备选必须还在
+       （nhma 没有整词、wsmz 也没有；这种输入本来就该靠解码器拼句子） */
+    const char* multi_inputs[] = {"nhma", "wsmz"};
+    for (const char* in : multi_inputs) {
+        auto v = AbbrevSentence(e, in, 4);
+        Check(v.size() >= 2,
+              std::string("无整词命中时仍给多段备选：") + in, Dump(v, 4));
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -943,6 +1036,7 @@ int main(int argc, char** argv) {
         TestCorrect(eng.e);
         TestAbbrevMix(eng.e);
         TestAbbrevSentence(eng.e);
+        TestWholeWordOnly(eng.e);
         TestSentence(eng.e);
         TestEmoji(eng.e);
         LearnAll(eng.e);
