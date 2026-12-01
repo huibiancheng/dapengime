@@ -34,7 +34,7 @@ from collections import defaultdict
 MAGIC = 0x32424241        # 'ABB2'（v1 是 'ABBR'，无 py 字段）
 MAX_PER_KEY = 64          # 每键候选上限：2 字母键歧义极大，全留没意义
 MIN_WORD_LEN = 2          # 单字不做简拼（一个字母要打什么？）
-MAX_WORD_LEN = 6
+MAX_WORD_LEN = 6          # 超过 6 字的长词由 extend_abbrev.py 追加，避免重排旧权重
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

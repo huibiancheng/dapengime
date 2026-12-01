@@ -132,17 +132,6 @@ void commitText(IBusEngine *engine, const std::string &text) {
     ibus_engine_commit_text(engine, ibus_text_new_from_string(text.c_str()));
 }
 
-/* UTF-8 字数：判断候选是不是单字（声母整句的触发条件之一） */
-int utf8CharCount(const std::string &s) {
-    int n = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xC0) != 0x80) {
-            ++n;
-        }
-    }
-    return n;
-}
-
 void refresh(DapengEngine *self) {
     IBusEngine *engine = IBUS_ENGINE(self);
     EngineState *st = self->state;
@@ -192,8 +181,9 @@ void refresh(DapengEngine *self) {
         n = static_cast<int>(st->cands.size());
     }
 
-    /* 声母整句：整串是纯小写字母，且词组候选为空或只有单字时，按首字母
-       解出一句话（wsm → 为什么）。全拼正常出词时不会进这里。 */
+    /* 声母整句：整串是纯小写字母就尝试（wsm → 为什么）。
+       合法全拼由 core 的 CanSplitAll 守卫返回 0，这里不必先看候选是不是单字；
+       否则 pingpq 会被模糊候选「平铺」挡住，永远轮不到乒乓球。 */
     st->abbrev_input.clear();
     st->abbrev_words.clear();
     if (!st->emoji && st->buffer.size() >= 3 && st->buffer.size() <= 24) {
@@ -204,15 +194,7 @@ void refresh(DapengEngine *self) {
                 break;
             }
         }
-        bool heads_single = true;
-        const int heads = std::min<int>(3, static_cast<int>(st->cands.size()));
-        for (int i = 0; i < heads; ++i) {
-            if (utf8CharCount(st->cands[i].word) != 1) {
-                heads_single = false;
-                break;
-            }
-        }
-        if (letters && (st->cands.empty() || heads_single)) {
+        if (letters) {
             ImeCandidate ab[3];
             const int an = ime_query_abbrev_sentence(
                 g_engine, st->buffer.c_str(), 3, ab);

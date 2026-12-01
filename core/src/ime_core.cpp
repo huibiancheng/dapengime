@@ -763,7 +763,7 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
                              int max_results, ImeCandidate* out) {
     if (!eng || !abbrev || !out || max_results <= 0) return 0;
     std::string key(abbrev);
-    if (key.size() < 2 || key.size() > 12) return 0;
+    if (key.size() < 2 || key.size() > 20) return 0;
     for (char c : key) {
         if (c < 'a' || c > 'z') return 0;   /* 简拼只认纯小写声母串 */
     }
@@ -967,7 +967,7 @@ static bool SplitUnits(const std::string& pinyin, std::vector<std::string>& part
 /* 分阶段候选的规模上限。拼音最长 32 字符，单位数不会超过它；
    单段最多长到 6 个字（成语 4 字，够覆盖绝大多数常用词）。 */
 static const int kNunitMax = 32;
-static const int kMaxSegChars = 6;
+static const int kMaxSegChars = 20;   /* 单个词最多 20 字（长专名要能整词命中） */
 
 /* 单位是否是完整音节。SplitUnits 会把未打完的尾巴留成半音节
    （went → wen|t，hello → he|llo），这类单位不能直接当拼音键查。 */
@@ -1293,7 +1293,7 @@ const int   kSentTopW     = 24;      /* 每个区间最多取几条词 */
 const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
 const int   kSentStates   = 20;      /* 每个位置最多保留几个状态 */
 const int   kSentPerWord  = 2;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
-const int   kSentMaxChars = 6;       /* 单个词最多 6 字 */
+const int   kSentMaxChars = 20;      /* 单个词最多 20 字（与短语 DP 一致） */
 /* 备选断句的分数门槛：比最优差超过这个分数就不给。
    差 2 分以上基本是"硬凑出来的另一种切法"——jintianbangnizuodianshenme
    的最优是「今天帮你做点什么」，第二名「今天帮你做的按什么」差 2.04，
@@ -1854,7 +1854,10 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
 
 /* ============ 声母整句：首字母词格 + beam 搜索 ============ */
 
-const int   kInitMaxSpan   = 12;    /* 一段最多覆盖 12 个声母（= 12 字词） */
+const int   kInitMaxSpan   = 20;    /* 一段最多覆盖 20 个声母（= 20 字词） */
+const float kInitWholeBonus = 15.0f; /* 整串正好等于某词全部声母：整词必须压过任何拆法 */
+const int   kInitWholeMinSpan = 5;  /* 至少 5 个声母才启用整词优先（wsm 这种短串本来就能比出来） */
+const float kInitSinglePen  = 2.0f; /* 声母整句里的单字惩罚：7 个高频单字不能加过 7 字词 */
 const int   kInitBeam      = 64;    /* 每个字母位置最多保留多少条状态 */
 const int   kInitTopWords  = 8;     /* 每条边最多取几个候选词 */
 const float kInitRecentBonus = 0.35f; /* 最近上屏词加分（与全拼排序一致） */
@@ -1912,14 +1915,14 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
         });
     }
 
-    /* 混打只在"这一段正好吃到输入末尾"时启用。
-       句中间的混拼会凭空多出很多切法（weis 折成 w+s 命中"卫生"），
-       而输入后半段本来就是声母，没人会在句子中间换成全拼。
-       全拼前缀至少两个音节，避免把单个音节当成混拼前缀。 */
+    /* 混打只在"这一段正好吃到输入末尾"时启用：句中间的混拼会凭空多出
+       很多切法，而输入后半段本来就是声母，没人会在句子中间换成全拼。
+       前缀允许只有一个完整音节（pingpq = ping + p + q → 乒乓球），
+       后面仍用整词拼音校验前缀原样匹配，乱拼不会命中。 */
     if (span >= 3 && pos + span == (int)in.size()) {
         const std::string s = in.substr(pos, span);
         for (int pre = span - 1; pre >= 1; --pre) {
-            if (span - pre > 5) break;    /* 尾部最多 5 个声母（6 字词） */
+            if (span - pre > kInitMaxSpan - 1) break;  /* 尾部长词也要能混打 */
             const std::string prefix = s.substr(0, pre);
             if (!CanSplitAll(prefix)) continue;
 
@@ -1930,7 +1933,6 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
                 EnumSplits(prefix, 0, cur, &cuts, 8);
             }
             for (const auto& cut : cuts) {
-                if (cut.size() < 2) continue;
                 std::string key;
                 key.reserve(cut.size() + (size_t)(span - pre));
                 for (const auto& sy : cut) key.push_back(sy[0]);
@@ -1983,7 +1985,7 @@ float InitEdgeScore(const InitEdge& e) {
     }
     float uni = wl - kSentSegCost + kSentLenBonus * (e.chars - 1);
     if (e.chars == 1) {
-        uni -= kSentSinglePen;
+        uni -= kInitSinglePen;
         if (IsCliticChar(e.word)) uni -= kSentCliticPen;
     } else {
         const float gate = e.chars == 2 ? kSentLowFreq
@@ -2029,6 +2031,11 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
                 const InitState& st = dp[i][si];
                 for (const InitEdge& e : es) {
                     float sc = st.score + InitEdgeScore(e);
+                    /* 整串正好是某个词的全部声母（zhrmghg = 中华人民共和国）：
+                       5 个声母以上才加，避免 wsm 这类短串把其他同音候选挤没。 */
+                    if (i == 0 && span == n && n >= kInitWholeMinSpan) {
+                        sc += kInitWholeBonus;
+                    }
                     if (!st.word.empty()) {
                         sc += ContextBonus(eng, st.word, e.word);
                     }
@@ -2153,14 +2160,50 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
                                       int max_results, ImeCandidate* out) {
     if (!eng || !initials || !out || max_results <= 0) return 0;
     const std::string key(initials);
+    /* 整串本身就是合法拼音（dao / nihao）时，说明用户在打全拼：
+       交给全拼路径，不能拆成 da|o 冒出"蛋糕偶"这类声母整句候选。
+       混拼（ime_query_mix）也有同一条守卫。 */
+    if (CanSplitAll(key)) return 0;
     std::vector<DecodedInitials> cands;
     if (!DecodeInitials(eng, key, max_results, &cands)) return 0;
 
+    /* 整串正好等于某个词的完整声母（rsqhlyx = 人似秋鸿来有信）：
+       整词直接置顶。否则罕见长词会被「人生+强化+了+一些」这种高频
+       拆法的分数压下去——它们的字频加起来永远比长词高。 */
+    std::vector<std::pair<std::string, float>> whole;
+    uint64_t off = 0;
+    if (eng->abbrev.find(key, &off)) {
+        eng->abbrev.for_each(off, [&](const char* w, uint16_t len, float wt,
+                                      const char*, uint16_t) {
+            std::string word(w, len);
+            if (Utf8CharCount(word) == (int)key.size()) whole.emplace_back(word, wt);
+        });
+        std::sort(whole.begin(), whole.end(),
+                  [](const std::pair<std::string, float>& a,
+                     const std::pair<std::string, float>& b) {
+                      return a.second > b.second;
+                  });
+    }
+
     int n = 0;
+    std::unordered_set<std::string> emitted;
+    for (const auto& item : whole) {
+        const std::string& w = item.first;
+        if (!emitted.insert(w).second) continue;
+        if (w.size() >= sizeof(out[0].word)) continue;
+        std::strncpy(out[n].word, w.c_str(), sizeof(out[n].word) - 1);
+        out[n].word[sizeof(out[n].word) - 1] = '\0';
+        out[n].weight = 99.0f;
+        out[n].is_user = 0;
+        out[n].pinyin_len = (int)key.size();
+        emitted.insert(w);
+        if (++n >= max_results) return n;
+    }
     for (const auto& c : cands) {
         std::string joined;
         for (const auto& w : c.words) joined += w;
         if (joined.size() >= sizeof(out[0].word)) continue;
+        if (emitted.count(joined)) continue;
         std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
         out[n].word[sizeof(out[n].word) - 1] = '\0';
         out[n].weight = c.score;
