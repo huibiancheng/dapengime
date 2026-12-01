@@ -1,0 +1,55 @@
+name: DapengIME
+
+options:
+  bundleIdPrefix: org.dapeng
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  DapengIME:
+    type: application
+    platform: iOS
+    sources:
+      - path: HostApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dapeng.inputmethod
+        INFOPLIST_FILE: HostApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: HostApp/DapengIME.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: DapengKeyboard
+        embed: true
+
+  DapengKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DapengKeyboard
+      - path: Shared
+      - path: ../../core/src
+        name: core
+      - path: Resources/Data
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dapeng.inputmethod.keyboard
+        INFOPLIST_FILE: DapengKeyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DapengKeyboard/DapengKeyboard.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: DapengKeyboard/DapengKeyboard-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/../../core/include
+          - $(SRCROOT)/Shared
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES

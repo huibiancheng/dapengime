@@ -37,3 +37,10 @@ platforms/linux/ibus/build/
 
 # macOS 构建产物
 platforms/macos/build/
+
+# iOS 构建产物与本地词库副本（词库由 prepare_data.sh 生成）
+platforms/ios/Resources/Data/*
+!platforms/ios/Resources/Data/.gitkeep
+platforms/ios/*.xcodeproj
+platforms/ios/build/
+platforms/ios/DerivedData/
