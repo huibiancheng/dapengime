@@ -195,6 +195,12 @@ ime/
 │   ├── dapeng.xml.in           # IBus 组件描述（引擎名 dapeng）
 │   └── build.sh                # 构建并安装到 ~/.local（无需 root）
 │
+├── platforms/macos/
+│   ├── src/DapengInputController.mm  # IMK 输入控制器：拼音 buffer / 候选 / 上屏
+│   ├── Resources/Info.plist          # IMK 组件声明
+│   ├── build.sh                      # 构建 DapengIME.app
+│   └── install.sh                    # 安装到 ~/Library/Input Methods
+│
 └── apps/settings/              # Flutter 设置页（Windows/Linux/macOS/Android/iOS）
     ├── lib/src/config.dart     # 配置模型（与 ime_config.cpp 逐字段对应）
     ├── lib/src/config_store.dart  # 路径推导 + JSON 读写
@@ -617,6 +623,7 @@ TSF 外壳已实现：
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |
 | Linux IBus 引擎 | ✅ 已实现，GTK3 实测中文上屏 / 数字选词 / 零延迟整词 |
+| macOS IMK 外壳 | 🚧 源码与构建脚本已提供，待 macOS 真机编译验证 |
 | Windows 托盘菜单 | ✅ 独立进程 + 图标常驻可见区 + 开机自启 |
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
@@ -629,6 +636,7 @@ TSF 外壳已实现：
 | Windows | TSF in-proc COM DLL | C ABI 直接链接 |
 | Linux | IBus engine | C ABI 静态链接 |
 | Android | InputMethodService | JNI 加载 .so |
+| macOS | InputMethodKit 输入法 | C ABI 静态链接（源码已提供，待编译验证） |
 | iOS | 键盘扩展 + App Group | C ABI / `@_silgen_name` |
 
 配置层已经跨平台：`core/src/ime_config.cpp` 负责路径与解析，Flutter 设置页一套代码覆盖五端，

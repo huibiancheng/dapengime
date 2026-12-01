@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleExecutable</key>
+  <string>DapengIME</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.dapeng.inputmethod</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>DapengIME</string>
+  <key>CFBundleDisplayName</key>
+  <string>大鹏输入法</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSBackgroundOnly</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>InputMethodConnectionName</key>
+  <string>org.dapeng.inputmethod_Connection</string>
+  <key>InputMethodServerControllerClass</key>
+  <string>DapengInputController</string>
+  <key>tsInputMethodCharacterRepertoireKey</key>
+  <array>
+    <string>Latn</string>
+  </array>
+  <key>ComponentInputModeDict</key>
+  <dict>
+    <key>tsInputModeListKey</key>
+    <array>
+      <dict>
+        <key>tsInputModeKey</key>
+        <string>org.dapeng.inputmethod.pinyin</string>
+        <key>TISInputSourceID</key>
+        <string>org.dapeng.inputmethod.pinyin</string>
+        <key>TISIntendedLanguage</key>
+        <string>zh-Hans</string>
+        <key>tsInputModePrimaryInScriptKey</key>
+        <true/>
+        <key>tsInputModeCharacterRepertoireKey</key>
+        <array>
+          <string>Latn</string>
+        </array>
+      </dict>
+    </array>
+  </dict>
+</dict>
+</plist>
