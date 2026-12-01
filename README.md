@@ -568,7 +568,8 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 ### 回归测试
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
-断言（单引号切分、拼错纠正、候选层次、学词校验、老词库过滤、整句组句，共 60 条）：
+断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
+接口参数契约，共 119 条）：
 
 ```bash
 test/run_tests.bat          # Windows：编译到 build/ 后直接跑

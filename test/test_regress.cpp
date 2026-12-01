@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -129,6 +130,20 @@ static std::vector<ImeCandidate> Phrase(ImeEngine* e, const char* py, int max = 
 static std::vector<ImeCandidate> Sentence(ImeEngine* e, const char* py, int max = 4) {
     std::vector<ImeCandidate> v((size_t)max);
     int n = ime_query_sentence(e, py, max, v.data());
+    v.resize(n > 0 ? (size_t)n : 0);
+    return v;
+}
+
+static std::vector<ImeCandidate> Exact(ImeEngine* e, const char* py, int max = 16) {
+    std::vector<ImeCandidate> v((size_t)max);
+    int n = ime_query(e, py, IME_QUERY_EXACT, 0, max, v.data());
+    v.resize(n > 0 ? (size_t)n : 0);
+    return v;
+}
+
+static std::vector<ImeCandidate> Prefix(ImeEngine* e, const char* py, int max = 32) {
+    std::vector<ImeCandidate> v((size_t)max);
+    int n = ime_query(e, py, IME_QUERY_PREFIX, 0, max, v.data());
     v.resize(n > 0 ? (size_t)n : 0);
     return v;
 }
@@ -486,6 +501,235 @@ static void TestEmoji(ImeEngine* e) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 9. 基础接口契约                                                     */
+/* ------------------------------------------------------------------ */
+
+static void TestApiContract(ImeEngine* e, const std::string& data) {
+    Section("基础接口契约（空参数 / 上限 / 打开失败）");
+
+    ImeCandidate buf[8];
+
+    Check(ime_query(nullptr, "de", IME_QUERY_EXACT, 0, 8, buf) == 0,
+          "ime_query(NULL 引擎) = 0");
+    Check(ime_query(e, nullptr, IME_QUERY_EXACT, 0, 8, buf) == 0,
+          "ime_query(NULL 拼音) = 0");
+    Check(ime_query(e, "de", IME_QUERY_EXACT, 0, 8, nullptr) == 0,
+          "ime_query(NULL 输出) = 0");
+    Check(ime_query(e, "de", IME_QUERY_EXACT, 0, 0, buf) == 0,
+          "ime_query(max_results=0) = 0");
+    Check(ime_query(e, "", IME_QUERY_EXACT, 0, 8, buf) == 0,
+          "ime_query(空拼音) = 0");
+
+    Check(ime_query_phrase(nullptr, "nihao", 8, buf) == 0,
+          "ime_query_phrase(NULL 引擎) = 0");
+    Check(ime_query_phrase(e, "", 8, buf) == 0, "phrase 空串 = 0");
+    Check(ime_query_phrase(e, "!!", 8, buf) == 0, "phrase 非字母 = 0");
+    Check(ime_query_phrase(e, "123", 8, buf) == 0, "phrase 纯数字 = 0");
+    Check(ime_query_phrase(e, "nihao", 1, buf) == 1, "phrase max_results=1 生效");
+
+    Check(ime_query_sentence(e, "jintiantianqi", 1, buf) == 1,
+          "sentence max_results=1 生效");
+
+    Check(ime_query_abbrev(e, "Nh", 8, buf) == 0, "abbrev 大写 = 0");
+    Check(ime_query_abbrev(e, "n", 8, buf) == 0, "abbrev 单字母 = 0");
+    Check(ime_query_abbrev(e, "nh", 1, buf) == 1, "abbrev max_results=1 生效");
+
+    Check(ime_query_emoji(e, "", 8, buf) == 0, "emoji 空串 = 0");
+    Check(ime_query_emoji(e, "zzzzzzzz", 8, buf) == 0, "emoji 无关键词 = 0");
+    Check(ime_query_emoji(e, "meigui", 1, buf) == 1, "emoji max_results=1 生效");
+
+    char syl[8][32];
+    Check(ime_split_syllables("", syl, 8) == 0, "split 空串 = 0");
+    Check(ime_split_syllables("'", syl, 8) == 0, "split 只有分隔符 = 0");
+    Check(ime_split_syllables(nullptr, syl, 8) == 0, "split NULL = 0");
+    const int sn = ime_split_syllables("zhongguorenmin", syl, 2);
+    Check(sn == 2 && std::strcmp(syl[0], "zhong") == 0 &&
+              std::strcmp(syl[1], "guo") == 0,
+          "split 容量上限生效（只切前 2 个）", "n=" + std::to_string(sn));
+
+    /* 坏路径必须明确失败，而不是返回半残引擎 */
+    ImeEngine* bad = ime_open((data + "/no-such-base.fst").c_str(),
+                              (data + "/no-such-keys.bin").c_str(),
+                              (data + "/no-such-candidates.bin").c_str(), nullptr);
+    Check(bad == nullptr, "ime_open 坏路径 = NULL");
+    Check(ime_last_error()[0] != '\0', "ime_open 失败留下错误信息",
+          std::string("err='") + ime_last_error() + "'");
+    if (bad) ime_close(bad);
+    ime_close(nullptr);
+    Check(true, "ime_close(NULL) 不崩溃");
+}
+
+/* ------------------------------------------------------------------ */
+/* 10. 排序：权重 / 精确优先 / 分层 / 稳定性                           */
+/* ------------------------------------------------------------------ */
+
+static void TestRanking(ImeEngine* e) {
+    Section("排序：权重降序 / 精确优先 / 分层 / 稳定性");
+
+    {
+        auto v = Exact(e, "de", 8);
+        Check(First(v) == "的", "exact de 首位=的", Dump(v));
+        bool desc = true;
+        for (size_t i = 1; i < v.size(); ++i) {
+            if (v[i].weight > v[i - 1].weight + 1e-4f) desc = false;
+        }
+        Check(desc, "exact de 权重非递增", Dump(v));
+        Check(!v.empty() && v[0].is_user == 0, "新词库 exact 候选 is_user=0");
+    }
+    {
+        auto ex = Exact(e, "zhong", 6);
+        auto pre = Prefix(e, "zhong", 32);
+        Check(First(pre) == "中", "prefix zhong 首位=中（完全匹配优先）", Dump(pre));
+        int missing = 0;
+        for (const auto& c : ex) {
+            if (Find(pre, c.word) < 0) ++missing;
+        }
+        Check(missing == 0, "prefix 结果覆盖全部 exact 候选",
+              "缺 " + std::to_string(missing) + " 条");
+    }
+    {
+        auto ex = Exact(e, "kaifa", 16);
+        auto pre = Prefix(e, "kaifa", 16);
+        Check(Find(ex, "开发者") < 0, "exact kaifa 不含前缀扩展词 开发者", Dump(ex));
+        const int i_dev = Find(pre, "开发者");
+        const int i_word = Find(pre, "开发");
+        Check(i_word == 0 && i_dev > i_word,
+              "prefix kaifa 开发 排在 开发者 之前", Dump(pre));
+    }
+    {
+        auto v = Phrase(e, "zhongguorenmin", 24);
+        const int i4 = Find(v, "中国人民");
+        const int i3 = Find(v, "中国人");
+        const int i2 = Find(v, "中国");
+        const int i1 = Find(v, "中");
+        Check(i4 == 0, "phrase zhongguorenmin 首位=中国人民", Dump(v));
+        Check(i3 >= 0 && i2 >= 0 && i1 >= 0 && i4 < i3 && i3 < i2 && i2 < i1,
+              "分层：4 字 > 3 字 > 2 字 > 单字", Dump(v));
+        std::set<std::string> seen;
+        bool dup = false;
+        for (const auto& c : v) {
+            if (!seen.insert(c.word).second) dup = true;
+        }
+        Check(!dup, "phrase 结果没有重复词", Dump(v));
+        bool in_range = true;
+        for (const auto& c : v) {
+            if (c.pinyin_len > 14 || c.pinyin_len < -14) in_range = false;
+        }
+        Check(in_range, "phrase pinyin_len 不超过输入长度", Dump(v));
+    }
+    {
+        auto v = Phrase(e, "pengyou");
+        const int i_word = Find(v, "朋游");
+        const int i_single = Find(v, "碰");
+        Check(First(v) == "朋友", "phrase pengyou 首位=朋友", Dump(v));
+        Check(i_word >= 0 && i_single >= 0 && i_word < i_single,
+              "双字词排在单字之前", Dump(v));
+        Check(!v.empty() && v[0].pinyin_len == 7, "朋友 消耗全部 7 个字母");
+        if (i_single >= 0) {
+            Check(v[(size_t)i_single].pinyin_len == 4, "碰 只消耗 peng 的 4 个字母");
+        }
+    }
+    {
+        auto v = Phrase(e, "jintiantianqi");
+        Check(First(v) == "今天天气", "phrase jintiantianqi 首位=今天天气", Dump(v));
+        Check(!v.empty() && v[0].pinyin_len == 13, "今天天气 消耗全部 13 个字母");
+        const int i_word = Find(v, "今天");
+        const int i_single = Find(v, "进");
+        Check(i_word >= 0 && i_single >= 0 && i_word < i_single,
+              "今天 排在单字之前", Dump(v));
+    }
+    {
+        auto a = Phrase(e, "zhongguo", 12);
+        auto b = Phrase(e, "zhongguo", 12);
+        Check(Dump(a, 12) == Dump(b, 12), "同一输入两次查询顺序一致",
+              Dump(a, 12) + " vs " + Dump(b, 12));
+    }
+    {
+        auto v = Sentence(e, "jintiantianqi", 2);
+        Check(!v.empty() && std::strcmp(v[0].word, "今天天气") == 0,
+              "sentence jintiantianqi 首位=今天天气", Dump(v, 2));
+        if (v.size() >= 2) {
+            Check(v[1].weight <= v[0].weight + 1e-4f,
+                  "sentence 结果权重非递增", Dump(v, 2));
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. 学词置顶 / 用户 bigram 上下文                                   */
+/* ------------------------------------------------------------------ */
+
+static void TestLearnBoost(const std::string& data, const std::string& dir) {
+    Section("排序：学词置顶（用户权重压过词典词频）");
+
+    const std::string up = dir + "/user_rank.txt";
+    std::remove(up.c_str());
+    std::remove((dir + "/user_rank.dat").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开学词排序引擎", ""); return; }
+
+    auto before = Phrase(eng.e, "pengyou", 6);
+    Check(First(before) == "朋友", "学词前 pengyou 首位=朋友", Dump(before));
+    Check(Find(before, "鹏游") > 0, "学词前 鹏游 不是首位", Dump(before));
+
+    ime_learn(eng.e, "pengyou", "鹏游", 1.0f);
+    auto after = Phrase(eng.e, "pengyou", 6);
+    Check(First(after) == "鹏游", "学一次 鹏游 后置顶", Dump(after));
+    Check(!after.empty() && after[0].is_user == 1, "置顶候选 is_user=1");
+    Check(!after.empty() && after[0].weight >= 100000.0f,
+          "用户权重带大常数（>=100000）", std::to_string(after[0].weight));
+
+    /* 学词要落盘：换一个引擎实例仍应置顶 */
+    Eng again(data, up);
+    if (again.ok()) {
+        auto reloaded = Phrase(again.e, "pengyou", 6);
+        Check(First(reloaded) == "鹏游", "重开引擎后仍然置顶（已落盘）",
+              Dump(reloaded));
+    } else {
+        Check(false, "重新打开学词后的用户库", "");
+    }
+}
+
+static void TestContextRank(const std::string& data, const std::string& dir) {
+    Section("排序：用户 bigram 上下文加分（不改权重、不学词）");
+
+    const std::string ctx = dir + "/ctx";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+    std::remove((ctx + "/bigram.txt").c_str());
+
+    {
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "打开上下文测试引擎", ""); return; }
+        /* 非法拼音只写 bigram、不写用户词库：
+           我 → 朋游 是目标搭配；朋游 → 我 把 last_word 拉回「我」 */
+        ime_learn(eng.e, "wo", "我", 1.0f);
+        ime_learn(eng.e, "zzz", "朋游", 1.0f);
+        ime_learn(eng.e, "zzzz", "我", 1.0f);
+    }
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "重开上下文测试引擎", ""); return; }
+
+    auto before = Phrase(eng.e, "pengyou", 6);
+    Check(First(before) == "朋友", "有 bigram 但没有 last_word 时仍按词频", Dump(before));
+
+    /* 把 last_word 设回「我」，朋游 应靠 我→朋游 翻到首位 */
+    ime_learn(eng.e, "zzzz", "我", 1.0f);
+    auto after = Phrase(eng.e, "pengyou", 6);
+    const int i = Find(after, "朋游");
+    Check(i == 0, "bigram 我→朋游 把 朋游 顶到首位", Dump(after));
+    if (i >= 0) {
+        Check(after[(size_t)i].is_user == 0, "朋游 没有进用户词库（只靠上下文）");
+        Check(after[(size_t)i].weight < 20000.0f,
+              "上下文加分不改写候选权重", std::to_string(after[(size_t)i].weight));
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
@@ -539,6 +783,26 @@ int main(int argc, char** argv) {
     }
 
     TestLegacyFilter(data, user_dir);
+
+    {
+        const std::string rank_user = user_dir + "/user_rank_api.txt";
+        std::remove(rank_user.c_str());
+        std::remove((user_dir + "/user_rank_api.dat").c_str());
+        Eng eng(data, rank_user);
+        if (eng.ok()) TestRanking(eng.e);
+        else Check(false, "打开排序测试引擎", "");
+    }
+    TestLearnBoost(data, user_dir);
+    TestContextRank(data, user_dir);
+
+    {
+        const std::string api_user = user_dir + "/user_api.txt";
+        std::remove(api_user.c_str());
+        std::remove((user_dir + "/user_api.dat").c_str());
+        Eng eng(data, api_user);
+        if (eng.ok()) TestApiContract(eng.e, data);
+        else Check(false, "打开接口测试引擎", "");
+    }
 
     std::printf("\n----------------------------------------\n");
     std::printf("通过 %d 条，失败 %d 条\n", g_pass, g_fail);
