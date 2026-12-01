@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <new>
@@ -417,6 +418,8 @@ struct ImeEngine {
     std::string bigram_path;
     bool has_bigram_path = false;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
+    /* 最近上屏的 20 个词：同层候选里给刚用过的词一点加分 */
+    std::deque<std::string> recent_words;
 };
 
 namespace {
@@ -602,6 +605,9 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
    混拼(fenghl) 的键本来就不是完整拼音，那是刻意的缩写。 */
 static bool WordFitsPinyinQuery(const std::string& py, const std::string& word);
 static bool WordFitsPinyinLearn(const std::string& py, const std::string& word);
+
+/* 上下文加分（用户 bigram + 字级种子），定义在整句模块里 */
+float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& cur);
 
 IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
                       int max_edit, int max_results, ImeCandidate* out) {
@@ -873,7 +879,33 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
        xiang 就选第二条。原来只取 DP 选中的那一段（整串被吃干净就只查
        整串），「垃圾」这种次长段从来没被查过——候选从三字词直接掉到
        首音节单字，看着像排序错了，实际是中间那段根本没进列表。 */
-    std::vector<ImeCandidate> words;
+    const int total = (int)prefixes[nunit].size();   /* 字母数，不含 ' */
+    bool whole_covered = false;
+
+    /* 统一排序：先分层（纠正 > 长段词 > 短段词 > 单字），
+       同层内再按 log 词频 + 上下文 bigram + 最近使用打分。
+       分层必须保留：跨层比大小会让 4 字成语输给高频 2 字词。 */
+    struct Ranked {
+        ImeCandidate cand;
+        int group;
+        float score;
+    };
+    std::vector<Ranked> ranked;
+    auto add_ranked = [&](const ImeCandidate& c, int group) {
+        const float w = c.weight > 1.0f ? c.weight : 1.0f;
+        float score = std::log10(w + 1.0f);
+        if (!eng->last_word.empty()) {
+            score += ContextBonus(eng, eng->last_word, c.word);
+        }
+        for (const auto& r : eng->recent_words) {
+            if (r == c.word) {
+                score += 0.35f;
+                break;
+            }
+        }
+        ranked.push_back(Ranked{c, group, score});
+    };
+
     std::vector<ImeCandidate> buf(512);
     for (int k = nunit; k >= 1; --k) {
         if (topw[(size_t)0 * W + k] <= 0.0f) continue;   /* 这段成不了词 */
@@ -886,7 +918,10 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
             if (Utf8CharCount(buf[i].word) != k) continue;
             ImeCandidate c = buf[i];
             c.pinyin_len = seg_len;
-            words.push_back(c);
+            if (c.pinyin_len == total && Utf8CharCount(c.word) >= 2) {
+                whole_covered = true;
+            }
+            add_ranked(c, 5000 + k * 10 + 9);
         }
 
         /* 只给 DP 选中的那段补前缀扩展词：打 kaifa 也能看到"开放(kaifang)"。
@@ -903,49 +938,23 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                 if (Utf8CharCount(buf[i].word) != match_k) continue;
                 ImeCandidate c = buf[i];
                 c.pinyin_len = -seg_len;
-                words.push_back(c);
+                add_ranked(c, 5000 + k * 10 + 1);
             }
         }
     }
-
-    std::unordered_set<std::string> seen;
-    std::vector<ImeCandidate> result;
-    auto append = [&](const ImeCandidate& c) {
-        if ((int)result.size() >= max_results) return;
-        if (!seen.insert(c.word).second) return;
-        result.push_back(c);
-    };
 
     /* 整串没有任何词把它完整吃掉时（封航只吃了前 8 个字母 fenghang，
        末尾 ling 还悬着），多半是某个音节的字母打错/漏打了。
-       此时候选顺序是：
-         1) 模糊纠正命中的整词（最多 5 条，按编辑距离→权重排好）
-         2) 原本的精确结果（部分词 + 单字）——用户确实想逐字打时还能用
-       正常输入不会进来——kaifa→开发(5/5)、nihao→你好(5/5)、
-       xianzai→现在(7/7) 都算被完整覆盖，直接给精确结果。 */
-    {
-        const int total = (int)prefixes[nunit].size();   /* 字母数，不含 ' */
-        bool whole_covered = false;
-        for (const auto& c : words) {
-            if (c.pinyin_len == total && Utf8CharCount(c.word) >= 2) {
-                whole_covered = true;
-                break;
-            }
-        }
-        /* 带 ' 的输入不做纠正：用户已经明确指定音节边界，
-           这时候再按编辑距离猜"打错了"只会把正确的切分搅乱。 */
-        if (!whole_covered && std::strchr(pinyin, '\'') == nullptr) {
-            /* 只要 top5：d=1/2/3 一共能命中几十个近似词，全铺出来会把
-               用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。 */
-            const int kCorrectTop = 5;
-            ImeCandidate fixed[kCorrectTop];
-            const int fcn = ime_query_correct(eng, pinyin, kCorrectTop, fixed);
-            for (int i = 0; i < fcn; ++i) append(fixed[i]);
-        }
+       模糊纠正命中的整词置顶，原本的精确结果（部分词 + 单字）保留在后面。
+       正常输入不会进来——kaifa→开发(5/5)、nihao→你好(5/5) 都算完整覆盖。 */
+    if (!whole_covered && std::strchr(pinyin, '\'') == nullptr) {
+        /* 只要 top5：d=1/2/3 一共能命中几十个近似词，全铺出来会把
+           用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。 */
+        const int kCorrectTop = 5;
+        ImeCandidate fixed[kCorrectTop];
+        const int fcn = ime_query_correct(eng, pinyin, kCorrectTop, fixed);
+        for (int i = 0; i < fcn; ++i) add_ranked(fixed[i], 100000);
     }
-
-    /* 置顶：匹配段的词 */
-    for (const auto& c : words) append(c);
 
     /* 追加首单位的单字列表，方便直接逐字起手 */
     std::vector<ImeCandidate> first(256);
@@ -958,7 +967,28 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
         if (Utf8CharCount(first[i].word) != 1) continue;
         ImeCandidate c = first[i];
         c.pinyin_len = first_len;
-        append(c);
+        add_ranked(c, 0);
+    }
+
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const Ranked& a, const Ranked& b) {
+                         if (a.group != b.group) return a.group > b.group;
+                         if (a.score != b.score) return a.score > b.score;
+                         return a.cand.weight > b.cand.weight;
+                     });
+
+    /* 单字候选最多 3 个，避免同质候选占满候选窗 */
+    std::unordered_set<std::string> seen;
+    std::vector<ImeCandidate> result;
+    int singles = 0;
+    for (const auto& r : ranked) {
+        if ((int)result.size() >= max_results) break;
+        if (!seen.insert(r.cand.word).second) continue;
+        if (r.group == 0) {
+            if (singles >= 3) continue;
+            ++singles;
+        }
+        result.push_back(r.cand);
     }
 
     int n = (int)result.size();
@@ -1820,6 +1850,10 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
+
+    /* 最近上屏：同层候选里给刚用过的词一点加分（最多记 20 个） */
+    eng->recent_words.push_front(w);
+    if (eng->recent_words.size() > 20) eng->recent_words.pop_back();
 
     /* ' 只是音节分隔符，不进用户词库的键（查询时会剥掉，存进去就永远查不到） */
     std::string py_key;
