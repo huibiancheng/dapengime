@@ -396,6 +396,107 @@ private:
 };
 
 /* ------------------------------------------------------------------ */
+/* 词级搭配表：word_bigram.bin（构建期从开源语料统计，启动 mmap）        */
+/*                                                                     */
+/* 布局：[u32 magic 'WDBG'][u32 version][u32 count]                     */
+/*       [entry x count]  entry = {u64 pair_hash, f32 score}，按 hash 升序 */
+/* pair_hash = FNV-1a64(前词 UTF-8 + '\x01' + 后词 UTF-8)，与            */
+/* tools/build_word_bigram.py 同款；score 是次数收缩后的 PMI，只收正值。  */
+/* 记录按 12 字节紧凑写盘（u64 与 f32 若直接放结构体会被补齐到 16 字节）， */
+/* 查找时用 memcpy 取出，避免依赖结构体布局。                            */
+/* ------------------------------------------------------------------ */
+
+static const uint32_t kWordBiMagic = 0x47424457u;  // 'WDBG'
+static const uint32_t kWordBiVersion = 1u;
+static const size_t kWordBiEntrySize = 12;
+
+class WordBigram {
+public:
+    static uint64_t hash_pair(const std::string& a, const std::string& b) {
+        uint64_t h = 14695981039346656037ull;
+        for (unsigned char c : a) { h ^= c; h *= 1099511628211ull; }
+        h ^= 0x01u; h *= 1099511628211ull;
+        for (unsigned char c : b) { h ^= c; h *= 1099511628211ull; }
+        return h;
+    }
+
+    bool open(const char* path) {
+#ifdef _WIN32
+        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz;
+        if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 12) {
+            CloseHandle(file); return false;
+        }
+        HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        CloseHandle(file);
+        if (!map) return false;
+        void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(map);
+        if (!base) return false;
+        base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
+#else
+        int fd = ::open(path, O_RDONLY);
+        if (fd < 0) return false;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || st.st_size < 12) { ::close(fd); return false; }
+        size_ = (size_t)st.st_size;
+        void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (base == MAP_FAILED) return false;
+        base_ = base; owns_ = true;
+#endif
+        const uint32_t* head = (const uint32_t*)base_;
+        if (head[0] != kWordBiMagic || head[1] != kWordBiVersion) return false;
+        uint32_t n = head[2];
+        if (size_ < 12 + (size_t)n * kWordBiEntrySize) return false;
+        count_ = n;
+        return true;
+    }
+
+    bool valid() const { return base_ != nullptr && count_ > 0; }
+
+    bool lookup(const std::string& a, const std::string& b, float* out) const {
+        if (!valid() || a.empty() || b.empty()) return false;
+        const uint64_t h = hash_pair(a, b);
+        uint32_t lo = 0, hi = count_;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            uint64_t eh = 0;
+            std::memcpy(&eh, (const char*)base_ + 12 + (size_t)mid * kWordBiEntrySize,
+                        sizeof(eh));
+            if (eh < h) lo = mid + 1; else hi = mid;
+        }
+        if (lo >= count_) return false;
+        const char* rec = (const char*)base_ + 12 + (size_t)lo * kWordBiEntrySize;
+        uint64_t eh = 0;
+        float es = 0.0f;
+        std::memcpy(&eh, rec, sizeof(eh));
+        std::memcpy(&es, rec + 8, sizeof(es));
+        if (eh != h) return false;
+        if (out) *out = es;
+        return true;
+    }
+
+    ~WordBigram() {
+        if (base_ && owns_) {
+#ifdef _WIN32
+            UnmapViewOfFile(base_);
+#else
+            munmap((void*)base_, size_);
+#endif
+        }
+    }
+
+private:
+    const void* base_ = nullptr;
+    size_t      size_ = 0;
+    bool        owns_ = false;
+    uint32_t    count_ = 0;
+};
+
+/* ------------------------------------------------------------------ */
 /* 首字母单字表：initial.bin（26 个首字母 → 高频单字，声母整句用）        */
 /*                                                                     */
 /* 布局：[u32 magic 'INIT']                                             */
@@ -520,6 +621,7 @@ struct ImeEngine {
        给整句组句做冷启动：句首的"这是/这时"没有左上下文，只能靠字对。 */
     std::unordered_map<std::string, float> seed_bi;
     SeedBigram seed_bin;     /* 预编译种子（优先），缺失时退回文本 seed_bi */
+    WordBigram word_bin;     /* 语料统计的词级搭配，缺失时只靠用户/字级 */
     std::string bigram_path;
     bool has_bigram_path = false;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
@@ -575,6 +677,14 @@ std::string SeedBigramPathOf(const char* cand_path) {
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "bigram_seed.txt";
     return p.substr(0, sep + 1) + "bigram_seed.txt";
+}
+
+/* 词级搭配表与候选表同目录，固定叫 word_bigram.bin */
+std::string WordBigramPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "word_bigram.bin";
+    return p.substr(0, sep + 1) + "word_bigram.bin";
 }
 
 /* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
@@ -638,6 +748,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     if (!eng->seed_bin.open(SeedBigramBinPathOf(cand_path).c_str())) {
         LoadBigram(SeedBigramPathOf(cand_path), eng->seed_bi);
     }
+    /* 词级搭配表：构建期从开源语料统计，老安装包里没有就静默降级 */
+    eng->word_bin.open(WordBigramPathOf(cand_path).c_str());
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     /* 首字母单字表同样可选：没有 initial.bin 时声母整句只走多字词 */
@@ -1158,6 +1270,8 @@ const float kSentSinglePen = 1.20f;   /* 单字额外惩罚 */
 const float kSentBiScale   = 1.20f;   /* 用户 bigram 权重 */
 const float kSentSeedScale = 0.30f;   /* 字级种子搭配权重（0.5/3） */
 const float kSentSeedMax   = 0.80f;   /* 种子封顶：只够翻转 0.1 量级的接近候选 */
+const float kSentWordScale = 0.60f;   /* 语料词级搭配权重 */
+const float kSentWordMax   = 2.20f;   /* 词级搭配封顶：防止极端 PMI 霸榜 */
 const float kSentCliticPen = 0.80f;   /* 附着助词单字的额外惩罚 */
 const float kSentTailBonus = 0.60f;   /* 句末语气词的加分 */
 
@@ -1282,13 +1396,23 @@ uint32_t Utf8Codepoint(const std::string& s) {
     return 0;
 }
 
-/* 上下文加分：先查用户词级 bigram（明确的选择，权重大），
-   没命中再退到字级种子（词库里相邻字的统计，权重小且封顶）。
-   "这时我的责任"和"这是我的责任"在词频上只差 0.09，全靠这一项分开。 */
+/* 上下文加分：用户 bigram → 语料词级搭配 → 字级种子（只兜底单字对）。
+
+   顺序即优先级：用户学过的最准；语料统计补上"中国|人民 / 中国|人们"
+   这种多字词之间的搭配；字级种子只在两个都是单字时用，补句首等
+   没有左上下文的场景。 */
 float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& cur) {
     auto it = eng->bigram.find(prev + '\x01' + cur);
     if (it != eng->bigram.end()) {
         return kSentBiScale * std::log10(1.0f + it->second);
+    }
+    /* 词级搭配表只收 PMI 为正的词对，命中即加分；表里没有 = 没有证据，
+       不加不减，继续看单字种子。 */
+    float wscore = 0.0f;
+    if (eng->word_bin.lookup(prev, cur, &wscore)) {
+        float s = kSentWordScale * wscore;
+        if (s > kSentWordMax) s = kSentWordMax;
+        return s > 0.0f ? s : 0.0f;
     }
     /* 字级种子只用在"两个都是单字"的相邻位置，并且权重压得很小。
        放开成任意词对会出事：词库挖出的字对天然是"词内搭配"

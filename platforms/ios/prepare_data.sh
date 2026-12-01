@@ -3,7 +3,7 @@
 #
 # 用法：
 #   ./prepare_data.sh              默认集：base.fst + keys.bin + candidates.bin + emoji.bin
-#   ./prepare_data.sh --full       追加 abbrev.bin（简拼）与 bigram_seed.bin（整句搭配）
+#   ./prepare_data.sh --full       追加 abbrev.bin（简拼）、initial.bin 与整句搭配表
 #
 # iOS 键盘扩展的内存上限约 50~60 MB，数据越大越容易被系统回收。
 # 默认集已去掉简拼索引，能明显降低驻留；需要简拼再开 --full 并自行观察真机表现。
@@ -15,7 +15,7 @@ DEST="$HERE/Resources/Data"
 
 FILES=(base.fst keys.bin candidates.bin emoji.bin)
 if [ "${1:-}" = "--full" ]; then
-    FILES+=(abbrev.bin initial.bin bigram_seed.bin)
+    FILES+=(abbrev.bin initial.bin bigram_seed.bin word_bigram.bin)
 fi
 
 for f in "${FILES[@]}"; do

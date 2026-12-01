@@ -153,7 +153,8 @@ Back → 回退上次选中的词，把消耗的拼音还回来
        按一次空格整句上屏，不用一段段选：
        womenmingtianxiawusandiankaihui → 我们明天下午三点开会（1.9 ms）
        切分与选词在同一个 Viterbi 里决策（women 可切 wo|men / wo|meng，由打分定）；
-       上下文用本地 bigram.txt + 词库挖的字级种子 bigram_seed.bin（预编译，启动 mmap）；
+       上下文用本地 bigram.txt + 词库挖的字级种子 bigram_seed.bin（预编译，启动 mmap）
+       + 语料统计的词级搭配 word_bigram.bin（声母整句消歧，可选）；
        实测 21 句日常短句 18 句一次正确，同音对（几点/机电、见/吉安）仍会错，
        翻页取第 2/3 条可换一种断句；
        组句按词典原始词频打分（用户词的 100000 是排序常数，不能当词频），

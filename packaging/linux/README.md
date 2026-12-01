@@ -43,6 +43,7 @@ spec 按 Fedora 的路径与包名编写。
 /usr/share/dapengime/candidates.bin
 /usr/share/dapengime/abbrev.bin
 /usr/share/dapengime/bigram_seed.bin
+/usr/share/dapengime/word_bigram.bin
 /usr/share/dapengime/emoji.bin
 ```
 
