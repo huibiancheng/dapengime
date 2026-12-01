@@ -364,6 +364,11 @@ private:
     ImeEngine* engine_;
     std::string pinyin_;
     std::vector<ImeCandidate> candidates_;
+    /* 声母整句/混打整句候选：拼音键是整串（yingwd），不是某个词的拼音。
+       上屏时走 ime_learn_abbrev_sentence 按词序列记 bigram，
+       不能拿它当普通词键学（否则存进 "yingwd → 英伟达" 这种对不上的键）。 */
+    std::string abbrev_input_;
+    std::vector<std::string> abbrev_words_;
     int selected_;
     int page_;                 /* 当前页码（0 起） */
     int page_size_;            /* 每页候选数，来自配置文件（默认 9） */
@@ -1132,6 +1137,8 @@ void CTsfTextService::UpdateCaretRect(TfEditCookie ec) {
 
 void CTsfTextService::RefreshCandidates() {
     candidates_.clear();
+    abbrev_input_.clear();
+    abbrev_words_.clear();
     selected_ = 0;
     page_ = 0;
     if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
@@ -1258,13 +1265,53 @@ void CTsfTextService::RefreshCandidates() {
         const int sn = ime_query_sentence(engine_, q.c_str(), 3, sent);
         int pos = 0;
         for (int i = 0; i < sn && pos < 3; ++i) {
-            bool dup = false;
-            for (const auto& c : candidates_) {
-                if (std::strcmp(c.word, sent[i].word) == 0) { dup = true; break; }
-            }
-            if (dup) continue;
+            /* 同上：已在候选里就提到最前，不能跳过 */
+            auto it = std::find_if(
+                candidates_.begin(), candidates_.end(),
+                [&](const ImeCandidate& c) {
+                    return std::strcmp(c.word, sent[i].word) == 0;
+                });
+            if (it != candidates_.end()) candidates_.erase(it);
             candidates_.insert(candidates_.begin() + pos, sent[i]);
             ++pos;
+        }
+    }
+
+    /* 声母整句 / 混打整句：整串是纯小写字母就试着解码
+         wsm    → 为什么         yingwd → 英伟达
+         zgrm   → 中国人民       jintiantq → 今天天气
+       合法全拼由 core 的 CanSplitAll 守卫返回 0，所以这里不用先看候选是不是
+       单字、也不用等"候选不足 4 条"——原来是那样做的，结果 yingwd 被全拼
+       切出的「鹦鹉/硬卧/英武…」填满 16 条，英伟达永远轮不到；pingpq 同理
+       丢掉「乒乓球」。
+       混打解码靠 abbrev 索引 + 候选自带拼音校验前缀按全拼出现，
+       乱拼不会命中，所以放行的条件只要"全小写字母"。 */
+    if (!fuzzy_mode_ && stage_ != STAGE_CHAR &&
+        q.size() >= 3 && q.size() <= 24) {
+        bool letters = true;
+        for (char ch : q) {
+            if (ch < 'a' || ch > 'z') { letters = false; break; }
+        }
+        if (letters) {
+            ImeCandidate ab[3];
+            const int an = ime_query_abbrev_sentence(engine_, q.c_str(), 3, ab);
+            int pos = 0;
+            for (int i = 0; i < an && pos < 3; ++i) {
+                /* 候选本来就在（全拼/简拼先给出的往往就是同一个词）——
+                   提到最前，不能跳过。跳过会让解码器的"次优那条"抢到第一位：
+                   rmjfj 的简拼只给「人民解放军」，解码器给出
+                   「人民解放军 / 人们解放军」，跳过前者就把后者插到了第一。 */
+                auto it = std::find_if(
+                    candidates_.begin(), candidates_.end(),
+                    [&](const ImeCandidate& c) {
+                        return std::strcmp(c.word, ab[i].word) == 0;
+                    });
+                if (it != candidates_.end()) candidates_.erase(it);
+                candidates_.insert(candidates_.begin() + pos, ab[i]);
+                abbrev_words_.push_back(ab[i].word);
+                ++pos;
+            }
+            if (pos > 0) abbrev_input_ = q;
         }
     }
 
@@ -1292,13 +1339,26 @@ void CTsfTextService::CommitCurrent() {
     std::string py = NoApostrophe(LowerAscii(py_raw));
     std::string rest = pinyin_.substr(cut);
 
-    if (learnable) ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+    /* 声母整句/混打整句候选（yingwd → 英伟达）：它的键是整串，不是某个词的
+       拼音，普通 ime_learn 会存成 "yingwd → 英伟达" 这种对不上的键；
+       走专用接口，按解出的词序列记 bigram，并把整句以声母串为键置顶。 */
+    bool abbrev_hit = false;
+    if (learnable) {
+        for (size_t i = 0; i < abbrev_words_.size(); ++i) {
+            if (abbrev_words_[i] == word) {
+                ime_learn_abbrev_sentence(engine_, py.c_str(), word.c_str(), 1.0f);
+                abbrev_hit = true;
+                break;
+            }
+        }
+    }
+    if (learnable && !abbrev_hit) ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
 
     /* 自动成词：本次选的和上一次选的在同一个 composition 里，就把两者拼成
        一条用户词一起学。wukai 词库里只有「武凯/吴恺」，用户先选「五」再选
        「开」，这两次落地后 wukai → 五开 才成为可整取的词，下次打 wukai
        第一位就是它。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
-    if (learnable && !history_.empty()) {
+    if (learnable && !abbrev_hit && !history_.empty()) {
         const std::pair<std::string, std::string>& prev = history_.back();
         const std::string combo_py = LowerAscii(prev.second + py_raw);
         const std::string combo_word = prev.first + word;
@@ -1309,8 +1369,9 @@ void CTsfTextService::CommitCurrent() {
 
     /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入。
        拼不回去的那次（pinyin_len 为负）断掉链条：它的键不是词的真拼音，
-       留在链里会让下一次组合学习拼出对不上的键。 */
-    if (learnable) history_.push_back(std::make_pair(word, py_raw));
+       留在链里会让下一次组合学习拼出对不上的键。整句也是一样——
+       它已经吃掉整串，后面没有可拼的段。 */
+    if (learnable && !abbrev_hit) history_.push_back(std::make_pair(word, py_raw));
     else history_.clear();
     committed_prefix_ += word;
     pinyin_ = rest;
@@ -1353,10 +1414,23 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
     std::string py = NoApostrophe(LowerAscii(py_raw));
     std::string rest = pinyin_.substr(cut);
 
-    /* 同 CommitCurrent：拼音对不上的候选只上屏、不学词 */
+    /* 同 CommitCurrent：拼音对不上的候选只上屏、不学词；
+       整句候选走专用学词接口 */
     if (learnable) {
-        ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
-        history_.push_back(std::make_pair(word, py_raw));
+        bool abbrev_hit = false;
+        for (size_t i = 0; i < abbrev_words_.size(); ++i) {
+            if (abbrev_words_[i] == word) {
+                ime_learn_abbrev_sentence(engine_, py.c_str(), word.c_str(), 1.0f);
+                abbrev_hit = true;
+                break;
+            }
+        }
+        if (abbrev_hit) {
+            history_.clear();
+        } else {
+            ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
+            history_.push_back(std::make_pair(word, py_raw));
+        }
     }
     committed_prefix_ += word;
 
