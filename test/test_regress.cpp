@@ -134,6 +134,14 @@ static std::vector<ImeCandidate> Sentence(ImeEngine* e, const char* py, int max 
     return v;
 }
 
+static std::vector<ImeCandidate> AbbrevSentence(ImeEngine* e, const char* py,
+                                                int max = 4) {
+    std::vector<ImeCandidate> v((size_t)max);
+    int n = ime_query_abbrev_sentence(e, py, max, v.data());
+    v.resize(n > 0 ? (size_t)n : 0);
+    return v;
+}
+
 static std::vector<ImeCandidate> Exact(ImeEngine* e, const char* py, int max = 16) {
     std::vector<ImeCandidate> v((size_t)max);
     int n = ime_query(e, py, IME_QUERY_EXACT, 0, max, v.data());
@@ -356,7 +364,48 @@ static void TestAbbrevMix(ImeEngine* e) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 6. 整句组句                                                         */
+/* 6. 声母整句                                                         */
+/* ------------------------------------------------------------------ */
+
+static void TestAbbrevSentence(ImeEngine* e) {
+    Section("声母整句（首字母 -> 一句话）");
+
+    struct Case { const char* py; const char* want; };
+    const Case cases[] = {
+        {"wsm",         "为什么"},
+        {"wm",          "我们"},
+        {"sm",          "什么"},
+        {"nhma",        "你好敏感"},      /* 两个简拼词：你好 + 敏感 */
+        {"jintiantq",   "今天天气"},      /* 混打：jintian + tq */
+        {"weishenm",    "为什么"},        /* 混打：weishen + m */
+        {"zhongguorm",  "中国人民"},      /* 混打：zhongguo + rm */
+    };
+    for (const auto& c : cases) {
+        auto v = AbbrevSentence(e, c.py, 3);
+        Check(!v.empty() && std::strcmp(v[0].word, c.want) == 0,
+              std::string("abbrev-sentence ") + c.py + " = " + c.want,
+              "实际=" + Dump(v, 3));
+    }
+    {
+        auto v = AbbrevSentence(e, "wsm", 3);
+        Check(!v.empty() && v[0].pinyin_len == 3,
+              "声母整句 pinyin_len=整串长度", Dump(v, 3));
+        Check(v.size() >= 2 && v[1].weight <= v[0].weight + 1e-4f,
+              "声母整句权重非递增", Dump(v, 3));
+    }
+
+    /* 守卫：非纯小写、长度越界都返回 0 */
+    Check(AbbrevSentence(e, "a", 3).empty(), "声母整句 长度<2 返回 0");
+    Check(AbbrevSentence(e, "Wsm", 3).empty(), "声母整句 大写返回 0");
+    Check(AbbrevSentence(e, "ws1", 3).empty(), "声母整句 含数字返回 0");
+    Check(AbbrevSentence(e, "aaaaaaaaaaaaaaaaaaaaaaaaa", 3).empty(),
+          "声母整句 长度>24 返回 0");
+    Check(AbbrevSentence(e, "wsm", 1).size() == 1,
+          "声母整句 max_results=1 只返回 1 条");
+}
+
+/* ------------------------------------------------------------------ */
+/* 7. 整句组句                                                         */
 /* ------------------------------------------------------------------ */
 
 static void TestSentence(ImeEngine* e) {
@@ -730,6 +779,52 @@ static void TestContextRank(const std::string& data, const std::string& dir) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 12. 声母整句学词                                                     */
+/* ------------------------------------------------------------------ */
+
+static void TestAbbrevSentenceLearn(const std::string& data,
+                                    const std::string& dir) {
+    Section("声母整句学词：逐词 bigram + 整句置顶");
+
+    const std::string ctx = dir + "/abbrev_learn";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    const std::string bi = ctx + "/bigram.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+    std::remove(bi.c_str());
+
+    {
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "打开声母整句学词引擎", ""); return; }
+        auto before = AbbrevSentence(eng.e, "zgrm", 4);
+        Check(Find(before, "中国人民") != 0,
+              "学之前 中国人民 不是首位", Dump(before, 4));
+
+        ime_learn_abbrev_sentence(eng.e, "zgrm", "中国人民", 1.0f);
+        auto after = AbbrevSentence(eng.e, "zgrm", 4);
+        Check(Find(after, "中国人民") == 0,
+              "学之后 中国人民 置顶", Dump(after, 4));
+    }
+
+    Check(FileHasLine(up, "zgrm\t中国人民"),
+          "整句以声母串为键写入用户词库");
+    Check(FileHasLine(bi, "中国\t人民\t"),
+          "整句按词序列写入 bigram（中国→人民）");
+
+    {
+        Eng eng(data, up);
+        if (eng.ok()) {
+            auto again = AbbrevSentence(eng.e, "zgrm", 4);
+            Check(Find(again, "中国人民") == 0,
+                  "重开引擎后仍然置顶（已落盘）", Dump(again, 4));
+        } else {
+            Check(false, "重新打开声母整句用户库", "");
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
@@ -769,6 +864,7 @@ int main(int argc, char** argv) {
         TestPhraseOrder(eng.e);
         TestCorrect(eng.e);
         TestAbbrevMix(eng.e);
+        TestAbbrevSentence(eng.e);
         TestSentence(eng.e);
         TestEmoji(eng.e);
         LearnAll(eng.e);
@@ -794,6 +890,7 @@ int main(int argc, char** argv) {
     }
     TestLearnBoost(data, user_dir);
     TestContextRank(data, user_dir);
+    TestAbbrevSentenceLearn(data, user_dir);
 
     {
         const std::string api_user = user_dir + "/user_api.txt";

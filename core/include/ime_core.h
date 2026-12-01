@@ -89,6 +89,33 @@ IME_API int ime_query_abbrev(ImeEngine* eng,
                              int max_results,
                              ImeCandidate* out);
 
+/* 声母整句：整串只打声母/首字母，直接解出一句话
+ *   "wsm"  → 为什么
+ *   "zgrm" → 中国人民
+ *   "wan"  → 我爱你
+ *
+ * 与 ime_query_abbrev 的区别：abbrev 只查"整串恰好是一个词"的键；
+ * 这里把输入当成一条位置词格——每个字母区间都可以是一个词（2 个字母起查
+ * abbrev.bin，1 个字母查 initial.bin），用 beam 搜索在所有切分里找总分最高
+ * 的若干条完整路径，一次吃完整个输入。
+ *
+ * 也支持混打：区间前缀是完整拼音、后缀是声母时（"weishenm" = wei|shen|m），
+ * 折成声母键查索引，再用候选自带的拼音校验前缀确实按全拼出现。
+ *
+ * 打分 = Σ[ log10(词权+1) − 段成本(单字 1.2，多字 2.0)
+ *            + 上下文加分(前词→本词) + 最近用词 0.35 ]
+ *
+ *   initials    : 纯小写字母串，长度 2..24；含其它字符返回 0
+ *   max_results : 最多返回几条整句（建议 1~3）
+ *   返回候选的 pinyin_len = 整串长度（选中即吃掉全部输入），
+ *   weight 为解码总分（仅供排序，不是词频）。
+ *   initial.bin 缺失时自动跳过单字边，功能降级但不报错。
+ */
+IME_API int ime_query_abbrev_sentence(ImeEngine* eng,
+                                      const char* initials,
+                                      int max_results,
+                                      ImeCandidate* out);
+
 /* 混拼查询：前面若干音节打全拼，后面每个音节只打声母
  *   "fenghl"    → 风火轮 (feng|huo|lun)
  *   "fenghuol"  → 风火轮 (同上，前缀更长)
@@ -180,6 +207,20 @@ IME_API void ime_learn(ImeEngine* eng,
                        const char* pinyin,
                        const char* word,
                        float delta);
+
+/* 学习整句（声母整句上屏时调用）
+ *   initials : 上屏时用的声母串（与 ime_query_abbrev_sentence 的输入一致）
+ *   sentence : 实际选中的整句
+ *
+ * 重跑解码器找到与 sentence 文本相同的那条路径，按解码出的词序列逐对写
+ * 用户 bigram（"在/再"这类同音字靠它消歧），并把整句以 initials 为键写进
+ * 用户词库，下次同样的声母串直接置顶。
+ * 找不到对应路径时退回 ime_learn（只记一条整句）。
+ */
+IME_API void ime_learn_abbrev_sentence(ImeEngine* eng,
+                                       const char* initials,
+                                       const char* sentence,
+                                       float delta);
 
 /* 取上次错误（线程内静态，仅用于诊断） */
 IME_API const char* ime_last_error(void);

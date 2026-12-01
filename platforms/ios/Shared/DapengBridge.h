@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) NSInteger pinyinLength;
 /* 1 = 用户词频里已经有的词 */
 @property (nonatomic, assign, readonly) BOOL isUser;
+/* YES = 这条候选来自"声母整句"解码，上屏时走逐词学 bigram 的专用接口 */
+@property (nonatomic, assign) BOOL fromAbbrevSentence;
 
 - (instancetype)initWithText:(NSString *)text
                 pinyinLength:(NSInteger)pinyinLength
@@ -46,6 +48,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /* 学词：pinyin 为已消耗的那段输入 */
 - (void)learnPinyin:(NSString *)pinyin word:(NSString *)word;
+
+/* 声母整句上屏：initials 为整串声母，sentence 为选中的整句 */
+- (void)learnAbbrevSentence:(NSString *)initials sentence:(NSString *)sentence;
 
 /* 断开 bigram 上下文（键盘收起 / 切换焦点时调用） */
 - (void)breakContext;

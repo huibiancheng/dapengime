@@ -51,11 +51,23 @@ static NSString *ToNs(const std::string &s) {
     return str ?: @"";
 }
 
+/* UTF-8 字数：声母整句的触发条件之一（候选是不是单字） */
+static int CountUtf8Chars(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
 @interface DapengInputController : IMKInputController {
     std::string _buffer;
     std::vector<ImeCandidate> _cands;
     int _page;
     BOOL _emoji;
+    /* 声母整句：本次命中的输入与置顶候选，上屏时据此选专用学词接口 */
+    std::string _abbrevInput;
+    std::vector<std::string> _abbrevWords;
     IMKCandidates *_panel;
     id _client;
 }
@@ -127,6 +139,46 @@ static NSString *ToNs(const std::string &s) {
             std::copy(merged.begin(), merged.begin() + n, _cands.begin());
         }
     }
+
+    /* 声母整句：纯小写字母，且词组候选为空或只有单字时，按首字母解一句话
+       （wsm → 为什么）。全拼正常出词时不会进这里。 */
+    _abbrevInput.clear();
+    _abbrevWords.clear();
+    if (!_emoji && _buffer.size() >= 3 && _buffer.size() <= 24) {
+        bool letters = true;
+        for (char c : _buffer) {
+            if (c < 'a' || c > 'z') { letters = false; break; }
+        }
+        bool headsSingle = true;
+        const int heads = std::min<int>(3, n);
+        for (int i = 0; i < heads; ++i) {
+            if (CountUtf8Chars(_cands[i].word) != 1) { headsSingle = false; break; }
+        }
+        if (letters && (n == 0 || headsSingle)) {
+            ImeCandidate ab[3];
+            const int an =
+                ime_query_abbrev_sentence(g_engine, _buffer.c_str(), 3, ab);
+            std::vector<ImeCandidate> merged;
+            for (int i = 0; i < an; ++i) {
+                bool dup = false;
+                for (int j = 0; j < n; ++j) {
+                    if (std::strcmp(ab[i].word, _cands[j].word) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                merged.push_back(ab[i]);
+                _abbrevWords.push_back(ab[i].word);
+            }
+            if (!merged.empty()) {
+                for (int i = 0; i < n; ++i) merged.push_back(_cands[i]);
+                n = std::min(static_cast<int>(merged.size()), kMaxCandidates);
+                std::copy(merged.begin(), merged.begin() + n, _cands.begin());
+                _abbrevInput = _buffer;
+            }
+        }
+    }
     if (n < 0) n = 0;
     _cands.resize(static_cast<size_t>(n));
 
@@ -157,6 +209,8 @@ static NSString *ToNs(const std::string &s) {
 - (void)clearStateWithClient:(id)client {
     _buffer.clear();
     _cands.clear();
+    _abbrevInput.clear();
+    _abbrevWords.clear();
     _page = 0;
     _emoji = NO;
     [_panel hide];
@@ -185,7 +239,21 @@ static NSString *ToNs(const std::string &s) {
         const std::string py =
             cand.pinyin_len > 0 ? _buffer.substr(0, consume) : _buffer;
         if (!py.empty()) {
-            ime_learn(g_engine, py.c_str(), cand.word, 1.0f);
+            /* 声母整句候选走专用接口，按解出的词序列记 bigram */
+            bool abbrevHit = false;
+            if (!_abbrevInput.empty() && _abbrevInput == _buffer) {
+                for (const auto &w : _abbrevWords) {
+                    if (w == cand.word) {
+                        ime_learn_abbrev_sentence(
+                            g_engine, _buffer.c_str(), cand.word, 1.0f);
+                        abbrevHit = true;
+                        break;
+                    }
+                }
+            }
+            if (!abbrevHit) {
+                ime_learn(g_engine, py.c_str(), cand.word, 1.0f);
+            }
         }
     }
     if (client) {

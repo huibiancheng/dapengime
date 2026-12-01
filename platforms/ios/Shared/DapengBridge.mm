@@ -3,11 +3,21 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ime_core.h"
 
 static const int kMaxCandidates = 64;
+
+/* UTF-8 字数：声母整句的触发条件之一（候选是不是单字） */
+static int Utf8CharCount(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
 
 @implementation DapengCandidate
 
@@ -128,15 +138,51 @@ static const int kMaxCandidates = 64;
         }
     }
     for (int i = 0; i < n; ++i) merged.push_back(phrase[i]);
+
+    /* 声母整句：纯小写字母，且词组候选为空或只有单字时，按首字母解一句话 */
+    std::unordered_set<std::string> abbrevWords;
+    if (pinyin.length >= 3 && pinyin.length <= 24) {
+        bool letters = true;
+        for (NSUInteger i = 0; i < pinyin.length; ++i) {
+            const unichar c = [pinyin characterAtIndex:i];
+            if (c < 'a' || c > 'z') { letters = false; break; }
+        }
+        bool headsSingle = true;
+        const size_t heads = std::min<size_t>(3, merged.size());
+        for (size_t i = 0; i < heads; ++i) {
+            if (Utf8CharCount(merged[i].word) != 1) { headsSingle = false; break; }
+        }
+        if (letters && (merged.empty() || headsSingle)) {
+            ImeCandidate ab[3];
+            const int an = ime_query_abbrev_sentence(
+                _engine, pinyin.UTF8String, 3, ab);
+            std::vector<ImeCandidate> head;
+            std::unordered_set<std::string> seen;
+            for (const auto &c : merged) seen.insert(c.word);
+            for (int i = 0; i < an; ++i) {
+                std::string w(ab[i].word);
+                if (!seen.insert(w).second) continue;
+                head.push_back(ab[i]);
+                abbrevWords.insert(w);
+            }
+            if (!head.empty()) {
+                head.insert(head.end(), merged.begin(), merged.end());
+                merged.swap(head);
+            }
+        }
+    }
     if ((int)merged.size() > limit) merged.resize((size_t)limit);
 
     NSMutableArray<DapengCandidate *> *result =
         [NSMutableArray arrayWithCapacity:merged.size()];
     for (const ImeCandidate &c : merged) {
         NSString *text = [NSString stringWithUTF8String:c.word] ?: @"";
-        [result addObject:[[DapengCandidate alloc] initWithText:text
-                                                   pinyinLength:c.pinyin_len
-                                                         isUser:c.is_user != 0]];
+        DapengCandidate *cand =
+            [[DapengCandidate alloc] initWithText:text
+                                     pinyinLength:c.pinyin_len
+                                           isUser:c.is_user != 0];
+        cand.fromAbbrevSentence = abbrevWords.count(std::string(c.word)) > 0;
+        [result addObject:cand];
     }
     [_lock unlock];
     return result;
@@ -169,6 +215,16 @@ static const int kMaxCandidates = 64;
     [_lock lock];
     if (_engine) {
         ime_learn(_engine, pinyin.UTF8String, word.UTF8String, 1.0f);
+    }
+    [_lock unlock];
+}
+
+- (void)learnAbbrevSentence:(NSString *)initials sentence:(NSString *)sentence {
+    if (initials.length == 0 || sentence.length == 0) return;
+    [_lock lock];
+    if (_engine) {
+        ime_learn_abbrev_sentence(_engine, initials.UTF8String,
+                                  sentence.UTF8String, 1.0f);
     }
     [_lock unlock];
 }

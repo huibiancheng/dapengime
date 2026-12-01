@@ -18,6 +18,7 @@
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
 | **模糊容错** | 默认生效：整串没有被词完整覆盖时，按编辑距离 1→2→3 找回整词 | `fenghangling` → 凤凰岭（30 µs）、`beijng` → 北京 |
 | **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
+| **声母整句** | 整串只打声母，按词格 + beam 搜索直接解出一句话；全拼正常出词时不会抢占 | `wsm` → 为什么、`jintiantq` → 今天天气、`weishenm` → 为什么 |
 | **表情输入** | 输入 `:` 进入表情检索，拼音/英文关键词匹配，空格上屏；数据来自 CLDR | `:weixiao` → ☺️、`:meigui` → 🌹 |
 
 ### 中文排版
@@ -69,6 +70,7 @@
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
 | 简拼索引 | `abbrev.bin` 15.8 MB，15.9 万键 / 47.3 万候选（含混拼校验用的拼音） |
+| 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
@@ -160,6 +162,7 @@ ime/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
+│   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
@@ -182,7 +185,8 @@ ime/
 │   ├── lexicon.txt             # 转换后的统一格式词库
 │   ├── base.fst                # 压缩 FST 结构（6.7 MB）
 │   ├── keys.bin                # key -> 候选表偏移索引（5.5 MB）
-│   └── candidates.bin          # 候选词表（6.1 MB）
+│   ├── candidates.bin          # 候选词表（6.1 MB）
+│   └── initial.bin             # 首字母单字表（声母整句用，12 KB）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -272,6 +276,7 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 | `IME_QUERY_FUZZY` | 模糊查询：编辑距离 ≤ max_edit 的所有候选（DAWG 上跑 Levenshtein DP，max_edit 上限 2） |
 | `ime_query_abbrev` | 简拼查询：`nh` → `你好`、`zg` → `中国`、`wsm` → `为什么` |
 | `ime_query_mix` | 混拼查询：`fenghl` → `风火轮`、`zhongguor` → `中国人` |
+| `ime_query_abbrev_sentence` | 声母整句：首字母词格 + beam，`wsm` → 为什么、`zgrm` → 中国人民 |
 | `ime_query_correct` | 拼错纠正：整串只出单字时按编辑距离找回整词，`fenghangling` → `凤凰岭` |
 | `ime_query_sentence` | 整句组句：字母级 DAG + Viterbi，`womenmingtianxiawu` → 我们明天下午 |
 
@@ -313,6 +318,34 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 - 整串本身就是合法拼音时直接返回 0（`xiexie` 能被切成 `xiexi`+`e` 而误命中「谢谢」），
   交给全拼路径，避免打乱全拼的排序。
 
+### 声母整句（整串只打首字母，直接解出一句话）
+
+`wsm` → 为什么、`nhma` → 你好敏感、`jintiantq` → 今天天气、`weishenm` → 为什么、
+`zhongguorm` → 中国人民。
+
+`ime_query_abbrev_sentence` 把输入看成一串**声母位置**，在位置上建词格：
+
+1. 每个区间 `[i, j)` 尝试两类边：
+   - **纯声母**：`j-i` 个字母直接查 `abbrev.bin`（`wsm` → 为什么）；
+     单个字母查 `initial.bin` 的单字表（`m` → 没/吗/们…）。
+   - **混打**：区间前缀是完整拼音、后缀是声母时（`weishenm` = `wei|shen` + `m`），
+     折成声母键 `wsm` 查索引，再用候选自带的拼音校验前缀确实按全拼出现。
+     混打只在"这一段正好吃到输入末尾"时启用，避免句子中间凭空多出切法。
+2. 每个位置保留分数最高的 64 条状态（beam），必须完整消耗输入；
+   一个字母区间只能出该字数（或用户学过的整串）的词。
+3. 打分与全拼整句同一套：`log10(词频) − 段成本 3.8 + 长度奖励 0.35/字
+   − 单字罚 1.2 − 附着助词罚 0.8`，再加用户 bigram 上下文与最近用词 0.35。
+
+`initial.bin` 只有 12 KB（26 个首字母 × 最高频 64 个单字，由
+`tools/build_initial.py` 从 `lexicon.txt` 生成），缺文件时自动跳过单字边，
+只保留多字词路径，不影响全拼/简拼。
+
+**为什么没有上句级语言模型**：仓库里只有词频数据（THUOCL + rime-essay），
+没有句子语料。声母整句目前靠"词频 + 段成本"打分，`wsm → 为什么` 这类高频词
+很稳，但 `zgrm` 会在「中国人民 / 中国人们」之间摇摆——同音词只能靠真实语料
+里的搭配概率区分，这一点在 README 里如实标注，不假装有 n-gram。
+接线方式是"候选合并"：外壳在词组候选为空或前几条全是单字时才调用，正常全拼
+输入不会被整句抢占。
 
 ### 音节切分：一个合法音节不许再拆（`xi'an` 才切成两个）
 
@@ -540,12 +573,16 @@ python tools/build_polyphone.py data            # 多音字表（依赖 large_pi
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引
+python tools/build_initial.py data/lexicon.txt data/initial.bin # 首字母单字表（声母整句）
 python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
 
 `abbrev.bin` 必须和 `candidates.bin` 放在同一目录：引擎按候选表的路径推导出
 `abbrev.bin`，文件缺失时简拼功能自动关闭，全拼照常可用。
+
+`initial.bin` 同样放在候选表同目录，只在声母整句里补"单字母 → 单字"这一跳；
+缺失时声母整句自动降级为多字词路径，不影响全拼和简拼。
 
 `emoji.bin` 同理放在候选表同目录，缺失时只是没有表情检索，不影响文字输入。
 
@@ -569,7 +606,7 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-接口参数契约，共 119 条）：
+声母整句、接口参数契约，共 138 条）：
 
 ```bash
 test/run_tests.bat          # Windows：编译到 build/ 后直接跑
@@ -625,6 +662,7 @@ TSF 外壳已实现：
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
 | 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
 | 整句组句（字母级 DAG + Viterbi） | ✅ 21 句实测 18 句正确（86%）；无统计语言模型，同音对仍会错 |
+| 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；无句级语料，同音词按词频取舍 |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
 | 磁盘二进制格式 + mmap | ✅ 格式验证通过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |

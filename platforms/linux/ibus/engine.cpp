@@ -111,6 +111,9 @@ struct EngineState {
     std::vector<ImeCandidate> cands;
     int page = 0;
     bool emoji = false;   /* ":" 触发的表情检索模式 */
+    /* 声母整句：本次命中的输入与置顶候选，上屏时据此选专用学词接口 */
+    std::string abbrev_input;
+    std::vector<std::string> abbrev_words;
 };
 
 G_DEFINE_TYPE(DapengEngine, dapeng_engine, IBUS_TYPE_ENGINE)
@@ -127,6 +130,17 @@ void commitText(IBusEngine *engine, const std::string &text) {
         return;
     }
     ibus_engine_commit_text(engine, ibus_text_new_from_string(text.c_str()));
+}
+
+/* UTF-8 字数：判断候选是不是单字（声母整句的触发条件之一） */
+int utf8CharCount(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) {
+            ++n;
+        }
+    }
+    return n;
 }
 
 void refresh(DapengEngine *self) {
@@ -178,6 +192,53 @@ void refresh(DapengEngine *self) {
         n = static_cast<int>(st->cands.size());
     }
 
+    /* 声母整句：整串是纯小写字母，且词组候选为空或只有单字时，按首字母
+       解出一句话（wsm → 为什么）。全拼正常出词时不会进这里。 */
+    st->abbrev_input.clear();
+    st->abbrev_words.clear();
+    if (!st->emoji && st->buffer.size() >= 3 && st->buffer.size() <= 24) {
+        bool letters = true;
+        for (char c : st->buffer) {
+            if (c < 'a' || c > 'z') {
+                letters = false;
+                break;
+            }
+        }
+        bool heads_single = true;
+        const int heads = std::min<int>(3, static_cast<int>(st->cands.size()));
+        for (int i = 0; i < heads; ++i) {
+            if (utf8CharCount(st->cands[i].word) != 1) {
+                heads_single = false;
+                break;
+            }
+        }
+        if (letters && (st->cands.empty() || heads_single)) {
+            ImeCandidate ab[3];
+            const int an = ime_query_abbrev_sentence(
+                g_engine, st->buffer.c_str(), 3, ab);
+            int pos = 0;
+            for (int i = 0; i < an && pos < 3; ++i) {
+                bool dup = false;
+                for (const auto &c : st->cands) {
+                    if (std::strcmp(c.word, ab[i].word) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    continue;
+                }
+                st->cands.insert(st->cands.begin() + pos, ab[i]);
+                st->abbrev_words.push_back(ab[i].word);
+                ++pos;
+            }
+            if (pos > 0) {
+                st->abbrev_input = st->buffer;
+                n = static_cast<int>(st->cands.size());
+            }
+        }
+    }
+
     const int pages = std::max(1, (n + kPageSize - 1) / kPageSize);
     if (st->page >= pages) {
         st->page = pages - 1;
@@ -221,9 +282,24 @@ void commitCandidate(DapengEngine *self, int index) {
     consume = std::min(consume, static_cast<int>(st->buffer.size()));
 
     if (learnable && !emoji_mode) {
-        ime_learn(g_engine,
-                  st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
-                  cand.word, 1.0f);
+        /* 声母整句候选：走专用学词接口，按解出的词序列记 bigram，
+           并把整句以声母串为键写进用户词库 */
+        bool abbrev_hit = false;
+        if (!st->abbrev_input.empty() && st->abbrev_input == st->buffer) {
+            for (const auto &w : st->abbrev_words) {
+                if (w == cand.word) {
+                    ime_learn_abbrev_sentence(g_engine, st->buffer.c_str(),
+                                              cand.word, 1.0f);
+                    abbrev_hit = true;
+                    break;
+                }
+            }
+        }
+        if (!abbrev_hit) {
+            ime_learn(g_engine,
+                      st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
+                      cand.word, 1.0f);
+        }
     }
     commitText(engine, cand.word);
 

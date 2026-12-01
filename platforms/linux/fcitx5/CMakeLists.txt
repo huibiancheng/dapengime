@@ -58,5 +58,6 @@ install(FILES
     ${DAPENGIME_REPO_ROOT}/data/keys.bin
     ${DAPENGIME_REPO_ROOT}/data/candidates.bin
     ${DAPENGIME_REPO_ROOT}/data/abbrev.bin
+    ${DAPENGIME_REPO_ROOT}/data/initial.bin
     DESTINATION ${DAPENGIME_DATADIR}
 )

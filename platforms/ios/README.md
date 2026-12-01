@@ -45,7 +45,8 @@ platforms/ios/
    ./prepare_data.sh
    ```
 
-   需要简拼（`nh` → 你好）时用 `./prepare_data.sh --full`，会再加 `abbrev.bin`
+   需要简拼（`nh` → 你好）和声母整句（`wsm` → 为什么）时用
+   `./prepare_data.sh --full`，会再加 `abbrev.bin`、`initial.bin`
    和 `bigram_seed.bin`（约 70 MB），真机内存吃紧时请退回默认集。
 
 3. 生成工程：
