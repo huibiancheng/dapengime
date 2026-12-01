@@ -850,7 +850,7 @@ static void TestRanking(ImeEngine* e) {
 /* ------------------------------------------------------------------ */
 
 static void TestLearnBoost(const std::string& data, const std::string& dir) {
-    Section("排序：学词置顶（用户权重压过词典词频）");
+    Section("排序：选两次才置顶（一次误选不能永久钉死）");
 
     const std::string up = dir + "/user_rank.txt";
     std::remove(up.c_str());
@@ -863,18 +863,53 @@ static void TestLearnBoost(const std::string& data, const std::string& dir) {
     Check(First(before) == "朋友", "学词前 pengyou 首位=朋友", Dump(before));
     Check(Find(before, "鹏游") > 0, "学词前 鹏游 不是首位", Dump(before));
 
+    /* 只选一次：进候选、带 is_user，但权重是"中频词"级别，不压常见词。
+       原来 count=1 就给 100000，一次手滑（rmjfj → 人们解放军）就永久置顶，
+       只能手动清词库；现在第一次只是温和加成。 */
     ime_learn(eng.e, "pengyou", "鹏游", 1.0f);
-    auto after = Phrase(eng.e, "pengyou", 6);
-    Check(First(after) == "鹏游", "学一次 鹏游 后置顶", Dump(after));
-    Check(!after.empty() && after[0].is_user == 1, "置顶候选 is_user=1");
-    Check(!after.empty() && after[0].weight >= 100000.0f,
-          "用户权重带大常数（>=100000）", std::to_string(after[0].weight));
+    auto once = Phrase(eng.e, "pengyou", 6);
+    const int oi = Find(once, "鹏游");
+    Check(oi >= 0, "学一次 鹏游 进了候选", Dump(once));
+    Check(oi >= 0 && once[(size_t)oi].is_user == 1, "学一次 is_user=1",
+          Dump(once));
+    Check(oi >= 0 && once[(size_t)oi].weight < 100000.0f,
+          "学一次不给置顶常数（< 100000）",
+          oi >= 0 ? std::to_string(once[(size_t)oi].weight) : "候选里没有");
+    Check(oi >= 0 && once[(size_t)oi].weight > 10100.0f,
+          "学一次仍然高于生僻词（> 10100）",
+          oi >= 0 ? std::to_string(once[(size_t)oi].weight) : "候选里没有");
 
-    /* 学词要落盘：换一个引擎实例仍应置顶 */
+    /* 上面这一屏它可能因为"最近上屏 +0.35"排第一，那不是权重赢了：
+       换一个引擎实例（recent 清空）才能看出权重的真实位置。 */
+    {
+        Eng fresh(data, up);
+        if (fresh.ok()) {
+            auto reloaded_once = Phrase(fresh.e, "pengyou", 6);
+            Check(First(reloaded_once) == "朋友",
+                  "只选过一次：重开引擎后 朋友 仍是首位（没被钉死）",
+                  Dump(reloaded_once));
+            Check(Find(reloaded_once, "鹏游") > 0,
+                  "只选过一次：鹏游 仍在候选里", Dump(reloaded_once));
+        } else {
+            Check(false, "重开引擎（只学一次）", "");
+        }
+    }
+
+    /* 再选一次：count=2，这才算常用，给置顶常数 */
+    ime_learn(eng.e, "pengyou", "鹏游", 1.0f);
+    auto twice = Phrase(eng.e, "pengyou", 6);
+    Check(First(twice) == "鹏游", "学两次 鹏游 置顶", Dump(twice));
+    Check(!twice.empty() && twice[0].weight >= 100000.0f,
+          "第二次起给置顶常数（>=100000）",
+          twice.empty() ? "" : std::to_string(twice[0].weight));
+
+    /* 学词要落盘：换一个引擎实例仍应置顶。这条同时守住「计数不能只留在
+       内存」—— 原来同一个词第二次 Add 不写 WAL，重开引擎 count 退回 1，
+       置顶就丢了。 */
     Eng again(data, up);
     if (again.ok()) {
         auto reloaded = Phrase(again.e, "pengyou", 6);
-        Check(First(reloaded) == "鹏游", "重开引擎后仍然置顶（已落盘）",
+        Check(First(reloaded) == "鹏游", "重开引擎后仍然置顶（次数已落盘）",
               Dump(reloaded));
     } else {
         Check(false, "重新打开学词后的用户库", "");
