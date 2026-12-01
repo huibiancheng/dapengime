@@ -147,6 +147,18 @@ IME_API int ime_query_sentence(ImeEngine* eng,
                                int max_results,
                                ImeCandidate* out);
 
+/*
+ * 查询表情候选（数据来自同目录 emoji.bin，缺失时返回 0）
+ *   query       : 关键词，ASCII 拼音/英文（如 "weixiao" / "rose"）或中文
+ *   max_results : 最多返回多少条
+ *   out         : word 为 UTF-8 表情，pinyin_len 固定 0，weight 为匹配分
+ * 返回实际条数。表情不参与文字候选排序，也不会被学进用户词库。
+ */
+IME_API int ime_query_emoji(ImeEngine* eng,
+                            const char* query,
+                            int max_results,
+                            ImeCandidate* out);
+
 /* 清掉"上一个上屏词"，用于跨应用/换焦点时断开 bigram 上下文 */
 IME_API void ime_break_context(ImeEngine* eng);
 

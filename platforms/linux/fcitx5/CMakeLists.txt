@@ -17,6 +17,7 @@ set(DAPENGIME_DATADIR "${CMAKE_INSTALL_FULL_DATADIR}/dapengime"
 # ---- 共享核心：与 Windows/后续 macOS 宿主同一份源码 ----
 add_library(dapengime_core STATIC
     ${DAPENGIME_REPO_ROOT}/core/src/ime_core.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_emoji.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_fst.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_user_trie.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_config.cpp

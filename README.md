@@ -18,6 +18,7 @@
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
 | **模糊容错** | 默认生效：整串没有被词完整覆盖时，按编辑距离 1→2→3 找回整词 | `fenghangling` → 凤凰岭（30 µs）、`beijng` → 北京 |
 | **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
+| **表情输入** | 输入 `:` 进入表情检索，拼音/英文关键词匹配，空格上屏；数据来自 CLDR | `:weixiao` → ☺️、`:meigui` → 🌹 |
 
 ### 中文排版
 
@@ -68,6 +69,7 @@
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
 | 简拼索引 | `abbrev.bin` 15.8 MB，15.9 万键 / 47.3 万候选（含混拼校验用的拼音） |
+| 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
 ## 设计原则
@@ -131,12 +133,14 @@ ime/
 │       ├── ime_fst.cpp         # DAWG 最小化 + mmap 加载 + 三种查询
 │       ├── ime_user_trie.cpp   # 用户词库：双数组 Trie + 快照/WAL
 │       ├── ime_config.cpp      # 极简 JSON 解析 + 默认值回落
+│       ├── ime_emoji.cpp       # 表情索引：加载 emoji.bin + 关键词匹配
 │       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
 │   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
+│   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── dict_query.cpp          # 命令行查询：--exact / --phrase / --sentence / --split
@@ -502,11 +506,14 @@ python tools/build_polyphone.py data            # 多音字表（依赖 large_pi
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引
+python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
 
 `abbrev.bin` 必须和 `candidates.bin` 放在同一目录：引擎按候选表的路径推导出
 `abbrev.bin`，文件缺失时简拼功能自动关闭，全拼照常可用。
+
+`emoji.bin` 同理放在候选表同目录，缺失时只是没有表情检索，不影响文字输入。
 
 `zhconv` 只在构建词库时用到，运行时不依赖 Python。rime-essay 是繁体词频表，
 不转换的话「因为/现在/已经/他们」这类高频虚词拿不到真实词频，会被同音生僻词
