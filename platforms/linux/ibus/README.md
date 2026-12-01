@@ -12,6 +12,8 @@ Chromium / Electron 都通过各自成熟的 IBus 桥接工作，X11 与 Wayland
 - 数字键 `1`–`9` 选词，`←` / `→` 翻页，空格取首选，回车提交原始拼音，
   `Esc` 清空
 - 选中即学习，用户词频写入 `~/.local/share/dapengime/user-ibus.txt`
+- 表情检索：文本模式输入 `:` 进入，拼音/英文关键词（`weixiao`、`rose`、
+  `wx`）匹配，空格或数字上屏；表情不写词库、不混排
 - 焦点移出时调用 `ime_break_context`，避免跨窗口污染组句上下文
 
 ## 依赖

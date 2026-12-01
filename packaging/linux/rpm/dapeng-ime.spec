@@ -35,7 +35,7 @@ sed -e "s|@EXEC@|%{_libexecdir}/ibus-engine-dapeng|g" \
     platforms/linux/ibus/dapeng.xml.in \
     > %{buildroot}%{_datadir}/ibus/component/dapeng.xml
 mkdir -p %{buildroot}%{_datadir}/dapengime
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin emoji.bin; do
     install -m644 "data/$f" "%{buildroot}%{_datadir}/dapengime/$f"
 done
 

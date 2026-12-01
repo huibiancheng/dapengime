@@ -463,6 +463,28 @@ static void TestLegacyFilter(const std::string& data, const std::string& dir) {
 
 /* ------------------------------------------------------------------ */
 /* main                                                                */
+/* 表情索引是可选数据，缺失时 query 应返回 0 而不是崩溃 */
+static void TestEmoji(ImeEngine* e) {
+    Section("表情关键词检索（emoji.bin）");
+    ImeCandidate out[8];
+
+    int n = ime_query_emoji(e, "meigui", 8, out);
+    Check(n > 0 && std::strcmp(out[0].word, "🌹") == 0, "meigui 首选 🌹");
+
+    n = ime_query_emoji(e, "rose", 8, out);
+    Check(n > 0 && std::strcmp(out[0].word, "🌹") == 0, "rose 首选 🌹");
+
+    n = ime_query_emoji(e, "weixiao", 8, out);
+    bool smile = false;
+    for (int i = 0; i < n; ++i) {
+        if (std::strcmp(out[i].word, "☺️") == 0) smile = true;
+    }
+    Check(smile, "weixiao 包含 ☺️");
+
+    n = ime_query_emoji(e, "haha", 8, out);
+    Check(n > 0 && std::strcmp(out[0].word, "😃") == 0, "haha 首选 😃");
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -504,6 +526,7 @@ int main(int argc, char** argv) {
         TestCorrect(eng.e);
         TestAbbrevMix(eng.e);
         TestSentence(eng.e);
+        TestEmoji(eng.e);
         LearnAll(eng.e);
     }
 

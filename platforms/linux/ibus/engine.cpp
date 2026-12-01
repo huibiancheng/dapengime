@@ -110,6 +110,7 @@ struct EngineState {
     std::string buffer;
     std::vector<ImeCandidate> cands;
     int page = 0;
+    bool emoji = false;   /* ":" 触发的表情检索模式 */
 };
 
 G_DEFINE_TYPE(DapengEngine, dapeng_engine, IBUS_TYPE_ENGINE)
@@ -140,8 +141,14 @@ void refresh(DapengEngine *self) {
     }
 
     st->cands.resize(kMaxCandidates);
-    int n = ime_query_phrase(g_engine, st->buffer.c_str(), kMaxCandidates,
+    int n = 0;
+    if (st->emoji) {
+        n = ime_query_emoji(g_engine, st->buffer.c_str(), kMaxCandidates,
+                            st->cands.data());
+    } else {
+        n = ime_query_phrase(g_engine, st->buffer.c_str(), kMaxCandidates,
                              st->cands.data());
+    }
     if (n < 0) {
         n = 0;
     }
@@ -149,7 +156,7 @@ void refresh(DapengEngine *self) {
 
     /* 整句组句：整串能被完整解码成多个词时，把整句压到候选最前，
        按一次空格就整句上屏。与 Windows TSF 前端保持一致。 */
-    if (st->buffer.size() >= 4) {
+    if (!st->emoji && st->buffer.size() >= 4) {
         ImeCandidate sent[3];
         const int sn =
             ime_query_sentence(g_engine, st->buffer.c_str(), 3, sent);
@@ -179,9 +186,10 @@ void refresh(DapengEngine *self) {
         st->page = 0;
     }
 
+    const std::string preedit = st->emoji ? "：" + st->buffer : st->buffer;
     ibus_engine_update_preedit_text(
-        engine, ibus_text_new_from_string(st->buffer.c_str()),
-        static_cast<guint>(g_utf8_strlen(st->buffer.c_str(), -1)), TRUE);
+        engine, ibus_text_new_from_string(preedit.c_str()),
+        static_cast<guint>(g_utf8_strlen(preedit.c_str(), -1)), TRUE);
 
     IBusLookupTable *table = ibus_lookup_table_new(kPageSize, 0, TRUE, FALSE);
     for (int i = 0; i < n; ++i) {
@@ -202,6 +210,7 @@ void commitCandidate(DapengEngine *self, int index) {
     }
 
     const ImeCandidate cand = st->cands[index];
+    const bool emoji_mode = st->emoji;
     /* pinyin_len 为负 = 这段拼音不是这个词的完整拼音（词典前缀扩展、拼错纠正、
        模糊命中），上屏照样按绝对值吃掉字母，但不学词——否则 kaifa 选「开放」
        会写成 kaifa → 开放。 */
@@ -211,7 +220,7 @@ void commitCandidate(DapengEngine *self, int index) {
     if (consume <= 0) consume = static_cast<int>(st->buffer.size());
     consume = std::min(consume, static_cast<int>(st->buffer.size()));
 
-    if (learnable) {
+    if (learnable && !emoji_mode) {
         ime_learn(g_engine,
                   st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
                   cand.word, 1.0f);
@@ -221,6 +230,7 @@ void commitCandidate(DapengEngine *self, int index) {
     st->buffer.erase(0, static_cast<size_t>(consume));
     st->page = 0;
     if (st->buffer.empty()) {
+        st->emoji = false;
         st->cands.clear();
         hideAll(engine);
     } else {
@@ -238,6 +248,102 @@ void commitRaw(DapengEngine *self) {
     hideAll(engine);
 }
 
+/* 表情检索模式下的按键：空格/数字上屏，Esc 退出，其它字符继续检索 */
+gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
+    IBusEngine *engine = IBUS_ENGINE(self);
+    EngineState *st = self->state;
+
+    switch (keyval) {
+    case IBUS_KEY_BackSpace:
+        if (!st->buffer.empty()) {
+            st->buffer.pop_back();
+        }
+        st->page = 0;
+        if (st->buffer.empty()) {
+            st->emoji = false;
+            st->cands.clear();
+            hideAll(engine);
+        } else {
+            refresh(self);
+        }
+        return TRUE;
+    case IBUS_KEY_Escape:
+        st->emoji = false;
+        st->buffer.clear();
+        st->cands.clear();
+        st->page = 0;
+        hideAll(engine);
+        return TRUE;
+    case IBUS_KEY_Return:
+    case IBUS_KEY_KP_Enter:
+        commitRaw(self);
+        st->emoji = false;
+        return TRUE;
+    case IBUS_KEY_space:
+        if (!st->cands.empty()) {
+            commitCandidate(self, st->page * kPageSize);
+        } else {
+            st->emoji = false;
+            st->buffer.clear();
+            hideAll(engine);
+        }
+        return TRUE;
+    case IBUS_KEY_Page_Up:
+    case IBUS_KEY_Left:
+        if (st->page > 0) {
+            --st->page;
+            refresh(self);
+        }
+        return TRUE;
+    case IBUS_KEY_Page_Down:
+    case IBUS_KEY_Right: {
+        const int pages =
+            std::max(1, (static_cast<int>(st->cands.size()) + kPageSize - 1) /
+                            kPageSize);
+        if (st->page + 1 < pages) {
+            ++st->page;
+            refresh(self);
+        }
+        return TRUE;
+    }
+    default:
+        break;
+    }
+
+    int digit = 0;
+    if (keyval >= IBUS_KEY_1 && keyval <= IBUS_KEY_9) {
+        digit = static_cast<int>(keyval - IBUS_KEY_1) + 1;
+    } else if (keyval >= IBUS_KEY_KP_1 && keyval <= IBUS_KEY_KP_9) {
+        digit = static_cast<int>(keyval - IBUS_KEY_KP_1) + 1;
+    }
+    if (digit > 0) {
+        const int index = st->page * kPageSize + (digit - 1);
+        if (index < static_cast<int>(st->cands.size())) {
+            commitCandidate(self, index);
+        }
+        return TRUE;
+    }
+
+    guint k = keyval;
+    if (k >= 'A' && k <= 'Z') {
+        k = k - 'A' + 'a';
+    }
+    if (k >= 'a' && k <= 'z') {
+        st->buffer.push_back(static_cast<char>(k));
+        st->page = 0;
+        refresh(self);
+        return TRUE;
+    }
+
+    /* 其它键退出表情模式，按键交给应用 */
+    st->emoji = false;
+    st->buffer.clear();
+    st->cands.clear();
+    st->page = 0;
+    hideAll(engine);
+    return FALSE;
+}
+
 gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
                       guint state) {
     (void)keycode;
@@ -253,7 +359,20 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         if (!st->buffer.empty()) {
             commitRaw(self);
         }
+        st->emoji = false;
         return FALSE;
+    }
+
+    /* 文本模式、无待上屏拼音时，输入 : 或 ： 进入表情检索 */
+    if (!st->emoji && st->buffer.empty() &&
+        (keyval == ':' || keyval == 0xFF1A)) {
+        st->emoji = true;
+        st->page = 0;
+        refresh(self);
+        return TRUE;
+    }
+    if (st->emoji) {
+        return handleEmojiKey(self, keyval);
     }
 
     guint k = keyval;
@@ -352,6 +471,7 @@ void onFocusOut(IBusEngine *engine) {
     if (!self->state->buffer.empty()) {
         commitRaw(self);
     }
+    self->state->emoji = false;
     /* 换应用就断上下文，避免把别的窗口的上屏词带进 bigram 组句 */
     ime_break_context(g_engine);
     hideAll(engine);
@@ -362,6 +482,7 @@ void onReset(IBusEngine *engine) {
     self->state->buffer.clear();
     self->state->cands.clear();
     self->state->page = 0;
+    self->state->emoji = false;
     hideAll(engine);
 }
 

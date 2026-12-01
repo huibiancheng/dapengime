@@ -1,4 +1,5 @@
 #include "ime_core.h"
+#include "ime_emoji.h"
 #include "ime_fst.h"
 #include "ime_syllables.h"
 #include "ime_user_trie.h"
@@ -399,6 +400,7 @@ struct ImeEngine {
     ime::FstReader fst;
     CandTable cand;
     AbbrevTable abbrev;      /* 简拼索引，缺文件时 valid()=false，功能自动关闭 */
+    ime::EmojiIndex emoji;   /* 表情索引，缺 emoji.bin 时 query 恒返回 0 */
     ime::UserTrie user;
     std::string user_path;
     std::string user_dat;
@@ -434,6 +436,14 @@ std::string AbbrevPathOf(const char* cand_path) {
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "abbrev.bin";
     return p.substr(0, sep + 1) + "abbrev.bin";
+}
+
+/* 表情索引与候选表同目录，缺文件时表情功能自动关闭 */
+std::string EmojiPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "emoji.bin";
+    return p.substr(0, sep + 1) + "emoji.bin";
 }
 
 /* 字级搭配种子与候选表同目录：优先 bigram_seed.bin，缺失时退回 .txt */
@@ -514,6 +524,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     }
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
+    /* 表情索引同样可选，缺失不影响文字输入 */
+    eng->emoji.load(EmojiPathOf(cand_path));
     return eng;
 }
 
@@ -1860,6 +1872,12 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
         eng->last_word = cur;
     }
     if (fp) std::fclose(fp);   /* 立即落盘：输入法进程随时可能被结束 */
+}
+
+IME_API int ime_query_emoji(ImeEngine* eng, const char* query,
+                            int max_results, ImeCandidate* out) {
+    if (!eng || !query || !*query || max_results <= 0 || !out) return 0;
+    return eng->emoji.query(query, max_results, out);
 }
 
 IME_API void ime_break_context(ImeEngine* eng) {
