@@ -6,7 +6,7 @@
 
 - macOS 11 及以上
 - Xcode Command Line Tools：`xcode-select --install`
-- 仓库内已有 `data/` 下七个运行时文件（`base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin`、`initial.bin`、`bigram_seed.bin`、`emoji.bin`）
+- 仓库内已有 `data/` 下八个运行时文件（`base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin`、`initial.bin`、`bigram_seed.bin`、`word_bigram.bin`、`emoji.bin`）
 
 ## 构建
 

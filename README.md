@@ -71,6 +71,7 @@
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
 | 简拼索引 | `abbrev.bin` 15.8 MB，15.9 万键 / 47.3 万候选（含混拼校验用的拼音） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
+| 词级搭配表 | `word_bigram.bin` 0.8 MB，6.8 万条正 PMI 词对（开源语料统计，补"中国\|人民"这类多字词歧义） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
@@ -164,6 +165,7 @@ ime/
 │   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
+│   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin（PMI）
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
@@ -186,7 +188,8 @@ ime/
 │   ├── base.fst                # 压缩 FST 结构（6.7 MB）
 │   ├── keys.bin                # key -> 候选表偏移索引（5.5 MB）
 │   ├── candidates.bin          # 候选词表（6.1 MB）
-│   └── initial.bin             # 首字母单字表（声母整句用，12 KB）
+│   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
+│   └── word_bigram.bin         # 语料统计的词级搭配表（声母整句消歧，0.8 MB）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -459,11 +462,16 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
   （`DictLogFreq`），查不到（纯自造词）才给中性值，学过的再加 0.2。
   否则用户打字越多，输入法反而越不准：带 406 条用户词时准确率一度从 86% 掉到 67%。
 
-**上下文**分两层，都在 `ContextBonus` 里：
+**上下文**分三层，都在 `ContextBonus` 里：
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **字级搭配种子**（`bigram_seed.bin`，随词典发布 2.8 MB）：从词库内部相邻字统计——
+2. **词级搭配**（`word_bigram.bin`，0.8 MB）：构建期用开源中文语料统计相邻词对的
+   PMI（点互信息），按共现次数收缩后只保留正搭配。运行时 mmap + 二分查找，
+   命中加分、未命中不加不减。它补的是字级种子管不到的地方——`zgrm` 的
+   「中国\|人们」和「中国\|人民」都是合法切分，词频只差 0.54，靠「中国→人民」
+   的语料搭配把后者顶到首位。文件缺失时这一层自动跳过。
+3. **字级搭配种子**（`bigram_seed.bin`，随词典发布 2.8 MB）：从词库内部相邻字统计——
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。
@@ -574,6 +582,7 @@ python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引
 python tools/build_initial.py data/lexicon.txt data/initial.bin # 首字母单字表（声母整句）
+python tools/build_word_bigram.py --corpus <中文语料> --out data/word_bigram.bin  # 词级搭配
 python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
@@ -583,6 +592,21 @@ python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 
 `initial.bin` 同样放在候选表同目录，只在声母整句里补"单字母 → 单字"这一跳；
 缺失时声母整句自动降级为多字词路径，不影响全拼和简拼。
+
+`word_bigram.bin` 也放在候选表同目录。仓库里的版本由中文维基语料（CC BY-SA 3.0，
+取自 [pleisto/wikipedia-cn-20230720-filtered](https://huggingface.co/datasets/pleisto/wikipedia-cn-20230720-filtered)）
+前 3000 万字统计得到，只保留 PMI 为正的 6.8 万条词对：
+
+```bash
+# 只需要前 160 MB 的 JSON 前缀，下载后 build 脚本会自动抽正文字段
+curl -L -r 0-167772159 -o /tmp/wiki_cn.json \
+  https://hf-mirror.com/datasets/pleisto/wikipedia-cn-20230720-filtered/resolve/main/wikipedia-cn-20230720-filtered.json
+python tools/build_word_bigram.py --corpus /tmp/wiki_cn.json --out data/word_bigram.bin
+```
+
+也可以 `--corpus` 指向任意 UTF-8 纯文本（`--format text`，一行一段）或 JSONL
+（自动找 `completion`/`text`/`content` 字段），换语料复现。整个统计过程只在构建期
+进行，运行时仍然完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
 
 `emoji.bin` 同理放在候选表同目录，缺失时只是没有表情检索，不影响文字输入。
 
@@ -662,7 +686,7 @@ TSF 外壳已实现：
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
 | 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
 | 整句组句（字母级 DAG + Viterbi） | ✅ 21 句实测 18 句正确（86%）；无统计语言模型，同音对仍会错 |
-| 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；无句级语料，同音词按词频取舍 |
+| 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
 | 磁盘二进制格式 + mmap | ✅ 格式验证通过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |

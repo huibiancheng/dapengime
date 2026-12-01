@@ -6,7 +6,8 @@
     "dict": "tools/build_dict_v2.py",
     "abbrev": "tools/build_abbrev.py",
     "initial": "tools/build_initial.py",
-    "bigram": "tools/build_bigram.py"
+    "bigram": "tools/build_bigram.py",
+    "word_bigram": "tools/build_word_bigram.py"
   },
   "files": {
     "base.fst": {
@@ -32,6 +33,10 @@
     "bigram_seed.bin": {
       "size": 2845188,
       "sha256": "ce8666fc9f78f7a811273262ad40d18a366bc25dd8cd958fdb329cb14e8c35e7"
+    },
+    "word_bigram.bin": {
+      "size": 814632,
+      "sha256": "3280f342cdc4b298a17be3512bf71283d6a3788ff9bfe56699298f58e49a92b7"
     }
   }
 }

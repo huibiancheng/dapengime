@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""从开源中文语料挖"词级 bigram"，给声母整句/全拼整句做上下文加分。
+
+背景：字级种子（build_bigram.py）只能管"两个单字相邻"的位置，遇到
+"中国人们 / 中国人民"这种多字词之间的同音歧义就无能为力。词级 bigram
+用真实语料统计"前词→后词"的搭配强度，补上这一层。
+
+统计口径：
+  1. 用词典（lexicon.txt）对语料做 unigram 最大概率分词（只当分词器用）；
+  2. 统计相邻词对 (a, b) 的共现次数；
+  3. 打分用 PMI（点互信息）再按次数收缩：
+         pmi   = log10(c_ab * N / (c_a * c_b))
+         score = pmi * c_ab / (c_ab + SHIFT)
+     只保留 score > 0 的词对——运行时"命中就加分，没命中不加不减"，
+     所以表里只该有"确实常搭配"的组合。高频但无搭配关系的词对
+     （的+时候之外的大量组合）PMI 接近 0，不会挤进来。
+
+产物 word_bigram.bin 布局（运行时 mmap + 二分查找）：
+  [u32 magic 'WDBG'][u32 version][u32 count]
+  [count x {u64 pair_hash, f32 score}]，按 pair_hash 升序
+pair_hash = FNV-1a 64(前词 UTF-8 + 0x01 + 后词 UTF-8)，与运行时同款。
+
+用法示例：
+  # 中文维基（CC BY-SA 3.0）前 30M 字
+  python3 tools/build_word_bigram.py \
+      --corpus ~/.cache/dapengime/wiki_cn_prefix.json \
+      --lexicon data/lexicon.txt --out data/word_bigram.bin
+
+  # 自己的纯文本语料（每行一段即可）
+  python3 tools/build_word_bigram.py --corpus my.txt --format text
+"""
+
+import argparse
+import io
+import json
+import os
+import struct
+import sys
+from array import array
+from collections import Counter
+
+WDBG_MAGIC = 0x47424457          # 小端写出即 "WDBG"
+WDBG_VERSION = 1
+FNV_OFFSET = 14695981039346656037
+FNV_PRIME = 1099511628211
+
+def fnv1a64(data):
+    h = FNV_OFFSET
+    for b in data:
+        h ^= b
+        h = (h * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def is_cjk(ch):
+    o = ord(ch)
+    return (0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF
+            or 0xF900 <= o <= 0xFAFF)
+
+
+# ---------------------------------------------------------------- 语料读取
+
+def iter_json_texts(path):
+    """从 JSON/JSONL 语料里抽正文。
+
+    兼容两种形态：
+      - 整个文件是一个 JSON 数组（维基数据集），每个对象带 completion/text；
+      - 每行一个 JSON 对象。
+    只做"找键 → 找字符串"的流式扫描，坏尾（下载截断）自动丢弃。
+    """
+    with io.open(path, encoding="utf-8", errors="ignore") as f:
+        data = f.read()
+    # 只挑文件中真实存在的一个正文字段；每轮都搜全部键会让扫描退化成 O(n^2)
+    keys = ['"completion"', '"text"', '"content"']
+    key = None
+    for k in keys:
+        if data.find(k) >= 0:
+            key = k
+            break
+    if key is None:
+        return
+    pos = 0
+    while True:
+        best = data.find(key, pos)
+        if best < 0:
+            return
+        p = data.find(":", best + len(key))
+        if p < 0:
+            return
+        p += 1
+        while p < len(data) and data[p] in " \t\r\n":
+            p += 1
+        if p >= len(data) or data[p] != '"':
+            pos = best + len(key)
+            continue
+        q = p + 1
+        while q < len(data):
+            c = data[q]
+            if c == "\\":
+                q += 2
+                continue
+            if c == '"':
+                break
+            q += 1
+        if q >= len(data):
+            return                       # 截断的最后一条，丢弃
+        try:
+            yield json.loads(data[p:q + 1])
+        except Exception:
+            pass
+        pos = q + 1
+
+
+def iter_corpus_texts(paths, fmt, max_chars):
+    """按需产出文本段，累计汉字数达到 max_chars 就停。"""
+    total = 0
+    for path in paths:
+        use_json = fmt == "json" or (fmt == "auto" and path.endswith(".json"))
+        if use_json:
+            it = iter_json_texts(path)
+        else:
+            def _lines(p=path):
+                with io.open(p, encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        yield line
+            it = _lines()
+        for text in it:
+            if not text:
+                continue
+            total += sum(1 for ch in text if is_cjk(ch))
+            yield text
+            if max_chars and total >= max_chars:
+                return
+
+
+# ---------------------------------------------------------------- 分词
+
+def load_lexicon(path, max_word_len):
+    """词 -> 权重（100*log10 词频量级）。只收不超过 max_word_len 的词。"""
+    vocab = {}
+    with io.open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            word = parts[1]
+            if not word or len(word) > max_word_len:
+                continue
+            try:
+                w = float(parts[2])
+            except ValueError:
+                continue
+            # 同一词条可能重复，取较大权重
+            if w > vocab.get(word, -1e9):
+                vocab[word] = w
+    return vocab
+
+
+def segment_run(s, vocab, max_word_len, seg_cost, single_pen):
+    """对一段纯汉字做 unigram 最大概率分词，返回词列表。
+
+    单字的词典权重是"字频"，多字词是"词频"，量纲不可直接比——不压住单字
+    的话"中|国"永远赢过"中国"。single_pen 就是补这个差价。"""
+    n = len(s)
+    best = [0.0] * (n + 1)
+    back = [1] * (n + 1)
+    for i in range(1, n + 1):
+        maxl = max_word_len if max_word_len < i else i
+        bestv = -1e18
+        bi = 1
+        for l in range(1, maxl + 1):
+            w = vocab.get(s[i - l:i])
+            if w is None:
+                if l != 1:
+                    continue
+                w = 150.0            # 词典外单字给一个中等字频，保证总能切
+            if l == 1:
+                w -= single_pen
+            v = best[i - l] + w - seg_cost
+            if v > bestv:
+                bestv = v
+                bi = l
+        best[i] = bestv
+        back[i] = bi
+    out = []
+    i = n
+    while i > 0:
+        l = back[i]
+        out.append(s[i - l:i])
+        i -= l
+    out.reverse()
+    return out
+
+
+def tokenize_corpus(paths, fmt, vocab, max_word_len, max_chars, seg_cost,
+                    single_pen):
+    """第一遍：分词并把 token 存成 id 序列（-1 为段边界）。
+
+    返回 (seq, counts)：counts[id] 是词频；id 与词字符串的映射通过 words 列表。
+    """
+    import re
+    cjk_re = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+    word_id = {}
+    words = []
+    counts = array("q")
+    seq = array("i")
+    for text in iter_corpus_texts(paths, fmt, max_chars):
+        for run in cjk_re.findall(text):
+            if len(run) < 2:
+                continue
+            for tok in segment_run(run, vocab, max_word_len, seg_cost,
+                                   single_pen):
+                i = word_id.get(tok)
+                if i is None:
+                    i = len(words)
+                    word_id[tok] = i
+                    words.append(tok)
+                    counts.append(0)
+                counts[i] += 1
+                seq.append(i)
+            seq.append(-1)
+    return seq, words, counts
+
+
+# ---------------------------------------------------------------- 统计与写盘
+
+def count_pairs(seq, counts, vocab_top):
+    """第二遍：只统计高频词之间的词对，控制内存。"""
+    nwords = len(counts)
+    if nwords == 0:
+        return Counter(), 0
+    order = sorted(range(nwords), key=lambda i: -counts[i])[:vocab_top]
+    allowed = set(order)
+    pairs = Counter()
+    total = 0
+    prev = -1
+    for cur in seq:
+        if cur < 0:
+            prev = -1
+            continue
+        if prev >= 0 and prev in allowed and cur in allowed:
+            pairs[prev * nwords + cur] += 1
+            total += 1
+        prev = cur
+    return pairs, total
+
+
+def build_scores(words, counts, pairs, total, min_count, shift):
+    """词对 -> (score, count)，只留 score>0 的搭配。"""
+    import math
+    nwords = len(counts)
+    out = {}
+    logn = math.log10(total) if total > 0 else 0.0
+    for key, c_ab in pairs.items():
+        if c_ab < min_count:
+            continue
+        a, b = divmod(key, nwords)
+        ca = counts[a]
+        cb = counts[b]
+        if ca <= 0 or cb <= 0:
+            continue
+        pmi = math.log10(c_ab) + logn - math.log10(ca) - math.log10(cb)
+        score = pmi * (c_ab / (c_ab + shift))
+        if score <= 0.0:
+            continue
+        out[(words[a], words[b])] = (score, c_ab)
+    return out
+
+
+def write_bin(path, items, max_pairs):
+    """items: {(a,b): (score, count)}。按次数裁剪后按 hash 升序写盘。"""
+    ranked = sorted(items.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))
+    if max_pairs and len(ranked) > max_pairs:
+        ranked = ranked[:max_pairs]
+    recs = []
+    for (a, b), (score, _c) in ranked:
+        h = fnv1a64(a.encode("utf-8") + b"\x01" + b.encode("utf-8"))
+        recs.append((h, score))
+    recs.sort(key=lambda r: r[0])
+    with open(path, "wb") as f:
+        f.write(struct.pack("<III", WDBG_MAGIC, WDBG_VERSION, len(recs)))
+        for h, score in recs:
+            f.write(struct.pack("<Qf", h, score))
+    return len(recs), len(ranked)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="从中文语料构建词级 bigram（word_bigram.bin）")
+    ap.add_argument("--corpus", nargs="+", required=True,
+                    help="语料文件，可多个；JSON 自动抽正文")
+    ap.add_argument("--format", choices=["auto", "json", "text"], default="auto",
+                    help="语料格式，默认按扩展名判断")
+    ap.add_argument("--lexicon", default="data/lexicon.txt",
+                    help="分词词典（默认 data/lexicon.txt）")
+    ap.add_argument("--out", default="data/word_bigram.bin",
+                    help="输出二进制（默认 data/word_bigram.bin）")
+    ap.add_argument("--max-chars", type=int, default=30000000,
+                    help="最多读多少汉字，控制内存与耗时（默认 3 千万）")
+    ap.add_argument("--max-word-len", type=int, default=4,
+                    help="分词用的最长词长（默认 4）")
+    ap.add_argument("--seg-cost", type=float, default=100.0,
+                    help="分词每多一段的成本（默认 100，约 1 个 log10）")
+    ap.add_argument("--single-pen", type=float, default=350.0,
+                    help="分词时单字的字频惩罚，弥补字频/词频量纲差（默认 350）")
+    ap.add_argument("--vocab-top", type=int, default=150000,
+                    help="只统计词频前 N 的词构成的词对（默认 15 万）")
+    ap.add_argument("--min-count", type=int, default=20,
+                    help="词对最少共现次数（默认 20）")
+    ap.add_argument("--shift", type=float, default=10.0,
+                    help="PMI 置信度收缩：c/(c+shift)（默认 10）")
+    ap.add_argument("--max-pairs", type=int, default=1200000,
+                    help="最多保留多少个词对（默认 120 万）")
+    ap.add_argument("--probe", default="中国 人民,中国 人们,的 时候",
+                    help="构建后打印这些词对的分数，用逗号分隔")
+    args = ap.parse_args()
+
+    for p in args.corpus:
+        if not os.path.exists(p):
+            sys.stderr.write("语料不存在: %s\n" % p)
+            return 1
+
+    sys.stdout.write("读取词典: %s\n" % args.lexicon)
+    vocab = load_lexicon(args.lexicon, args.max_word_len)
+    sys.stdout.write("分词词表: %d 条（≤%d 字）\n" % (len(vocab), args.max_word_len))
+
+    sys.stdout.write("第一遍分词（上限 %d 汉字）...\n" % args.max_chars)
+    seq, words, counts = tokenize_corpus(
+        args.corpus, args.format, vocab, args.max_word_len,
+        args.max_chars, args.seg_cost, args.single_pen)
+    total_tokens = len(seq) - sum(1 for x in seq if x < 0)
+    sys.stdout.write("token %d，不同词 %d\n" % (total_tokens, len(words)))
+
+    sys.stdout.write("第二遍统计词对（前 %d 词）...\n" % args.vocab_top)
+    pairs, total_pairs = count_pairs(seq, counts, args.vocab_top)
+    sys.stdout.write("不同词对 %d，参与统计的相邻对 %d\n"
+                     % (len(pairs), total_pairs))
+
+    sys.stdout.write("计算 PMI...\n")
+    scores = build_scores(words, counts, pairs, total_pairs,
+                          args.min_count, args.shift)
+    sys.stdout.write("正搭配词对 %d\n" % len(scores))
+
+    nrec, kept = write_bin(args.out, scores, args.max_pairs)
+    size = os.path.getsize(args.out)
+    sys.stdout.write("已生成: %s（%d 条，%.1f MB）\n"
+                     % (args.out, nrec, size / 1048576.0))
+
+    # 抽查：按 score 排序的头部 + 用户指定词对
+    top = sorted(scores.items(), key=lambda kv: -kv[1][0])[:10]
+    if top:
+        sys.stdout.write("最强搭配:\n")
+        for (a, b), (s, c) in top:
+            sys.stdout.write("  %s|%s  score=%.2f count=%d\n" % (a, b, s, c))
+    for item in args.probe.split(","):
+        parts = item.strip().split()
+        if len(parts) != 2:
+            continue
+        hit = scores.get((parts[0], parts[1]))
+        if hit:
+            sys.stdout.write("  抽查 %s|%s score=%.2f count=%d\n"
+                             % (parts[0], parts[1], hit[0], hit[1]))
+        else:
+            sys.stdout.write("  抽查 %s|%s 未收录\n" % (parts[0], parts[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

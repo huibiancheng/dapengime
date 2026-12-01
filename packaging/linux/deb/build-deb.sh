@@ -32,7 +32,7 @@ sed -e "s|@EXEC@|/usr/libexec/ibus-engine-dapeng|g" \
     "$ROOT/platforms/linux/ibus/dapeng.xml.in" \
     > "$STAGE/usr/share/ibus/component/dapeng.xml"
 
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     install -m644 "$ROOT/data/$f" "$STAGE/usr/share/dapengime/$f"
 done
 

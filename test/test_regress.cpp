@@ -782,6 +782,36 @@ static void TestContextRank(const std::string& data, const std::string& dir) {
 /* 12. 声母整句学词                                                     */
 /* ------------------------------------------------------------------ */
 
+/* 词级 bigram 自举：构建期从开源语料统计的 word_bigram.bin 应该在
+   没学任何词的情况下就把"zgrm"解成"中国人民"（基线是"中国人们"）。
+   全拼整句同样走 ContextBonus，不能被带偏。 */
+static void TestWordBigram(const std::string& data, const std::string& dir) {
+    Section("词级 bigram 自举（word_bigram.bin）");
+
+    const std::string blob = ReadAll(data + "/word_bigram.bin");
+    Check(blob.size() > 12 && blob.compare(0, 4, "WDBG") == 0,
+          "word_bigram.bin 存在且文件头为 WDBG",
+          blob.empty() ? "文件缺失" : "");
+
+    const std::string ctx = dir + "/word_bigram";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+    std::remove((ctx + "/bigram.txt").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开词级 bigram 测试引擎", ""); return; }
+
+    auto zgrm = AbbrevSentence(eng.e, "zgrm", 4);
+    Check(Find(zgrm, "中国人民") == 0,
+          "zgrm 未学词时首位=中国人民（语料搭配）", Dump(zgrm, 4));
+
+    auto full = Sentence(eng.e, "zhongguorenmin", 4);
+    Check(Find(full, "中国人民") == 0,
+          "全拼整句不受影响：zhongguorenmin → 中国人民", Dump(full, 4));
+}
+
 static void TestAbbrevSentenceLearn(const std::string& data,
                                     const std::string& dir) {
     Section("声母整句学词：逐词 bigram + 整句置顶");
@@ -798,8 +828,8 @@ static void TestAbbrevSentenceLearn(const std::string& data,
         Eng eng(data, up);
         if (!eng.ok()) { Check(false, "打开声母整句学词引擎", ""); return; }
         auto before = AbbrevSentence(eng.e, "zgrm", 4);
-        Check(Find(before, "中国人民") != 0,
-              "学之前 中国人民 不是首位", Dump(before, 4));
+        Check(Find(before, "中国人民") == 0,
+              "未学词时词级 bigram 已让 中国人民 居首", Dump(before, 4));
 
         ime_learn_abbrev_sentence(eng.e, "zgrm", "中国人民", 1.0f);
         auto after = AbbrevSentence(eng.e, "zgrm", 4);
@@ -890,6 +920,7 @@ int main(int argc, char** argv) {
     }
     TestLearnBoost(data, user_dir);
     TestContextRank(data, user_dir);
+    TestWordBigram(data, user_dir);
     TestAbbrevSentenceLearn(data, user_dir);
 
     {

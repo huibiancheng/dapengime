@@ -34,7 +34,7 @@ clang++ -std=c++17 -O2 -fobjc-arc \
 
 echo "[2/3] 写入 Info.plist 与词库..."
 cp "$HERE/Resources/Info.plist" "$APP/Contents/Info.plist"
-for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     cp "$ROOT/data/$f" "$APP/Contents/Resources/data/"
 done
 

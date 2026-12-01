@@ -59,5 +59,6 @@ install(FILES
     ${DAPENGIME_REPO_ROOT}/data/candidates.bin
     ${DAPENGIME_REPO_ROOT}/data/abbrev.bin
     ${DAPENGIME_REPO_ROOT}/data/initial.bin
+    ${DAPENGIME_REPO_ROOT}/data/word_bigram.bin
     DESTINATION ${DAPENGIME_DATADIR}
 )
