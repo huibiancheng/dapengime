@@ -221,6 +221,17 @@ void refresh(DapengEngine *self) {
         }
     }
 
+    if (std::getenv("DAPENGIME_DEBUG")) {
+        if (FILE *f = std::fopen("/tmp/dapeng-debug.log", "a")) {
+            std::fprintf(f, "buf=%s n=%d:", st->buffer.c_str(), n);
+            for (int i = 0; i < n && i < 8; ++i) {
+                std::fprintf(f, " %s(%.1f)", st->cands[i].word, st->cands[i].weight);
+            }
+            std::fprintf(f, "\n");
+            std::fclose(f);
+        }
+    }
+
     const int pages = std::max(1, (n + kPageSize - 1) / kPageSize);
     if (st->page >= pages) {
         st->page = pages - 1;
