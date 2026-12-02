@@ -2892,6 +2892,10 @@ IME_API int ime_query_emoji(ImeEngine* eng, const char* query,
     return eng->emoji.query(query, max_results, out);
 }
 
+IME_API int ime_user_entry_count(ImeEngine* eng) {
+    return eng ? (int)eng->user.EntryCount() : 0;
+}
+
 IME_API void ime_break_context(ImeEngine* eng) {
     if (!eng) return;
     eng->last_word.clear();
