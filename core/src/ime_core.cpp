@@ -2494,11 +2494,14 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
             for (const auto& w : c.words) joined += w;
             if (joined != target) continue;
 
-            /* 用户词库只记一条"规范声母串"（每个音节一个字母，共=字数）：
-               查询时任何组合都会折回这条键，不用把全拼/混打的各种形态都存下来，
-               否则用户词库会越积越大。全拼/混打本来就能靠系统词库的组合匹配出词。 */
+            /* 字和词分开处理：
+               词组：只记一条"规范声母串"（每音节一个字母，长度=字数），
+                     查询时任何组合都会折回这条键，不用把各种形态都存下来。
+               单字：没有「缩写」可言（一个音节就是它自己），只在用户敲了
+                     完整拼音（key 长度 >= 2）时记一条，1 字母键不进词库，
+                     免得被当成词组简拼（li → 里 污染 lixg 的老坑）。 */
             const int chars = Utf8CharCount(target);
-            if (chars >= 1 && chars <= 12) {
+            if (chars >= 2 && chars <= 12) {
                 std::string learn_key = key;
                 if (key.size() > (size_t)chars) {
                     std::unordered_set<std::string> alt;
@@ -2515,6 +2518,8 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                 if (WordFitsPinyinLearn(learn_key, target)) {
                     eng->user.Add(learn_key, target, delta);
                 }
+            } else if (chars == 1 && key.size() >= 2) {
+                eng->user.Add(key, target, delta);
             }
 
             /* 最近用词：按顺序压栈，最后一个词留在队首（最新） */
