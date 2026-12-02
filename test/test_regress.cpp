@@ -1221,6 +1221,10 @@ static void TestAbbrevSentenceLearn(const std::string& data,
             Check(!v.empty() && std::strcmp(v[0].word, "打包上传") == 0,
                   "改选后 dbsc 首位=打包上传（旧默认词降级）", Dump(v, 5));
             Check(Find(v, "带病上场") > 0, "旧默认词仍保留为备选", Dump(v, 5));
+            /* 用户反馈：学完 打包上传 后 dbsc 只剩 2 条，另一个词被"冲掉"。
+               整词路径都是词库里的真实词条，不能按句子的 margin 裁掉。 */
+            Check(Find(v, "东北酸菜") > 0,
+                  "同键其它真实词不被挤出候选窗", Dump(v, 5));
         } else {
             Check(false, "打开改选降级引擎", "");
         }

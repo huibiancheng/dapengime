@@ -2372,6 +2372,16 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
         cands.swap(whole);
     }
 
+    /* 整词路径都是词库里真实存在的词，不能按"整句拼得好不好"来裁：
+       学过 打包上传 后 dbsc 首位分被抬到 106，带病上场(102)、东北酸菜(101)
+       与它差 4~5 分，照搬下面的 margin 会把整批备选一起裁掉，用户会以为
+       词库里的词被"冲掉"了。margin 只用来挡多词硬凑出来的病句。 */
+    if (cands[0].words.size() == 1) {
+        if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize(max_paths);
+        out->swap(cands);
+        return true;
+    }
+
     /* 明显更差的切法不给：候选窗里塞满硬凑的病句只会干扰选择。
        整词置顶后分数会拉开一大截，但至少保留 2 条备选，方便用户改选。 */
     size_t keep = 1;
@@ -2890,10 +2900,6 @@ IME_API int ime_query_emoji(ImeEngine* eng, const char* query,
                             int max_results, ImeCandidate* out) {
     if (!eng || !query || !*query || max_results <= 0 || !out) return 0;
     return eng->emoji.query(query, max_results, out);
-}
-
-IME_API int ime_user_entry_count(ImeEngine* eng) {
-    return eng ? (int)eng->user.EntryCount() : 0;
 }
 
 IME_API void ime_break_context(ImeEngine* eng) {
