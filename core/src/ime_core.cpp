@@ -1870,16 +1870,22 @@ const int   kInitTopWords  = 8;     /* 每条边最多取几个候选词 */
 const float kInitRecentBonus = 0.35f; /* 最近上屏词加分（与全拼排序一致） */
 /* 全拼精确匹配（mianqiang → 勉强）的每字母加分：用户明明把音节打全了，
    就该优先按整词/整段理解，而不是拆成两个声母简拼去凑句子。
-   0.30/字母：mianqiangnengyongl 的 勉强+能用(17 字母全拼) 能压过
+   0.90/字母：mianqiangnengyongl 的 勉强+能用(17 字母全拼) 能压过
    女儿+能够+用来 这种"声母简写凑出来的病句"。 */
-const float kInitExactBonus = 0.90f;
+const float kInitExactBonus = 1.10f;
+/* 混打前缀（zenm → 怎么办，zen 是全拼、m/b 是声母）的每字母加分。
+   比全拼整词低：用户把整段打全（能用）比只打了前半段（用来）更可信。 */
+const float kInitMixBonus = 0.45f;
 
 struct InitEdge {
     std::string word;
     float       weight;
     int         chars;
-    int         py_len;   /* 全拼精确匹配时覆盖的字母数（exact 才有意义） */
-    bool        exact;    /* 这一段是候选词的完整拼音，不是声母简写 */
+    /* 全拼覆盖：exact_len = 整段就是这个词的完整拼音（mianqiang → 勉强）；
+       mix_len = 混打前缀覆盖的字母数（zenmb → 怎么办，zen 是全拼）；
+       纯声母简写两者都为 0。得分按覆盖字母数加分，与具体是哪个词无关。 */
+    int         exact_len;
+    int         mix_len;
 };
 
 struct InitState {
@@ -1896,18 +1902,16 @@ struct DecodedInitials {
 
 void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
                       const std::string& word, float weight, int chars,
-                      int py_len = 0, bool exact = false) {
+                      int exact_len = 0, int mix_len = 0) {
     if (chars <= 0) return;
     auto it = merged->find(word);
     if (it == merged->end()) {
-        (*merged)[word] = InitEdge{word, weight, chars, py_len, exact};
+        (*merged)[word] = InitEdge{word, weight, chars, exact_len, mix_len};
         return;
     }
-    /* 同一个词可能既是纯声母边又是全拼边：精确标记要保留 */
-    if (exact) {
-        it->second.exact = true;
-        if (py_len > it->second.py_len) it->second.py_len = py_len;
-    }
+    /* 同一个词可能既是纯声母边又是全拼边：覆盖数取大的 */
+    if (exact_len > it->second.exact_len) it->second.exact_len = exact_len;
+    if (mix_len > it->second.mix_len) it->second.mix_len = mix_len;
     if (weight > it->second.weight) it->second.weight = weight;
 }
 
@@ -1966,7 +1970,7 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
                         const std::string word(w, wlen);
                         if (Utf8CharCount(word) != (int)cut.size()) return;
                         ConsiderInitWord(&merged, word, wt, (int)cut.size(),
-                                         span, true);
+                                         span, 0);
                     });
             }
         }
@@ -2006,8 +2010,9 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
                             return;
                         }
                         std::string word(w, wlen);
+                        /* 前缀 pre 个字母用户是按全拼打的，计入混打覆盖数 */
                         ConsiderInitWord(&merged, word, wt,
-                                         Utf8CharCount(word));
+                                         Utf8CharCount(word), 0, pre);
                     });
             }
         }
@@ -2041,10 +2046,13 @@ float InitEdgeScore(const InitEdge& e) {
         if (wl > 6.0f) wl = 6.0f;        /* 字典最高频词约 5.5，再高是异常值 */
     }
     float uni = wl - kSentSegCost + kSentLenBonus * (e.chars - 1);
-    /* 全拼精确匹配的段：按覆盖的字母数加分，鼓励"打全了就当整词"。
-       只给 2 字及以上的词加分——单字全拼（mian → 面）本来就是逐字路径，
-       加了分反而会压过真正的词组。 */
-    if (e.exact && e.chars >= 2) uni += kInitExactBonus * (float)e.py_len;
+    /* 全拼覆盖的加分：按"这段里用户打了几个完整拼音字母"算。
+       整段全拼（能用）> 混打前缀（zen 之于 怎么办）> 纯声母。
+       只给 2 字及以上词加分——单字全拼（mian → 面）本来就是逐字路径。 */
+    if (e.chars >= 2) {
+        uni += kInitExactBonus * (float)e.exact_len;
+        uni += kInitMixBonus * (float)e.mix_len;
+    }
     if (e.chars == 1) {
         uni -= kInitSinglePen;
         if (IsCliticChar(e.word)) uni -= kSentCliticPen;

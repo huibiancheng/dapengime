@@ -588,6 +588,18 @@ static void TestUnified(ImeEngine* e) {
               std::strcmp(Unified(e, "mianqiangnengyong", 10)[0].word,
                           "勉强能用") == 0,
           "mianqiangnengyong 首位=勉强能用");
+
+    /* 全拼前缀 + 声母尾：yihou(全拼) + zen(全拼) + mb(声母) → 以后怎么办，
+       不能让 总额(ze)+那么(nm)+不(b) 这种纯声母凑句抢到第一。
+       规则是通用的「全拼覆盖越多分越高」，不是针对某个字符串写死。 */
+    {
+        auto v = Unified(e, "yihouzenmb", 10);
+        Check(!v.empty() && std::strcmp(v[0].word, "以后怎么办") == 0,
+              "yihouzenmb 首位=以后怎么办", Dump(v, 5));
+        auto v2 = Unified(e, "yihouzenm", 10);
+        Check(!v2.empty() && std::strcmp(v2[0].word, "以后怎么") == 0,
+              "yihouzenm 首位=以后怎么", Dump(v2, 5));
+    }
 }
 
 /* ------------------------------------------------------------------ */
