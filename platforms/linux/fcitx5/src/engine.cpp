@@ -253,8 +253,9 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
 void Engine::refresh(fcitx::InputContext *ic, State *st) {
     const int kMaxCandidates = 64;
     st->candidates.resize(kMaxCandidates);
-    int n = ime_query_phrase(core_, st->buffer.c_str(), kMaxCandidates,
-                             st->candidates.data());
+    /* 统一入口：声母整句 → 整句 → 整词 → 混拼，策略在 core 内固定 */
+    int n = ime_query_unified(core_, st->buffer.c_str(), kMaxCandidates,
+                              st->candidates.data());
     if (n < 0) {
         n = 0;
     }
@@ -308,7 +309,19 @@ void Engine::commitCandidate(fcitx::InputContext *ic, State *st, int index) {
                                       : static_cast<int>(st->buffer.size());
     consume = std::min<int>(consume, static_cast<int>(st->buffer.size()));
 
-    ime_learn(core_, st->buffer.substr(0, consume).c_str(), cand.word, 1.0f);
+    /* 候选吃完整串纯字母输入 → 声母整句结果，按解出的词序列记 bigram */
+    bool all_letters = consume == static_cast<int>(st->buffer.size());
+    for (char c : st->buffer) {
+        if (c < 'a' || c > 'z') {
+            all_letters = false;
+            break;
+        }
+    }
+    if (all_letters) {
+        ime_learn_abbrev_sentence(core_, st->buffer.c_str(), cand.word, 1.0f);
+    } else {
+        ime_learn(core_, st->buffer.substr(0, consume).c_str(), cand.word, 1.0f);
+    }
     ic->commitString(cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));

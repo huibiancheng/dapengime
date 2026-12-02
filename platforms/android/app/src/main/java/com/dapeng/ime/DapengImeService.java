@@ -29,16 +29,18 @@ public class DapengImeService extends InputMethodService
 
     /** 必需词典 + 可选种子 bigram */
     private static final String[] CORE_ASSETS = {
-            "base.fst", "keys.bin", "candidates.bin", "abbrev.bin"
+            "base.fst", "keys.bin", "candidates.bin", "abbrev.bin",
+            "initial.bin", "emoji.bin"
     };
     private static final String[] OPTIONAL_ASSETS = {
-            "bigram_seed.bin"
+            "bigram_seed.bin", "word_bigram.bin"
     };
-    private static final String ASSET_VERSION = ".v1";
+    private static final String ASSET_VERSION = ".v2";
     private static final int CANDIDATE_LIMIT = 16;
 
     private volatile ImeEngine engine;
     private volatile boolean destroyed = false;
+    private boolean chineseMode = true;
 
     private KeyboardLayout keyboard;
     private final StringBuilder buffer = new StringBuilder();
@@ -177,12 +179,34 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onLetter(char c) {
         boolean upper = capsLock ^ shiftOneShot;
-        buffer.append(upper ? Character.toUpperCase(c) : c);
+        char out = upper ? Character.toUpperCase(c) : c;
+        if (!chineseMode) {
+            /* 英文模式：直接上屏字母，不走拼音缓冲 */
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.commitText(String.valueOf(out), 1);
+            if (shiftOneShot) {
+                shiftOneShot = false;
+                updateShiftUi();
+            }
+            return;
+        }
+        buffer.append(out);
         if (shiftOneShot) {
             shiftOneShot = false;
             updateShiftUi();
         }
         refresh();
+    }
+
+    @Override
+    public void onToggleLang() {
+        commitRaw();
+        chineseMode = !chineseMode;
+        if (keyboard != null) {
+            keyboard.setChineseMode(chineseMode);
+            keyboard.setComposing(chineseMode ? "" : "EN");
+            keyboard.setCandidates(Collections.emptyList());
+        }
     }
 
     @Override
@@ -275,7 +299,7 @@ public class DapengImeService extends InputMethodService
             String query = buffer.toString().toLowerCase(Locale.ROOT);
             candidates = e == null
                     ? Collections.emptyList()
-                    : e.queryPhrase(query, CANDIDATE_LIMIT);
+                    : queryAll(e, query);
         }
 
         if (keyboard != null) {
@@ -283,11 +307,26 @@ public class DapengImeService extends InputMethodService
             if (buffer.length() > 0) {
                 status = buffer.toString();
             } else {
-                status = (engine == null) ? "词库初始化中…" : "";
+                status = (engine == null) ? "词库初始化中…"
+                        : (chineseMode ? "" : "EN");
             }
             keyboard.setComposing(status);
             keyboard.setCandidates(candidates);
         }
+    }
+
+    /** 统一入口：合并顺序由 core 决定，外壳不再各写一套策略 */
+    private static List<ImeEngine.Candidate> queryAll(ImeEngine e, String q) {
+        return e.queryUnified(q, CANDIDATE_LIMIT);
+    }
+
+    private static boolean isLetters(String s) {
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); ++i) {
+            char c = s.charAt(i);
+            if (c < 'a' || c > 'z') return false;
+        }
+        return true;
     }
 
     private void commitCandidate(int index) {
@@ -301,7 +340,15 @@ public class DapengImeService extends InputMethodService
 
         String pinyin = buffer.substring(0, consume).toLowerCase(Locale.ROOT);
         ImeEngine e = engine;
-        if (e != null) e.learn(pinyin, cand.word, 1.0f);
+        if (e != null) {
+            /* 整串上屏的字母输入按声母整句学习（会逐词记 bigram，
+               合法全拼时核心内部自动退化为普通学词） */
+            if (consume == buffer.length() && isLetters(pinyin)) {
+                e.learnAbbrevSentence(pinyin, cand.word);
+            } else {
+                e.learn(pinyin, cand.word, 1.0f);
+            }
+        }
 
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.commitText(cand.word, 1);
