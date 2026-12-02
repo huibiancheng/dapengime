@@ -3,8 +3,11 @@ package com.dapeng.ime;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -30,6 +33,7 @@ public class KeyboardLayout extends LinearLayout {
         void onCandidate(int index);
         void onShift();
         void onShiftLong();
+        void onToggleLang();
     }
 
     private static final String[] ROW1 = {
@@ -45,9 +49,20 @@ public class KeyboardLayout extends LinearLayout {
     private final Listener listener;
     private final float density;
     private final LinearLayout candidateRow;
+    private final HorizontalScrollView candidateScroll;
+    private final LinearLayout keyArea;
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
+    private TextView langKey;
     private String composing = "";
+    private boolean symbolMode = false;
+    private boolean chinese = true;
+    private boolean shiftOneShot = false;
+    private boolean caps = false;
+
+    /** 长按连删 */
+    private final Handler repeatHandler = new Handler(Looper.getMainLooper());
+    private Runnable repeatRunnable;
 
     public KeyboardLayout(Context context, Listener listener) {
         super(context);
@@ -60,6 +75,7 @@ public class KeyboardLayout extends LinearLayout {
 
         HorizontalScrollView scroll = new HorizontalScrollView(context);
         scroll.setHorizontalScrollBarEnabled(false);
+        candidateScroll = scroll;
         candidateRow = new LinearLayout(context);
         candidateRow.setOrientation(HORIZONTAL);
         candidateRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -67,17 +83,43 @@ public class KeyboardLayout extends LinearLayout {
                 new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, px(50)));
 
-        addView(buildLetterRow(ROW1), rowParams());
-        addView(buildLetterRow(ROW2), rowParams());
-        addView(buildLetterRow(ROW3), rowParams());
-        addView(buildBottomRow(), rowParams());
+        keyArea = new LinearLayout(context);
+        keyArea.setOrientation(VERTICAL);
+        addView(keyArea, new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
+        buildKeys();
 
         setCandidates(Collections.emptyList());
+    }
+
+    /** 按当前模式重建按键区（字母 / 符号） */
+    private void buildKeys() {
+        keyArea.removeAllViews();
+        letterViews.clear();
+        shiftKey = null;
+        if (symbolMode) {
+            keyArea.addView(buildSymbolRow(new String[]{
+                    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
+            keyArea.addView(buildSymbolRow(new String[]{
+                    "@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"}), rowParams());
+            keyArea.addView(buildSymbolRow(new String[]{
+                    "、", "。", "，", "？", "！", "：", "；", "“", "”", "‘"}), rowParams());
+            keyArea.addView(buildSymbolBottomRow(), rowParams());
+        } else {
+            keyArea.addView(buildSymbolRow(new String[]{
+                    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
+            keyArea.addView(buildLetterRow(ROW1, 0f), rowParams());
+            keyArea.addView(buildLetterRow(ROW2, 0.5f), rowParams());
+            keyArea.addView(buildLetterRowZxc(), rowParams());
+            keyArea.addView(buildBottomRow(), rowParams());
+            setShiftState(shiftOneShot, caps);
+        }
     }
 
     /** 候选栏内容；index 与传入列表下标一致 */
     public void setCandidates(List<ImeEngine.Candidate> candidates) {
         candidateRow.removeAllViews();
+        candidateScroll.scrollTo(0, 0);   /* 选完/换词后回到最左 */
         if (candidates == null || candidates.isEmpty()) {
             if (!composing.isEmpty()) {
                 candidateRow.addView(makeStatus(composing));
@@ -110,6 +152,8 @@ public class KeyboardLayout extends LinearLayout {
 
     /** Shift 只影响大小写，不切换中英；caps 为连续大写 */
     public void setShiftState(boolean oneShot, boolean caps) {
+        this.shiftOneShot = oneShot;
+        this.caps = caps;
         boolean upper = oneShot || caps;
         if (shiftKey != null) {
             shiftKey.setText(caps ? "⇪" : "⇧");
@@ -134,9 +178,11 @@ public class KeyboardLayout extends LinearLayout {
         return tv;
     }
 
-    private LinearLayout buildLetterRow(String[] keys) {
+    /** 统一十列网格：每行权重合计 10，按键宽度一致；两侧可用半格占位对齐 */
+    private LinearLayout buildLetterRow(String[] keys, float sideSpacer) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
+        if (sideSpacer > 0f) addSpacer(row, sideSpacer);
         for (String label : keys) {
             final char c = label.charAt(0);
             TextView key = makeKey(label, 1f, () -> listener.onLetter(c));
@@ -144,10 +190,12 @@ public class KeyboardLayout extends LinearLayout {
             letterViews.add(key);
             row.addView(key);
         }
+        if (sideSpacer > 0f) addSpacer(row, sideSpacer);
         return row;
     }
 
-    private LinearLayout buildBottomRow() {
+    /** 第三行：Shift(1.5) + zxcvbnm(7) + 退格(1.5) = 10 */
+    private LinearLayout buildLetterRowZxc() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
         shiftKey = makeKey("⇧", 1.5f, listener::onShift);
@@ -156,12 +204,66 @@ public class KeyboardLayout extends LinearLayout {
             return true;
         });
         row.addView(shiftKey);
-        row.addView(makeKey("，", 1f, () -> listener.onPunct("，")));
-        row.addView(makeKey("空格", 4f, listener::onSpace));
-        row.addView(makeKey("。", 1f, () -> listener.onPunct("。")));
-        row.addView(makeKey("⌫", 1.5f, listener::onBackspace));
-        row.addView(makeKey("↵", 1.5f, listener::onEnter));
+        for (String label : ROW3) {
+            final char c = label.charAt(0);
+            TextView key = makeKey(label, 1f, () -> listener.onLetter(c));
+            key.setTag(label);
+            letterViews.add(key);
+            row.addView(key);
+        }
+        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         return row;
+    }
+
+    /** 底行：中(1) + 符(1) + ，(1) + 空格(3) + 。(1) + 、(1) + 回车(2) = 10 */
+    private LinearLayout buildBottomRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        langKey = makeKey(chinese ? "中" : "EN", 1f, listener::onToggleLang);
+        row.addView(langKey);
+        row.addView(makeKey("符", 1f, this::toggleSymbolMode));
+        row.addView(makeKey("，", 1f, () -> listener.onPunct("，")));
+        row.addView(makeKey("空格", 3f, listener::onSpace));
+        row.addView(makeKey("。", 1f, () -> listener.onPunct("。")));
+        row.addView(makeKey("、", 1f, () -> listener.onPunct("、")));
+        row.addView(makeKey("↵", 2f, listener::onEnter));
+        return row;
+    }
+
+    /** 中英文状态：只改标签，字母行为由外壳决定 */
+    public void setChineseMode(boolean chinese) {
+        this.chinese = chinese;
+        if (langKey != null) langKey.setText(chinese ? "中" : "EN");
+    }
+
+    private LinearLayout buildSymbolRow(String[] keys) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        for (String sym : keys) {
+            row.addView(makeKey(sym, 1f, () -> listener.onPunct(sym)));
+        }
+        return row;
+    }
+
+    /** 符号页底行：ABC(1.5) + 空格(4) + 退格(1.5) + 回车(3) = 10 */
+    private LinearLayout buildSymbolBottomRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.addView(makeKey("ABC", 1.5f, this::toggleSymbolMode));
+        row.addView(makeKey("空格", 4f, listener::onSpace));
+        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
+        row.addView(makeKey("↵", 3f, listener::onEnter));
+        return row;
+    }
+
+    private void toggleSymbolMode() {
+        symbolMode = !symbolMode;
+        buildKeys();
+    }
+
+    private void addSpacer(LinearLayout row, float weight) {
+        View v = new View(getContext());
+        row.addView(v, new LayoutParams(0, LayoutParams.MATCH_PARENT, weight));
     }
 
     private TextView makeKey(String label, float weight, Runnable action) {
@@ -179,6 +281,48 @@ public class KeyboardLayout extends LinearLayout {
         lp.setMargins(px(2), px(2), px(2), px(2));
         tv.setLayoutParams(lp);
         return tv;
+    }
+
+    /** 按住立即触发并连续触发，抬起停止（退格用） */
+    private TextView makeRepeatKey(String label, float weight, Runnable action) {
+        TextView tv = makeKey(label, weight, action);
+        tv.setOnClickListener(null);
+        tv.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.setPressed(true);
+                    action.run();
+                    startRepeat(action);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.setPressed(false);
+                    stopRepeat();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        return tv;
+    }
+
+    private void startRepeat(Runnable action) {
+        stopRepeat();
+        repeatRunnable = new Runnable() {
+            @Override
+            public void run() {
+                action.run();
+                repeatHandler.postDelayed(this, 45);
+            }
+        };
+        repeatHandler.postDelayed(repeatRunnable, 350);
+    }
+
+    private void stopRepeat() {
+        if (repeatRunnable != null) {
+            repeatHandler.removeCallbacks(repeatRunnable);
+            repeatRunnable = null;
+        }
     }
 
     private LayoutParams rowParams() {

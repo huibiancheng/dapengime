@@ -88,6 +88,8 @@ jint DoQuery(JNIEnv* env, jlong handle, jstring input, jint mode,
         case 2: fn = ime_query_mix; break;
         case 3: fn = ime_query_correct; break;
         case 4: fn = ime_query_sentence; break;
+        case 5: fn = ime_query_abbrev_sentence; break;
+        case 6: fn = ime_query_unified; break;
         default: return 0;
     }
 
@@ -149,6 +151,17 @@ Java_com_dapeng_ime_ImeEngine_nativeLearn(JNIEnv* env, jclass, jlong handle,
     UtfChars py(env, pinyin), w(env, word);
     if (py.get() == nullptr || w.get() == nullptr) return;
     ime_learn(eng, py.get(), w.get(), delta);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeEngine_nativeLearnAbbrevSentence(
+        JNIEnv* env, jclass, jlong handle, jstring initials, jstring word,
+        jfloat delta) {
+    ImeEngine* eng = reinterpret_cast<ImeEngine*>((intptr_t)handle);
+    if (eng == nullptr || initials == nullptr || word == nullptr) return;
+    UtfChars in(env, initials), w(env, word);
+    if (in.get() == nullptr || w.get() == nullptr) return;
+    ime_learn_abbrev_sentence(eng, in.get(), w.get(), delta);
 }
 
 JNIEXPORT void JNICALL

@@ -142,6 +142,13 @@ static std::vector<ImeCandidate> AbbrevSentence(ImeEngine* e, const char* py,
     return v;
 }
 
+static std::vector<ImeCandidate> Unified(ImeEngine* e, const char* py, int max = 32) {
+    std::vector<ImeCandidate> v((size_t)max);
+    int n = ime_query_unified(e, py, max, v.data());
+    v.resize(n > 0 ? (size_t)n : 0);
+    return v;
+}
+
 static std::vector<ImeCandidate> Exact(ImeEngine* e, const char* py, int max = 16) {
     std::vector<ImeCandidate> v((size_t)max);
     int n = ime_query(e, py, IME_QUERY_EXACT, 0, max, v.data());
@@ -523,6 +530,48 @@ static void TestWholeWordOnly(ImeEngine* e) {
         Check(v.size() >= 2,
               std::string("无整词命中时仍给多段备选：") + in, Dump(v, 4));
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 6c. 统一入口（所有外壳唯一调用点）                                   */
+/* ------------------------------------------------------------------ */
+
+static void TestUnified(ImeEngine* e) {
+    Section("统一入口 ime_query_unified（各平台只调这一个）");
+
+    struct Case { const char* py; const char* want; };
+    const Case cases[] = {
+        {"rmjfj",     "人民解放军"},
+        {"jiefj",     "解放军"},
+        {"wsm",       "为什么"},
+        {"dao",       "到"},
+        {"fenghl",    "风火轮"},
+        {"rensqhlyx", "人似秋鸿来有信"},
+        {"nihao",     "你好"},
+        {"zhongguo",  "中国"},
+        {"zgrm",      "中国人民"},
+    };
+    for (const auto& c : cases) {
+        auto v = Unified(e, c.py, 32);
+        Check(!v.empty() && std::strcmp(v[0].word, c.want) == 0,
+              std::string("unified ") + c.py + " = " + c.want,
+              "实际=" + Dump(v, 5));
+        /* 按词去重：同一个词不能出现两次 */
+        bool dup = false;
+        for (size_t i = 0; i < v.size() && !dup; ++i) {
+            for (size_t j = i + 1; j < v.size(); ++j) {
+                if (std::strcmp(v[i].word, v[j].word) == 0) { dup = true; break; }
+            }
+        }
+        Check(!dup, std::string("unified ") + c.py + " 结果无重复",
+              Dump(v, 8));
+    }
+    Check(Unified(e, "rmjfj", 3).size() <= 3, "unified 遵守 max_results=3");
+    Check(Unified(e, "rmjfj", 1).size() == 1,
+          "unified max_results=1 只返回 1 条");
+    /* 非纯字母只查整词，不进入整句/声母路径 */
+    auto bad = Unified(e, "ni3hao", 8);
+    Check(bad.size() <= 8, "unified 非字母输入安全返回");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1072,6 +1121,7 @@ int main(int argc, char** argv) {
         TestAbbrevMix(eng.e);
         TestAbbrevSentence(eng.e);
         TestWholeWordOnly(eng.e);
+        TestUnified(eng.e);
         TestSentence(eng.e);
         TestEmoji(eng.e);
         LearnAll(eng.e);

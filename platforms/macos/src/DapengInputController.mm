@@ -56,9 +56,6 @@ static NSString *ToNs(const std::string &s) {
     std::vector<ImeCandidate> _cands;
     int _page;
     BOOL _emoji;
-    /* 声母整句：本次命中的输入与置顶候选，上屏时据此选专用学词接口 */
-    std::string _abbrevInput;
-    std::vector<std::string> _abbrevWords;
     IMKCandidates *_panel;
     id _client;
 }
@@ -106,65 +103,9 @@ static NSString *ToNs(const std::string &s) {
         n = ime_query_emoji(g_engine, _buffer.c_str(), kMaxCandidates,
                             _cands.data());
     } else {
-        n = ime_query_phrase(g_engine, _buffer.c_str(), kMaxCandidates,
-                             _cands.data());
-        if (n < 0) n = 0;
-
-        /* 整句候选置顶，与 Windows TSF / Linux IBus 保持一致 */
-        if (_buffer.size() >= 4) {
-            ImeCandidate sent[4];
-            const int sn = ime_query_sentence(g_engine, _buffer.c_str(), 4, sent);
-            std::vector<ImeCandidate> merged;
-            for (int i = 0; i < sn; ++i) {
-                bool dup = false;
-                for (int j = 0; j < n; ++j) {
-                    if (std::strcmp(sent[i].word, _cands[j].word) == 0) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (!dup) merged.push_back(sent[i]);
-            }
-            for (int i = 0; i < n; ++i) merged.push_back(_cands[i]);
-            n = std::min(static_cast<int>(merged.size()), kMaxCandidates);
-            std::copy(merged.begin(), merged.begin() + n, _cands.begin());
-        }
-    }
-
-    /* 声母整句：纯小写字母就尝试（wsm → 为什么）。
-       合法全拼由 core 的 CanSplitAll 守卫返回 0，不必先看候选是否单字；
-       否则 pingpq 会被模糊候选「平铺」挡住。 */
-    _abbrevInput.clear();
-    _abbrevWords.clear();
-    if (!_emoji && _buffer.size() >= 3 && _buffer.size() <= 24) {
-        bool letters = true;
-        for (char c : _buffer) {
-            if (c < 'a' || c > 'z') { letters = false; break; }
-        }
-        if (letters) {
-            ImeCandidate ab[3];
-            const int an =
-                ime_query_abbrev_sentence(g_engine, _buffer.c_str(), 3, ab);
-            std::vector<ImeCandidate> merged;
-            for (int i = 0; i < an; ++i) {
-                bool dup = false;
-                for (int j = 0; j < n; ++j) {
-                    if (std::strcmp(ab[i].word, _cands[j].word) == 0) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) continue;
-                merged.push_back(ab[i]);
-                _abbrevWords.push_back(ab[i].word);
-            }
-            if (!merged.empty()) {
-                for (int i = 0; i < n; ++i) merged.push_back(_cands[i]);
-                n = std::min(static_cast<int>(merged.size()), kMaxCandidates);
-                std::copy(merged.begin(), merged.begin() + n, _cands.begin());
-                _abbrevInput = _buffer;
-            }
-        }
+        /* 统一入口：声母整句 → 整句 → 整词 → 混拼，顺序与去重在 core 内固定 */
+        n = ime_query_unified(g_engine, _buffer.c_str(), kMaxCandidates,
+                              _cands.data());
     }
     if (n < 0) n = 0;
     _cands.resize(static_cast<size_t>(n));
@@ -196,8 +137,6 @@ static NSString *ToNs(const std::string &s) {
 - (void)clearStateWithClient:(id)client {
     _buffer.clear();
     _cands.clear();
-    _abbrevInput.clear();
-    _abbrevWords.clear();
     _page = 0;
     _emoji = NO;
     [_panel hide];
@@ -226,19 +165,15 @@ static NSString *ToNs(const std::string &s) {
         const std::string py =
             cand.pinyin_len > 0 ? _buffer.substr(0, consume) : _buffer;
         if (!py.empty()) {
-            /* 声母整句候选走专用接口，按解出的词序列记 bigram */
-            bool abbrevHit = false;
-            if (!_abbrevInput.empty() && _abbrevInput == _buffer) {
-                for (const auto &w : _abbrevWords) {
-                    if (w == cand.word) {
-                        ime_learn_abbrev_sentence(
-                            g_engine, _buffer.c_str(), cand.word, 1.0f);
-                        abbrevHit = true;
-                        break;
-                    }
-                }
+            /* 候选吃完整串纯字母输入 → 声母整句结果，按解出的词序列记 bigram */
+            bool allLetters = !_buffer.empty() && consume == _buffer.size();
+            for (char c : _buffer) {
+                if (c < 'a' || c > 'z') { allLetters = false; break; }
             }
-            if (!abbrevHit) {
+            if (allLetters) {
+                ime_learn_abbrev_sentence(g_engine, _buffer.c_str(),
+                                          cand.word, 1.0f);
+            } else {
                 ime_learn(g_engine, py.c_str(), cand.word, 1.0f);
             }
         }

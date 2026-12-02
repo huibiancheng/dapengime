@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "ime_core.h"
@@ -102,63 +101,25 @@ static const int kMaxCandidates = 64;
                                          maxResults:(NSInteger)maxResults {
     if (pinyin.length == 0) return @[];
     const int limit = (int)std::max<NSInteger>(1, std::min<NSInteger>(maxResults, kMaxCandidates));
-    std::vector<ImeCandidate> phrase((size_t)limit);
 
     [_lock lock];
     if (!_engine) {
         [_lock unlock];
         return @[];
     }
-    int n = ime_query_phrase(_engine, pinyin.UTF8String, limit, phrase.data());
-    if (n < 0) n = 0;
+    /* 统一入口：声母整句 → 整句 → 整词 → 混拼，优先级写在 core，
+       各平台外壳只调这一个函数。 */
+    std::vector<ImeCandidate> merged((size_t)limit);
+    const int n = ime_query_unified(_engine, pinyin.UTF8String, limit,
+                                    merged.data());
+    merged.resize((size_t)std::max(0, n));
 
-    std::vector<ImeCandidate> merged;
-    /* 整句候选置顶，和 Windows TSF / Linux IBus / macOS 的行为保持一致 */
-    if (pinyin.length >= 4) {
-        ImeCandidate sent[4];
-        const int sn = ime_query_sentence(_engine, pinyin.UTF8String, 4, sent);
-        for (int i = 0; i < sn; ++i) {
-            bool dup = false;
-            for (int j = 0; j < n; ++j) {
-                if (std::strcmp(sent[i].word, phrase[j].word) == 0) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) merged.push_back(sent[i]);
-        }
+    /* 整串字母被一条候选吃完的，标记为"来自声母整句"，学词走整句路径 */
+    bool allLetters = pinyin.length > 0;
+    for (NSUInteger i = 0; i < pinyin.length && allLetters; ++i) {
+        const unichar c = [pinyin characterAtIndex:i];
+        if (c < 'a' || c > 'z') allLetters = false;
     }
-    for (int i = 0; i < n; ++i) merged.push_back(phrase[i]);
-
-    /* 声母整句：纯小写字母就尝试；合法全拼由 core 的 CanSplitAll 守卫返回 0，
-       不必先看候选是否单字（否则 pingpq 会被模糊候选挡住） */
-    std::unordered_set<std::string> abbrevWords;
-    if (pinyin.length >= 3 && pinyin.length <= 24) {
-        bool letters = true;
-        for (NSUInteger i = 0; i < pinyin.length; ++i) {
-            const unichar c = [pinyin characterAtIndex:i];
-            if (c < 'a' || c > 'z') { letters = false; break; }
-        }
-        if (letters) {
-            ImeCandidate ab[3];
-            const int an = ime_query_abbrev_sentence(
-                _engine, pinyin.UTF8String, 3, ab);
-            std::vector<ImeCandidate> head;
-            std::unordered_set<std::string> seen;
-            for (const auto &c : merged) seen.insert(c.word);
-            for (int i = 0; i < an; ++i) {
-                std::string w(ab[i].word);
-                if (!seen.insert(w).second) continue;
-                head.push_back(ab[i]);
-                abbrevWords.insert(w);
-            }
-            if (!head.empty()) {
-                head.insert(head.end(), merged.begin(), merged.end());
-                merged.swap(head);
-            }
-        }
-    }
-    if ((int)merged.size() > limit) merged.resize((size_t)limit);
 
     NSMutableArray<DapengCandidate *> *result =
         [NSMutableArray arrayWithCapacity:merged.size()];
@@ -168,7 +129,7 @@ static const int kMaxCandidates = 64;
             [[DapengCandidate alloc] initWithText:text
                                      pinyinLength:c.pinyin_len
                                            isUser:c.is_user != 0];
-        cand.fromAbbrevSentence = abbrevWords.count(std::string(c.word)) > 0;
+        cand.fromAbbrevSentence = allLetters && c.pinyin_len == (int)pinyin.length;
         [result addObject:cand];
     }
     [_lock unlock];

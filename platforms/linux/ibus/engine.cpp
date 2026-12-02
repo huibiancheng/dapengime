@@ -144,49 +144,25 @@ void refresh(DapengEngine *self) {
     }
 
     st->cands.resize(kMaxCandidates);
-    int n = 0;
+    int n;
     if (st->emoji) {
         n = ime_query_emoji(g_engine, st->buffer.c_str(), kMaxCandidates,
                             st->cands.data());
     } else {
-        n = ime_query_phrase(g_engine, st->buffer.c_str(), kMaxCandidates,
-                             st->cands.data());
+        /* 统一入口：声母整句 → 整句 → 整词 → 混拼，顺序写死在 core。
+           各平台外壳只调这一个函数，不再各自拼装候选。 */
+        n = ime_query_unified(g_engine, st->buffer.c_str(), kMaxCandidates,
+                              st->cands.data());
     }
     if (n < 0) {
         n = 0;
     }
     st->cands.resize(static_cast<size_t>(n));
 
-    /* 整句组句：整串能被完整解码成多个词时，把整句压到候选最前，
-       按一次空格就整句上屏。与 Windows TSF 前端保持一致。 */
-    if (!st->emoji && st->buffer.size() >= 4) {
-        ImeCandidate sent[3];
-        const int sn =
-            ime_query_sentence(g_engine, st->buffer.c_str(), 3, sent);
-        int pos = 0;
-        for (int i = 0; i < sn && pos < 3; ++i) {
-            bool dup = false;
-            for (const auto &c : st->cands) {
-                if (std::strcmp(c.word, sent[i].word) == 0) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) {
-                continue;
-            }
-            st->cands.insert(st->cands.begin() + pos, sent[i]);
-            ++pos;
-        }
-        n = static_cast<int>(st->cands.size());
-    }
-
-    /* 声母整句：整串是纯小写字母就尝试（wsm → 为什么）。
-       合法全拼由 core 的 CanSplitAll 守卫返回 0，这里不必先看候选是不是单字；
-       否则 pingpq 会被模糊候选「平铺」挡住，永远轮不到乒乓球。 */
+    /* 整串字母被一条候选吃完的，学词时走整句学习（记词级 bigram） */
     st->abbrev_input.clear();
     st->abbrev_words.clear();
-    if (!st->emoji && st->buffer.size() >= 3 && st->buffer.size() <= 24) {
+    if (!st->emoji && st->buffer.size() >= 2 && st->buffer.size() <= 24) {
         bool letters = true;
         for (char c : st->buffer) {
             if (c < 'a' || c > 'z') {
@@ -195,28 +171,13 @@ void refresh(DapengEngine *self) {
             }
         }
         if (letters) {
-            ImeCandidate ab[3];
-            const int an = ime_query_abbrev_sentence(
-                g_engine, st->buffer.c_str(), 3, ab);
-            int pos = 0;
-            for (int i = 0; i < an && pos < 3; ++i) {
-                bool dup = false;
-                for (const auto &c : st->cands) {
-                    if (std::strcmp(c.word, ab[i].word) == 0) {
-                        dup = true;
-                        break;
-                    }
+            for (const auto &c : st->cands) {
+                if (c.pinyin_len == static_cast<int>(st->buffer.size())) {
+                    st->abbrev_words.push_back(c.word);
                 }
-                if (dup) {
-                    continue;
-                }
-                st->cands.insert(st->cands.begin() + pos, ab[i]);
-                st->abbrev_words.push_back(ab[i].word);
-                ++pos;
             }
-            if (pos > 0) {
+            if (!st->abbrev_words.empty()) {
                 st->abbrev_input = st->buffer;
-                n = static_cast<int>(st->cands.size());
             }
         }
     }

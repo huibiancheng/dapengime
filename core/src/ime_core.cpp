@@ -2379,6 +2379,57 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
     return n;
 }
 
+IME_API int ime_query_unified(ImeEngine* eng, const char* input,
+                              int max_results, ImeCandidate* out) {
+    if (!eng || !input || !out || max_results <= 0) return 0;
+    const std::string in(input);
+    if (in.empty() || in.size() > 64) return 0;
+
+    bool letters = true;
+    for (char c : in) {
+        if (c < 'a' || c > 'z') { letters = false; break; }
+    }
+
+    std::vector<ImeCandidate> merged;
+    merged.reserve((size_t)max_results);
+    std::unordered_set<std::string> seen;
+    auto push = [&](const ImeCandidate& c) {
+        if ((int)merged.size() >= max_results) return;
+        if (c.word[0] == '\0') return;
+        if (!seen.insert(c.word).second) return;
+        merged.push_back(c);
+    };
+
+    /* 1) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
+    if (letters) {
+        ImeCandidate ab[5];
+        const int n = ime_query_abbrev_sentence(eng, input, 5, ab);
+        for (int i = 0; i < n; ++i) push(ab[i]);
+    }
+    /* 2) 整句组句 */
+    if (letters) {
+        ImeCandidate sn[4];
+        const int n = ime_query_sentence(eng, input, 4, sn);
+        for (int i = 0; i < n; ++i) push(sn[i]);
+    }
+    /* 3) 整词 */
+    {
+        std::vector<ImeCandidate> ph((size_t)max_results);
+        const int n = ime_query_phrase(eng, input, max_results, ph.data());
+        for (int i = 0; i < n && i < max_results; ++i) push(ph[(size_t)i]);
+    }
+    /* 4) 混拼兜底（前缀全拼 + 后缀声母） */
+    if (letters) {
+        ImeCandidate mx[4];
+        const int n = ime_query_mix(eng, input, 4, mx);
+        for (int i = 0; i < n; ++i) push(mx[i]);
+    }
+
+    const int n = (int)merged.size();
+    for (int i = 0; i < n; ++i) out[i] = merged[(size_t)i];
+    return n;
+}
+
 IME_API int ime_query_correct(ImeEngine* eng, const char* input,
                               int max_results, ImeCandidate* out) {
     if (!eng || !input || !out || max_results <= 0) return 0;

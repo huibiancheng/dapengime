@@ -27,6 +27,10 @@ platforms/android/.idea/
 platforms/android/local.properties
 platforms/android/build/
 platforms/android/app/build/
+platforms/android/app/.cxx/
+
+# Python 缓存
+__pycache__/
 
 # Linux 打包产物
 packaging/linux/*/build/

@@ -116,6 +116,16 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng,
                                       int max_results,
                                       ImeCandidate* out);
 
+/* 统一候选入口（所有平台外壳都只调这一个，禁止各自拼装）：
+ * 依次合并 声母整句 → 整句 → 整词 → 混拼，按词去重，最多 max_results 条。
+ * 纯小写字母才尝试整句/声母整句/混拼；其它输入只走整词。
+ * 优先级写死在核心里，平台差异不会再有。
+ */
+IME_API int ime_query_unified(ImeEngine* eng,
+                              const char* input,
+                              int max_results,
+                              ImeCandidate* out);
+
 /* 混拼查询：前面若干音节打全拼，后面每个音节只打声母
  *   "fenghl"    → 风火轮 (feng|huo|lun)
  *   "fenghuol"  → 风火轮 (同上，前缀更长)
