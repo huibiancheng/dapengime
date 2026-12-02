@@ -1206,6 +1206,25 @@ static void TestAbbrevSentenceLearn(const std::string& data,
             Check(false, "打开缩写键学词引擎", "");
         }
     }
+
+    /* 旧默认词被历史选择钉死时，用户改选新词必须真的换过来：
+       dbsc 选过 20 次 带病上场（置顶档），再选一次 打包上传，
+       之后 dbsc 首位必须是 打包上传（旧词降级、保留可改选）。
+       用户原话：「我经常写打包上传，为什么我输入 dbsc 出不来」。 */
+    {
+        Eng eng(data, up);
+        if (eng.ok()) {
+            for (int i = 0; i < 20; ++i)
+                ime_learn_abbrev_sentence(eng.e, "dbsc", "带病上场", 1.0f);
+            ime_learn_abbrev_sentence(eng.e, "dabaosc", "打包上传", 1.0f);
+            auto v = Unified(eng.e, "dbsc", 6);
+            Check(!v.empty() && std::strcmp(v[0].word, "打包上传") == 0,
+                  "改选后 dbsc 首位=打包上传（旧默认词降级）", Dump(v, 5));
+            Check(Find(v, "带病上场") > 0, "旧默认词仍保留为备选", Dump(v, 5));
+        } else {
+            Check(false, "打开改选降级引擎", "");
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
