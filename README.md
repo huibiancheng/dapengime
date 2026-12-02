@@ -292,7 +292,10 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 打不出来的问题（Windows 曾漏掉声母整句、Android 曾漏掉整句）。所有外壳**只调
 一个入口** `ime_query_unified`，禁止各自拼装候选：
 
-1. `ime_query_abbrev_sentence`：纯小写字母时调用，整串成词的候选置顶
+1. `ime_query_abbrev_sentence`：纯小写字母时调用，整串成词的候选置顶。
+   一个词里每个音节都可以「打全拼」或「只打首字母」任意组合
+   （`jiefj` / `zmeban` / `zenmban` / `yhou` 都能出词），核心用音节切分搜索
+   + 候选拼音逐音节校验，有搜索上限，不做规则的逐个穷举
 2. `ime_query_sentence`：字母串整句组句
 3. `ime_query_phrase`：整词候选
 4. `ime_query_mix`：混拼兜底（前缀全拼 + 后缀声母）
