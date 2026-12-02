@@ -1149,6 +1149,57 @@ static void TestWordBigram(const std::string& data, const std::string& dir) {
           "全拼整句不受影响：zhongguorenmin → 中国人民", Dump(full, 4));
 }
 
+/* 统一入口的合并顺序：整串被一个词吃完时，词组候选必须排在整句拼接串前面。
+   外壳现在只调 ime_query_unified，所以顺序断言必须打在 unified 上。
+   曾经只测 Phrase，结果 unified 无条件先塞整句，lajixiang 的首位被
+   垃圾+想 这种临时拼接顶掉，「垃圾箱」掉到第 5 —— 测试全绿但用户是错的。 */
+static void TestUnifiedOrder(ImeEngine* e) {
+    Section("统一入口顺序（整词覆盖优先于整句拼接）");
+
+    {
+        auto v = Unified(e, "lajixiang", 12);
+        const int i_whole = Find(v, "垃圾箱");
+        const int i_splice = Find(v, "垃圾想");
+        Check(i_whole == 0, "unified lajixiang 首位=垃圾箱", Dump(v, 12));
+        Check(i_splice < 0 || i_whole < i_splice,
+              "unified lajixiang 整词排在拼接串之前", Dump(v, 12));
+        Check(Find(v, "垃圾") >= 0, "unified lajixiang 仍含 垃圾", Dump(v, 12));
+    }
+    {
+        auto v = Unified(e, "rmjfj", 12);
+        Check(First(v) == "人民解放军", "unified rmjfj 首位=人民解放军", Dump(v, 12));
+        Check(Find(v, "人们解放军") < 0, "unified rmjfj 无拼接的 人们解放军",
+              Dump(v, 12));
+    }
+    {
+        /* 反向守卫：整串没有被一个词吃完，声母整句必须还能置顶 */
+        auto v = Unified(e, "yingwd", 12);
+        Check(First(v) == "英伟达", "unified yingwd 首位=英伟达", Dump(v, 12));
+    }
+    {
+        auto v = Unified(e, "pingpq", 12);
+        Check(First(v) == "乒乓球", "unified pingpq 首位=乒乓球", Dump(v, 12));
+    }
+    {
+        auto v = Unified(e, "zhrmghg", 12);
+        Check(First(v) == "中华人民共和国", "unified zhrmghg 首位=中华人民共和国",
+              Dump(v, 12));
+    }
+    {
+        auto v = Unified(e, "neng", 12);
+        Check(v.size() == 1 && First(v) == "能", "unified neng 只出 能", Dump(v, 12));
+    }
+    {
+        auto v = Unified(e, "nihao", 12);
+        Check(First(v) == "你好", "unified nihao 首位=你好", Dump(v, 12));
+    }
+    {
+        /* 没有整词命中的多段输入，整句备选不能被压没 */
+        auto v = Unified(e, "nhma", 12);
+        Check(v.size() >= 2, "unified nhma 仍给多段备选", Dump(v, 12));
+    }
+}
+
 static void TestAbbrevSentenceLearn(const std::string& data,
                                     const std::string& dir) {
     Section("声母整句学词：逐词 bigram + 整句置顶");
@@ -1273,6 +1324,7 @@ int main(int argc, char** argv) {
         TestAbbrevMix(eng.e);
         TestAbbrevSentence(eng.e);
         TestWholeWordOnly(eng.e);
+        TestUnifiedOrder(eng.e);
         TestUnified(eng.e);
         TestMixedCombinations(eng.e);
         TestSentence(eng.e);
