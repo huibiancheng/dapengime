@@ -46,9 +46,9 @@ public class KeyboardLayout extends LinearLayout {
             "z", "x", "c", "v", "b", "n", "m"
     };
 
-    /* 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
-    private static final String[] PUNCT_BOTTOM_CN = {"，", "。", "、"};
-    private static final String[] PUNCT_BOTTOM_EN = {",", ".", "'"};
+    /** 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
+    private static final String[] PUNCT_BOTTOM_CN = {"，", "。"};
+    private static final String[] PUNCT_BOTTOM_EN = {",", "."};
     private static final String[] SYM_ROW2_CN = {
             "@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"};
     private static final String[] SYM_ROW2_EN = {
@@ -65,7 +65,6 @@ public class KeyboardLayout extends LinearLayout {
     private final LinearLayout keyArea;
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
-    private TextView langKey;
     private String composing = "";
     private boolean symbolMode = false;
     private boolean chinese = true;
@@ -225,18 +224,17 @@ public class KeyboardLayout extends LinearLayout {
         return row;
     }
 
-    /** 底行：中(1) + 符(1) + ，(1) + 空格(3) + 。(1) + 、(1) + 回车(2) = 10 */
+    /** 底行：符(1) + 123(1) + ，(1) + 空格(3) + 。(1) + 中/英(1) + 回车(2) = 10 */
     private LinearLayout buildBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        langKey = makeKey(chinese ? "中" : "EN", 1f, listener::onToggleLang);
-        row.addView(langKey);
         row.addView(makeKey("符", 1f, this::toggleSymbolMode));
+        row.addView(makeKey("123", 1f, this::toggleSymbolMode));
         String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
         row.addView(makeKey("空格", 3f, listener::onSpace));
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
-        row.addView(makeKey(punct[2], 1f, () -> listener.onPunct(punct[2])));
+        row.addView(makeKey("中/英", 1f, listener::onToggleLang));
         row.addView(makeKey("↵", 2f, listener::onEnter));
         return row;
     }
@@ -332,8 +330,8 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private LayoutParams rowParams() {
-        /* 行高 56dp：按键高度直接等于行高，键盘总高约 338dp（候选栏 50 + 5×56 + 8） */
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(56));
+        /* 行高 45dp：保留数字行后共 5 行，总高约 283dp，跟参考图（4 行约 280dp）基本一致 */
+        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(45));
         return lp;
     }
 
