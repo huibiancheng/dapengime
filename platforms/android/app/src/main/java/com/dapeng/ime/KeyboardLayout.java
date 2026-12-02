@@ -46,6 +46,18 @@ public class KeyboardLayout extends LinearLayout {
             "z", "x", "c", "v", "b", "n", "m"
     };
 
+    /* 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
+    private static final String[] PUNCT_BOTTOM_CN = {"，", "。", "、"};
+    private static final String[] PUNCT_BOTTOM_EN = {",", ".", "'"};
+    private static final String[] SYM_ROW2_CN = {
+            "@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"};
+    private static final String[] SYM_ROW2_EN = {
+            "@", "#", "￥", "%", "&", "*", "(", ")", "-", "+"};
+    private static final String[] SYM_ROW3_CN = {
+            "、", "。", "，", "？", "！", "：", "；", "“", "”", "‘"};
+    private static final String[] SYM_ROW3_EN = {
+            ",", ".", "?", "!", ":", ";", "\"", "'", "/", "~"};
+
     private final Listener listener;
     private final float density;
     private final LinearLayout candidateRow;
@@ -71,7 +83,7 @@ public class KeyboardLayout extends LinearLayout {
 
         setOrientation(VERTICAL);
         setBackgroundColor(Color.rgb(232, 235, 241));
-        setPadding(px(4), px(4), px(4), px(4));
+        setPadding(0, px(4), 0, px(4));
 
         HorizontalScrollView scroll = new HorizontalScrollView(context);
         scroll.setHorizontalScrollBarEnabled(false);
@@ -100,16 +112,16 @@ public class KeyboardLayout extends LinearLayout {
         if (symbolMode) {
             keyArea.addView(buildSymbolRow(new String[]{
                     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
-            keyArea.addView(buildSymbolRow(new String[]{
-                    "@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"}), rowParams());
-            keyArea.addView(buildSymbolRow(new String[]{
-                    "、", "。", "，", "？", "！", "：", "；", "“", "”", "‘"}), rowParams());
+            keyArea.addView(buildSymbolRow(chinese ? SYM_ROW2_CN : SYM_ROW2_EN),
+                    rowParams());
+            keyArea.addView(buildSymbolRow(chinese ? SYM_ROW3_CN : SYM_ROW3_EN),
+                    rowParams());
             keyArea.addView(buildSymbolBottomRow(), rowParams());
         } else {
             keyArea.addView(buildSymbolRow(new String[]{
                     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
-            keyArea.addView(buildLetterRow(ROW1, 0f), rowParams());
-            keyArea.addView(buildLetterRow(ROW2, 0.5f), rowParams());
+            keyArea.addView(buildLetterRow(ROW1), rowParams());
+            keyArea.addView(buildLetterRow(ROW2), rowParams());
             keyArea.addView(buildLetterRowZxc(), rowParams());
             keyArea.addView(buildBottomRow(), rowParams());
             setShiftState(shiftOneShot, caps);
@@ -178,11 +190,10 @@ public class KeyboardLayout extends LinearLayout {
         return tv;
     }
 
-    /** 统一十列网格：每行权重合计 10，按键宽度一致；两侧可用半格占位对齐 */
-    private LinearLayout buildLetterRow(String[] keys, float sideSpacer) {
+    /** 统一十列网格：行内按键等分整宽，键与键之间不留空隙 */
+    private LinearLayout buildLetterRow(String[] keys) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        if (sideSpacer > 0f) addSpacer(row, sideSpacer);
         for (String label : keys) {
             final char c = label.charAt(0);
             TextView key = makeKey(label, 1f, () -> listener.onLetter(c));
@@ -190,7 +201,6 @@ public class KeyboardLayout extends LinearLayout {
             letterViews.add(key);
             row.addView(key);
         }
-        if (sideSpacer > 0f) addSpacer(row, sideSpacer);
         return row;
     }
 
@@ -222,18 +232,20 @@ public class KeyboardLayout extends LinearLayout {
         langKey = makeKey(chinese ? "中" : "EN", 1f, listener::onToggleLang);
         row.addView(langKey);
         row.addView(makeKey("符", 1f, this::toggleSymbolMode));
-        row.addView(makeKey("，", 1f, () -> listener.onPunct("，")));
+        String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
+        row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
         row.addView(makeKey("空格", 3f, listener::onSpace));
-        row.addView(makeKey("。", 1f, () -> listener.onPunct("。")));
-        row.addView(makeKey("、", 1f, () -> listener.onPunct("、")));
+        row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
+        row.addView(makeKey(punct[2], 1f, () -> listener.onPunct(punct[2])));
         row.addView(makeKey("↵", 2f, listener::onEnter));
         return row;
     }
 
-    /** 中英文状态：只改标签，字母行为由外壳决定 */
+    /** 中英文模式：字母行为由外壳决定，键盘这边同步换掉标点键 */
     public void setChineseMode(boolean chinese) {
+        if (this.chinese == chinese) return;
         this.chinese = chinese;
-        if (langKey != null) langKey.setText(chinese ? "中" : "EN");
+        buildKeys();
     }
 
     private LinearLayout buildSymbolRow(String[] keys) {
@@ -261,11 +273,6 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
     }
 
-    private void addSpacer(LinearLayout row, float weight) {
-        View v = new View(getContext());
-        row.addView(v, new LayoutParams(0, LayoutParams.MATCH_PARENT, weight));
-    }
-
     private TextView makeKey(String label, float weight, Runnable action) {
         TextView tv = new TextView(getContext());
         tv.setText(label);
@@ -278,7 +285,6 @@ public class KeyboardLayout extends LinearLayout {
         tv.setOnClickListener(v -> action.run());
 
         LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
-        lp.setMargins(px(2), px(2), px(2), px(2));
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -326,8 +332,8 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private LayoutParams rowParams() {
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(46));
-        lp.setMargins(0, px(3), 0, 0);
+        /* 行高 49 + 行间距 0 = 原来的 46 + 3：总高度不变，按键上下各多出 3.5dp */
+        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(49));
         return lp;
     }
 

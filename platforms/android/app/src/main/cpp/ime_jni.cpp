@@ -153,16 +153,15 @@ Java_com_dapeng_ime_ImeEngine_nativeLearn(JNIEnv* env, jclass, jlong handle,
     ime_learn(eng, py.get(), w.get(), delta);
 }
 
-JNIEXPORT jint JNICALL
+JNIEXPORT void JNICALL
 Java_com_dapeng_ime_ImeEngine_nativeLearnAbbrevSentence(
         JNIEnv* env, jclass, jlong handle, jstring initials, jstring word,
         jfloat delta) {
     ImeEngine* eng = reinterpret_cast<ImeEngine*>((intptr_t)handle);
-    if (eng == nullptr || initials == nullptr || word == nullptr) return 0;
+    if (eng == nullptr || initials == nullptr || word == nullptr) return;
     UtfChars in(env, initials), w(env, word);
-    if (in.get() == nullptr || w.get() == nullptr) return 0;
+    if (in.get() == nullptr || w.get() == nullptr) return;
     ime_learn_abbrev_sentence(eng, in.get(), w.get(), delta);
-    return (jint)ime_user_entry_count(eng);
 }
 
 JNIEXPORT void JNICALL

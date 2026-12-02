@@ -8,8 +8,6 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
-import android.util.Log;
-import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -64,6 +62,8 @@ public class DapengImeService extends InputMethodService
     @Override
     public View onCreateInputView() {
         keyboard = new KeyboardLayout(this, this);
+        /* 视图重建时可能正处于英文模式：标点键要跟着恢复成 ASCII */
+        keyboard.setChineseMode(chineseMode);
         keyboard.setComposing(buffer.toString());
         keyboard.setCandidates(candidates);
         updateShiftUi();
@@ -346,17 +346,7 @@ public class DapengImeService extends InputMethodService
             /* 整串上屏的字母输入按声母整句学习（会逐词记 bigram，
                合法全拼时核心内部自动退化为普通学词） */
             if (consume == buffer.length() && isLetters(pinyin)) {
-                int n = e.learnAbbrevSentence(pinyin, cand.word);
-                /* 临时诊断：确认学习真的落库，并立刻回查 dbsc 的首位 */
-                String top = "";
-                List<ImeEngine.Candidate> chk = e.queryUnified("dbsc", 1);
-                if (!chk.isEmpty()) top = chk.get(0).word;
-                final String msg = "已学:" + cand.word + " 词库" + n
-                        + "条 dbsc=" + top;
-                Log.i("DapengIME", msg);
-                new Handler(Looper.getMainLooper()).post(() ->
-                        Toast.makeText(DapengImeService.this, msg,
-                                Toast.LENGTH_LONG).show());
+                e.learnAbbrevSentence(pinyin, cand.word);
             } else {
                 e.learn(pinyin, cand.word, 1.0f);
             }
