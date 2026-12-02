@@ -196,6 +196,9 @@ IME_API int ime_query_emoji(ImeEngine* eng,
                             int max_results,
                             ImeCandidate* out);
 
+/* 用户词库当前条目数（诊断用：外壳可确认学词是否真的落库） */
+IME_API int ime_user_entry_count(ImeEngine* eng);
+
 /* 清掉"上一个上屏词"，用于跨应用/换焦点时断开 bigram 上下文 */
 IME_API void ime_break_context(ImeEngine* eng);
 

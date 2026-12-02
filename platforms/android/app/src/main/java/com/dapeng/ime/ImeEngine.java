@@ -89,10 +89,12 @@ public final class ImeEngine implements AutoCloseable {
         return query(input, QUERY_UNIFIED, max);
     }
 
-    public synchronized void learnAbbrevSentence(String initials, String sentence) {
+    /** 返回学习后用户词库的条目数，便于外壳确认学习是否真的落库 */
+    public synchronized int learnAbbrevSentence(String initials, String sentence) {
         if (ptr != 0L && initials != null && sentence != null) {
-            nativeLearnAbbrevSentence(ptr, initials, sentence, 1.0f);
+            return nativeLearnAbbrevSentence(ptr, initials, sentence, 1.0f);
         }
+        return 0;
     }
 
     public synchronized void learn(String pinyin, String word, float delta) {
@@ -120,7 +122,7 @@ public final class ImeEngine implements AutoCloseable {
 
     private static native void nativeLearn(long handle, String pinyin, String word, float delta);
 
-    private static native void nativeLearnAbbrevSentence(long handle, String initials,
+    private static native int nativeLearnAbbrevSentence(long handle, String initials,
                                                          String sentence, float delta);
 
     private static native void nativeBreakContext(long handle);
