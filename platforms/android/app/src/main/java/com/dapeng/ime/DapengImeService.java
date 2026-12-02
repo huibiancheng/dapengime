@@ -1,5 +1,7 @@
 package com.dapeng.ime;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
@@ -44,6 +46,10 @@ public class DapengImeService extends InputMethodService
 
     private KeyboardLayout keyboard;
     private final StringBuilder buffer = new StringBuilder();
+    /** 当前展示在候选栏里的剪贴板文本（完整内容；显示时会截断） */
+    private String pendingClip = "";
+    /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
+    private String lastPastedClip = "";
     private List<ImeEngine.Candidate> candidates = Collections.emptyList();
     /* Shift 只影响大小写，不切换中英模式 */
     private boolean shiftOneShot = false;
@@ -56,6 +62,14 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onCreate() {
         super.onCreate();
+        /* 复制了新内容时，如果用户还没开始打字，立刻把剪贴板挂到候选栏 */
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.addPrimaryClipChangedListener(() ->
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        if (buffer.length() == 0) refresh();
+                    }));
+        }
         new Thread(this::initEngine, "ime-init").start();
     }
 
@@ -206,8 +220,7 @@ public class DapengImeService extends InputMethodService
         chineseMode = !chineseMode;
         if (keyboard != null) {
             keyboard.setChineseMode(chineseMode);
-            keyboard.setComposing(chineseMode ? "" : "EN");
-            keyboard.setCandidates(Collections.emptyList());
+            refresh();
         }
     }
 
@@ -246,14 +259,13 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public void onSpace() {
-        if (!candidates.isEmpty()) {
-            commitCandidate(0);
-        } else if (buffer.length() > 0) {
-            commitRaw();
-        } else {
-            InputConnection ic = getCurrentInputConnection();
-            if (ic != null) ic.commitText(" ", 1);
+        if (buffer.length() > 0) {
+            if (!candidates.isEmpty()) commitCandidate(0);
+            else commitRaw();
+            return;
         }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(" ", 1);
     }
 
     @Override
@@ -290,7 +302,12 @@ public class DapengImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
 
         if (buffer.length() == 0) {
-            candidates = Collections.emptyList();
+            /* 没开始打字时，候选栏直接给剪贴板内容（粘贴过的同一内容不再出现） */
+            pendingClip = currentClipCandidate();
+            candidates = pendingClip.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.singletonList(
+                            new ImeEngine.Candidate(clipLabel(pendingClip), 0f, 0));
             if (ic != null) {
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
@@ -334,6 +351,14 @@ public class DapengImeService extends InputMethodService
     private void commitCandidate(int index) {
         if (index < 0 || index >= candidates.size()) return;
         ImeEngine.Candidate cand = candidates.get(index);
+
+        /* 空缓冲时候选栏里的唯一内容就是剪贴板：直接整段粘贴 */
+        if (buffer.length() == 0) {
+            if (!pendingClip.isEmpty() && cand.word.equals(clipLabel(pendingClip))) {
+                pasteClip();
+            }
+            return;
+        }
 
         int consume = cand.pinyinLen > 0
                 ? Math.min(cand.pinyinLen, buffer.length())
@@ -383,9 +408,40 @@ public class DapengImeService extends InputMethodService
             ic.setComposingText("", 1);
             ic.finishComposingText();
         }
+        refresh();   /* 回到空缓冲：如果剪贴板有内容就把它挂回候选栏 */
+    }
+
+    /** 空缓冲时点击候选：整段粘贴，并记下这份内容 */
+    private void pasteClip() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(pendingClip, 1);
+        lastPastedClip = pendingClip;
+        pendingClip = "";
+        candidates = Collections.emptyList();
         if (keyboard != null) {
             keyboard.setComposing("");
             keyboard.setCandidates(candidates);
         }
+    }
+
+    /** 当前剪贴板里可展示的文本；和最近粘贴过的那条相同就不显示 */
+    private String currentClipCandidate() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip()) return "";
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return "";
+        CharSequence cs = clip.getItemAt(0).coerceToText(this);
+        if (cs == null) return "";
+        String s = cs.toString().trim();
+        if (s.isEmpty() || s.equals(lastPastedClip)) return "";
+        if (s.length() > 500) s = s.substring(0, 500);   /* 防止巨型剪贴板拖垮候选栏 */
+        return s;
+    }
+
+    /** 候选栏只显示前 12 个字，上屏仍用完整文本 */
+    private static String clipLabel(String s) {
+        final int max = 12;
+        if (s.codePointCount(0, s.length()) <= max) return s;
+        return s.substring(0, s.offsetByCodePoints(0, max)) + "…";
     }
 }
