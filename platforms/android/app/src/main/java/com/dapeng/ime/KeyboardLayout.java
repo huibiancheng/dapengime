@@ -204,11 +204,11 @@ public class KeyboardLayout extends LinearLayout {
         return row;
     }
 
-    /** 第三行：Shift(1.5) + zxcvbnm(7) + 退格(1.5) = 10 */
+    /** 第三行：Shift(1.2) + zxcvbnm(7) + 退格(1.2) = 9.4，剩余宽度均分给字母键 */
     private LinearLayout buildLetterRowZxc() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        shiftKey = makeKey("⇧", 1.5f, listener::onShift);
+        shiftKey = makeKey("⇧", 1.2f, listener::onShift);
         shiftKey.setOnLongClickListener(v -> {
             listener.onShiftLong();
             return true;
@@ -221,7 +221,7 @@ public class KeyboardLayout extends LinearLayout {
             letterViews.add(key);
             row.addView(key);
         }
-        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
+        row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
         return row;
     }
 
@@ -332,8 +332,8 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private LayoutParams rowParams() {
-        /* 行高 49 + 行间距 0 = 原来的 46 + 3：总高度不变，按键上下各多出 3.5dp */
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(49));
+        /* 行高 56dp：按键高度直接等于行高，键盘总高约 338dp（候选栏 50 + 5×56 + 8） */
+        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(56));
         return lp;
     }
 
