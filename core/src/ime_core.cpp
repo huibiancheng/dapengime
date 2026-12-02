@@ -2704,8 +2704,10 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     if (in.empty() || in.size() > 64) return 0;
 
     bool letters = true;
+    int in_letters = 0;
     for (char c : in) {
-        if (c < 'a' || c > 'z') { letters = false; break; }
+        if (c >= 'a' && c <= 'z') ++in_letters;
+        else letters = false;   /* 含 ' 也不算纯字母串 */
     }
 
     std::vector<ImeCandidate> merged;
@@ -2718,25 +2720,37 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         merged.push_back(c);
     };
 
-    /* 1) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
+    /* 先算词组：它知道"整串是否被一个词吃完"，决定后面整句候选要不要让位。
+       lajixiang 的整句解码会给出 垃圾+想 这类两段拼接（词库里根本没有这个
+       词），而整串恰好是「垃圾箱」的完整拼音——这时候拼接串摆前面就是错的。
+       yingwd 反过来：词组只给 鹦鹉(-6) 这种前缀扩展，英伟达要靠声母整句给，
+       所以不能一刀切把整句一律压到词组后面。 */
+    std::vector<ImeCandidate> ph((size_t)max_results);
+    const int pn = ime_query_phrase(eng, input, max_results, ph.data());
+    const bool whole_word = pn > 0 && ph[0].pinyin_len > 0 &&
+                            ph[0].pinyin_len == in_letters;
+
+    /* 1) 整串被一个词吃完：它就是答案，先放它 */
+    if (whole_word) {
+        for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
+    }
+    /* 2) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
     if (letters) {
         ImeCandidate ab[5];
         const int n = ime_query_abbrev_sentence(eng, input, 5, ab);
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
-    /* 2) 整句组句 */
+    /* 3) 整句组句 */
     if (letters) {
         ImeCandidate sn[4];
         const int n = ime_query_sentence(eng, input, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
     }
-    /* 3) 整词 */
-    {
-        std::vector<ImeCandidate> ph((size_t)max_results);
-        const int n = ime_query_phrase(eng, input, max_results, ph.data());
-        for (int i = 0; i < n && i < max_results; ++i) push(ph[(size_t)i]);
+    /* 4) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
+    if (!whole_word) {
+        for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
     }
-    /* 4) 混拼兜底（前缀全拼 + 后缀声母） */
+    /* 5) 混拼兜底（前缀全拼 + 后缀声母） */
     if (letters) {
         ImeCandidate mx[4];
         const int n = ime_query_mix(eng, input, 4, mx);
