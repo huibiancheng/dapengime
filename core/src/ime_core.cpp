@@ -162,7 +162,10 @@ const float kUserOnceWeight = 10200.0f;
 
 float user_boost(float count) {
     if (count >= 2.0f) return 100000.0f + std::log(1.0f + count);
-    return kUserOnceWeight + std::log(1.0f + count);
+    if (count >= 1.0f) return kUserOnceWeight + std::log(1.0f + count);
+    /* 被"新选择"降级的旧默认：计数归零后仍留在词库（可改选回来），
+       但排序掉到一次选择之下，避免旧词靠历史误选长期占位。 */
+    return 5000.0f + std::log(1.0f + count);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2272,9 +2275,14 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
                        同类（多个整词）之间再按词频排。这样无论用户词库、
                        上下文怎么加分，都不可能把「最全匹配」挤下去。 */
                     if (whole_first && i == 0 && span == n) {
-                        const float wl = e.weight > 50000.0f
-                                             ? 6.0f
-                                             : std::min(e.weight / 100.0f, 6.0f);
+                        /* 用户词分档：选过两次以上 7.0（钉死）、选过一次 6.5
+                           （压过词典整词）、词典词/被降级的旧词按词频取到 6.0。
+                           都取 6.0 的话 106 打 106，会落到字典序：
+                           '带' 永远压 '打'（dbsc 的 带病上场 vs 打包上传）。 */
+                        float wl;
+                        if (e.weight >= 100000.0f) wl = 7.0f;
+                        else if (e.weight >= 10000.0f) wl = 6.5f;
+                        else wl = std::min(e.weight / 100.0f, 6.0f);
                         next.push_back(InitState{kInitWholeScore + wl, e.word, i, (int)si});
                         continue;
                     }
@@ -2517,6 +2525,17 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                 }
                 if (WordFitsPinyinLearn(learn_key, target)) {
                     eng->user.Add(learn_key, target, delta);
+                    /* 同一个键下用户这次明确选了别的词：把旧的默认词计数清零
+                       （保留可改选回来，但排序掉到"一次选择"之下）。否则旧词
+                       靠历史空格上屏/误选被钉在最高档，新选的词永远排不上来
+                       —— dbsc 带病上场 vs 打包上传 就是这个问题。 */
+                    std::vector<ime::UserHit> sib;
+                    eng->user.Exact(learn_key, sib);
+                    for (const auto& h : sib) {
+                        if (h.word != target && h.count > 0.0f) {
+                            eng->user.Add(learn_key, h.word, -h.count);
+                        }
+                    }
                 }
             } else if (chars == 1 && key.size() >= 2) {
                 eng->user.Add(key, target, delta);

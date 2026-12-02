@@ -271,7 +271,7 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
 
 void UserTrie::Add(const std::string& pinyin, const std::string& word,
                    float delta) {
-    if (pinyin.empty() || word.empty() || delta <= 0.0f) return;
+    if (pinyin.empty() || word.empty() || delta == 0.0f) return;
     if (!Materialize()) return;
 
     int32_t s = Traverse(pinyin.data(), pinyin.size(), true);
@@ -284,6 +284,7 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
         if (old.len == word.size() && old.off + word.size() <= pool_.size() &&
             std::memcmp(pool_.data() + old.off, word.data(), word.size()) == 0) {
             words_[e].count += delta;
+            if (words_[e].count < 0.0f) words_[e].count = 0.0f;
             existed = true;
             break;
         }
@@ -509,7 +510,8 @@ int UserTrie::ReplayLog() {
         std::string py = line.substr(0, p1);
         std::string wd = line.substr(p1 + 1, p2 - p1 - 1);
         float d = (float)std::atof(line.c_str() + p2 + 1);
-        if (wd.empty() || d <= 0.0f) continue;
+        /* 负数=降级（同键下用户改选了别的词），必须重放，否则重开后旧词又回来 */
+        if (wd.empty() || d == 0.0f) continue;
         Add(py, wd, d);
         ++n;
     }
