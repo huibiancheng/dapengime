@@ -1868,11 +1868,18 @@ const float kInitSinglePen  = 2.0f; /* 声母整句里的单字惩罚：7 个高
 const int   kInitBeam      = 64;    /* 每个字母位置最多保留多少条状态 */
 const int   kInitTopWords  = 8;     /* 每条边最多取几个候选词 */
 const float kInitRecentBonus = 0.35f; /* 最近上屏词加分（与全拼排序一致） */
+/* 全拼精确匹配（mianqiang → 勉强）的每字母加分：用户明明把音节打全了，
+   就该优先按整词/整段理解，而不是拆成两个声母简拼去凑句子。
+   0.30/字母：mianqiangnengyongl 的 勉强+能用(17 字母全拼) 能压过
+   女儿+能够+用来 这种"声母简写凑出来的病句"。 */
+const float kInitExactBonus = 0.90f;
 
 struct InitEdge {
     std::string word;
     float       weight;
     int         chars;
+    int         py_len;   /* 全拼精确匹配时覆盖的字母数（exact 才有意义） */
+    bool        exact;    /* 这一段是候选词的完整拼音，不是声母简写 */
 };
 
 struct InitState {
@@ -1888,12 +1895,20 @@ struct DecodedInitials {
 };
 
 void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
-                      const std::string& word, float weight, int chars) {
+                      const std::string& word, float weight, int chars,
+                      int py_len = 0, bool exact = false) {
     if (chars <= 0) return;
     auto it = merged->find(word);
-    if (it == merged->end() || weight > it->second.weight) {
-        (*merged)[word] = InitEdge{word, weight, chars};
+    if (it == merged->end()) {
+        (*merged)[word] = InitEdge{word, weight, chars, py_len, exact};
+        return;
     }
+    /* 同一个词可能既是纯声母边又是全拼边：精确标记要保留 */
+    if (exact) {
+        it->second.exact = true;
+        if (py_len > it->second.py_len) it->second.py_len = py_len;
+    }
+    if (weight > it->second.weight) it->second.weight = weight;
 }
 
 /* 收集"从 pos 起、跨 span 个字母"的全部候选词。
@@ -1922,6 +1937,39 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
         eng->initial.for_each(in[pos], [&](const char* w, uint16_t len, float wt) {
             ConsiderInitWord(&merged, std::string(w, len), wt, 1);
         });
+    }
+
+    /* 段本身正好是一个词的全拼（mianqiang → 勉强）：整段作为一条词边。
+       不限于句尾 —— "mianqiangnengyongl" 必须能解成 勉强|能用|了，
+       不能因为 nengyong 在句子中间就把它拆成一个个字母。
+       校验候选拼音与整段完全相等、字数=音节数，乱拼不会命中。 */
+    if (span >= 2) {
+        const std::string s = in.substr(pos, span);
+        if (CanSplitAll(s)) {
+            std::vector<std::vector<std::string>> cuts;
+            {
+                std::vector<std::string> cur;
+                EnumSplits(s, 0, cur, &cuts, 8);
+            }
+            for (const auto& cut : cuts) {
+                std::string key;
+                key.reserve(cut.size());
+                for (const auto& sy : cut) key.push_back(sy[0]);
+
+                uint64_t off = 0;
+                if (!eng->abbrev.find(key, &off)) continue;
+                eng->abbrev.for_each(off,
+                    [&](const char* w, uint16_t wlen, float wt,
+                        const char* py, uint16_t pylen) {
+                        if (!py || (int)pylen != span) return;
+                        if (std::memcmp(py, s.data(), (size_t)span) != 0) return;
+                        const std::string word(w, wlen);
+                        if (Utf8CharCount(word) != (int)cut.size()) return;
+                        ConsiderInitWord(&merged, word, wt, (int)cut.size(),
+                                         span, true);
+                    });
+            }
+        }
     }
 
     /* 混打只在"这一段正好吃到输入末尾"时启用：句中间的混拼会凭空多出
@@ -1993,6 +2041,10 @@ float InitEdgeScore(const InitEdge& e) {
         if (wl > 6.0f) wl = 6.0f;        /* 字典最高频词约 5.5，再高是异常值 */
     }
     float uni = wl - kSentSegCost + kSentLenBonus * (e.chars - 1);
+    /* 全拼精确匹配的段：按覆盖的字母数加分，鼓励"打全了就当整词"。
+       只给 2 字及以上的词加分——单字全拼（mian → 面）本来就是逐字路径，
+       加了分反而会压过真正的词组。 */
+    if (e.exact && e.chars >= 2) uni += kInitExactBonus * (float)e.py_len;
     if (e.chars == 1) {
         uni -= kInitSinglePen;
         if (IsCliticChar(e.word)) uni -= kSentCliticPen;

@@ -572,6 +572,22 @@ static void TestUnified(ImeEngine* e) {
     /* 非纯字母只查整词，不进入整句/声母路径 */
     auto bad = Unified(e, "ni3hao", 8);
     Check(bad.size() <= 8, "unified 非字母输入安全返回");
+
+    /* 全拼长串 + 尾部声母：mianqiang / nengyong 都是完整拼音，
+       必须按整词理解成「勉强能用…」，不能拆成 女儿+能够+用来 这种
+       声母简写凑出来的病句（用户报的原例）。 */
+    {
+        auto v = Unified(e, "mianqiangnengyongl", 10);
+        Check(!v.empty() && std::strncmp(v[0].word, "勉强能用",
+                                         std::strlen("勉强能用")) == 0,
+              "mianqiangnengyongl 首位=勉强能用…（全拼优先）",
+              Dump(v, 5));
+    }
+    /* 全拼本身：整句路径给出的「勉强能用」仍要排第一 */
+    Check(Unified(e, "mianqiangnengyong", 10).size() > 0 &&
+              std::strcmp(Unified(e, "mianqiangnengyong", 10)[0].word,
+                          "勉强能用") == 0,
+          "mianqiangnengyong 首位=勉强能用");
 }
 
 /* ------------------------------------------------------------------ */
