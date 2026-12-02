@@ -1925,21 +1925,29 @@ void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
 const int kMixKeyCap = 64;    /* 每段最多试多少个声母键 */
 const int kMixNodeCap = 8192; /* 每段搜索节点上限 */
 
+/* 混打 token：声母（c / sh / zh / ch）或完整音节（shi / zhong） */
+struct MixTok {
+    std::string text;
+    bool        full;   /* true = 完整音节；false = 声母（1~2 字母） */
+};
+
 /* 词拼音能否和 token 序列逐音节对齐：
-   1 字母 token 只要求音节首字母相同，多字母 token 必须与音节完全相等。
+   声母 token 只要是某个音节的开头即可（sh → shi / shan），
+   完整音节 token 必须与音节完全相等。
    用带记忆的搜索，不做全部分解的枚举（长拼音的切分数量会超上限）。 */
 static bool MatchSyllablePattern(const std::string& py,
-                                 const std::vector<std::string>& tok,
+                                 const std::vector<MixTok>& tok,
                                  size_t ti, size_t pi,
                                  std::vector<int8_t>* memo) {
     if (ti == tok.size()) return pi == py.size();
     int8_t& m = (*memo)[ti * (py.size() + 1) + pi];
     if (m != -1) return m != 0;
     bool ok = false;
-    const std::string& t = tok[ti];
-    if (t.size() == 1) {
-        if (pi < py.size() && py[pi] == t[0]) {
-            for (int len = 1; len <= 6 && pi + (size_t)len <= py.size(); ++len) {
+    const MixTok& t = tok[ti];
+    if (!t.full) {
+        if (py.compare(pi, t.text.size(), t.text) == 0) {
+            for (int len = (int)t.text.size();
+                 len <= 6 && pi + (size_t)len <= py.size(); ++len) {
                 if (!SyllableIndex::IsSyllable(py, (int)pi, len)) continue;
                 if (MatchSyllablePattern(py, tok, ti + 1, pi + (size_t)len,
                                          memo)) {
@@ -1948,8 +1956,8 @@ static bool MatchSyllablePattern(const std::string& py,
                 }
             }
         }
-    } else if (py.compare(pi, t.size(), t) == 0) {
-        ok = MatchSyllablePattern(py, tok, ti + 1, pi + t.size(), memo);
+    } else if (py.compare(pi, t.text.size(), t.text) == 0) {
+        ok = MatchSyllablePattern(py, tok, ti + 1, pi + t.text.size(), memo);
     }
     m = ok ? 1 : 0;
     return ok;
@@ -1960,8 +1968,9 @@ void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
     struct St {
         size_t pos;
         std::string key;
-        std::vector<std::string> tok;
+        std::vector<MixTok> tok;
         int full;               /* 已按全拼打出的字母数 */
+        std::string sig;        /* token 序列签名，用于去重 */
     };
     auto is_init = [](char c) {
         static const char* kInits = "bpmfdtnlgkhjqxrzcsyw";
@@ -1969,7 +1978,7 @@ void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
     };
 
     std::vector<St> stack;
-    stack.push_back(St{0, std::string(), std::vector<std::string>(), 0});
+    stack.push_back(St{0, std::string(), std::vector<MixTok>(), 0, std::string()});
     std::unordered_set<std::string> tried;
     int nodes = 0;
     int keys = 0;
@@ -1981,7 +1990,7 @@ void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
         ++nodes;
         if (st.pos == n) {
             if (st.tok.size() < 2) continue;   /* 单字不算混打 */
-            if (!tried.insert(st.key).second) continue;
+            if (!tried.insert(st.sig).second) continue;
             ++keys;
             uint64_t off = 0;
             if (!eng->abbrev.find(st.key.c_str(), &off)) continue;
@@ -2002,11 +2011,31 @@ void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
                 });
             continue;
         }
-        /* 这一位当声母：吃掉 1 个字母 */
+        /* 这一位当声母：zh / ch / sh 是双字母声母，整段吃掉 */
+        if (st.pos + 1 < n) {
+            const char c0 = s[st.pos];
+            const char c1 = s[st.pos + 1];
+            const bool two = (c0 == 'z' && c1 == 'h') ||
+                             (c0 == 'c' && c1 == 'h') ||
+                             (c0 == 's' && c1 == 'h');
+            if (two) {
+                St nx = st;
+                const std::string t = s.substr(st.pos, 2);
+                nx.tok.push_back(MixTok{t, false});
+                nx.key.push_back(t[0]);
+                nx.sig += t;
+                nx.sig.push_back('|');
+                nx.pos = st.pos + 2;
+                stack.push_back(std::move(nx));
+            }
+        }
         if (is_init(s[st.pos])) {
             St nx = st;
-            nx.tok.push_back(std::string(1, s[st.pos]));
-            nx.key.push_back(s[st.pos]);
+            const std::string t(1, s[st.pos]);
+            nx.tok.push_back(MixTok{t, false});
+            nx.key.push_back(t[0]);
+            nx.sig += t;
+            nx.sig.push_back('|');
             nx.pos = st.pos + 1;
             stack.push_back(std::move(nx));
         }
@@ -2016,8 +2045,10 @@ void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
             if (!SyllableIndex::IsSyllable(s, st.pos, len)) continue;
             St nx = st;
             const std::string t = s.substr(st.pos, (size_t)len);
-            nx.tok.push_back(t);
+            nx.tok.push_back(MixTok{t, true});
             nx.key.push_back(t[0]);
+            nx.sig += t;
+            nx.sig.push_back('|');
             nx.full += len;
             nx.pos = st.pos + (size_t)len;
             stack.push_back(std::move(nx));
