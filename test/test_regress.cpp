@@ -600,6 +600,19 @@ static void TestUnified(ImeEngine* e) {
         Check(!v2.empty() && std::strcmp(v2[0].word, "以后怎么") == 0,
               "yihouzenm 首位=以后怎么", Dump(v2, 5));
     }
+
+    /* 反向混打：第一个音节只打声母、后面按全拼（yhou = y + hou → 以后） */
+    {
+        auto v = Unified(e, "yhou", 8);
+        Check(!v.empty() && std::strcmp(v[0].word, "以后") == 0,
+              "yhou 首位=以后（声母+全拼）", Dump(v, 5));
+        auto v2 = Unified(e, "yhouzenmb", 8);
+        Check(!v2.empty() && std::strcmp(v2[0].word, "以后怎么办") == 0,
+              "yhouzenmb 首位=以后怎么办", Dump(v2, 5));
+        auto v3 = Unified(e, "xhuan", 8);
+        Check(!v3.empty() && std::strcmp(v3[0].word, "喜欢") == 0,
+              "xhuan 首位=喜欢（声母+全拼）", Dump(v3, 5));
+    }
 }
 
 /* ------------------------------------------------------------------ */

@@ -1978,8 +1978,10 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
 
     /* 混打只在"这一段正好吃到输入末尾"时启用：句中间的混拼会凭空多出
        很多切法，而输入后半段本来就是声母，没人会在句子中间换成全拼。
-       前缀允许只有一个完整音节（pingpq = ping + p + q → 乒乓球），
-       后面仍用整词拼音校验前缀原样匹配，乱拼不会命中。 */
+       两种方向都支持：
+         前缀全拼 + 后缀声母：pingpq = ping + p + q → 乒乓球
+         前缀声母 + 后缀全拼：yhou   = y + hou   → 以后
+       都用整词拼音校验，乱拼不会命中。 */
     if (span >= 3 && pos + span == (int)in.size()) {
         const std::string s = in.substr(pos, span);
         for (int pre = span - 1; pre >= 1; --pre) {
@@ -2013,6 +2015,66 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
                         /* 前缀 pre 个字母用户是按全拼打的，计入混打覆盖数 */
                         ConsiderInitWord(&merged, word, wt,
                                          Utf8CharCount(word), 0, pre);
+                    });
+            }
+        }
+    }
+
+    /* 反向混打：第一个音节只打声母、后面按全拼（yhou = y + hou → 以后）。
+       只允许 1 个前缀声母：多位前缀会和"纯声母简拼"撞车
+       （nhma 应该是 你好+敏感，不能被 你好吗 抢走）。
+       不限句尾——"yhouzenmb" 的 yhou 在句子中间也要能整词入图。
+       校验：词拼音必须以 suffix 结尾；剩余部分能按音节切开，且首字母串
+       正好等于用户打的前缀、总字数=音节数。 */
+    if (span >= 3) {
+        const std::string s = in.substr(pos, span);
+        for (int pre = 1; pre <= 1; ++pre) {
+            const std::string prefix = s.substr(0, (size_t)pre);
+            const std::string suffix = s.substr((size_t)pre);
+            if (!CanSplitAll(suffix)) continue;
+
+            std::vector<std::vector<std::string>> suf_cuts;
+            {
+                std::vector<std::string> cur;
+                EnumSplits(suffix, 0, cur, &suf_cuts, 8);
+            }
+            for (const auto& cut : suf_cuts) {
+                std::string key = prefix;
+                key.reserve((size_t)pre + cut.size());
+                for (const auto& sy : cut) key.push_back(sy[0]);
+
+                uint64_t off = 0;
+                if (!eng->abbrev.find(key, &off)) continue;
+                eng->abbrev.for_each(off,
+                    [&](const char* w, uint16_t wlen, float wt,
+                        const char* py, uint16_t pylen) {
+                        if (!py || (int)pylen <= (int)suffix.size()) return;
+                        const std::string py_str(py, pylen);
+                        const size_t rest_len =
+                            py_str.size() - suffix.size();
+                        if (py_str.compare(rest_len, suffix.size(), suffix) != 0) {
+                            return;
+                        }
+                        const std::string rest = py_str.substr(0, rest_len);
+                        std::vector<std::vector<std::string>> rest_cuts;
+                        {
+                            std::vector<std::string> cur;
+                            EnumSplits(rest, 0, cur, &rest_cuts, 8);
+                        }
+                        const std::string word(w, wlen);
+                        for (const auto& rc : rest_cuts) {
+                            if ((int)rc.size() != pre) continue;
+                            std::string ini;
+                            for (const auto& sy : rc) ini.push_back(sy[0]);
+                            if (ini != prefix) continue;
+                            if ((int)rc.size() + (int)cut.size() !=
+                                Utf8CharCount(word)) continue;
+                            /* 后缀这部分用户是按全拼打的，计入混打覆盖数 */
+                            ConsiderInitWord(&merged, word, wt,
+                                             Utf8CharCount(word), 0,
+                                             (int)suffix.size());
+                            break;
+                        }
                     });
             }
         }
