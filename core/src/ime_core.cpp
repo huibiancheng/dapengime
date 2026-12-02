@@ -2440,6 +2440,45 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
     return n;
 }
 
+/* 列出一段字母串所有"缩写形态"：每个音节要么保留全拼、要么只留声母。
+   dabaosc → dbsc（da|bao|s|c）。学词时用它把同一个词也挂到缩写键上：
+   用户用全拼/混打选过一次「打包上传」，下次打 dbsc 就能直接出。 */
+static void EnumerateAbbrevKeys(const std::string& s, size_t pos,
+                                std::string* key,
+                                std::unordered_set<std::string>* out,
+                                int* budget) {
+    if (*budget <= 0) return;
+    if (pos == s.size()) {
+        if (key->size() >= 2 && out->insert(*key).second) --*budget;
+        return;
+    }
+    const char c = s[pos];
+    const bool init = std::strchr("bpmfdtnlgkhjqxrzcsyw", c) != nullptr;
+    /* 双字母声母 zh/ch/sh 也要能整体当一个键位 */
+    bool two = false;
+    if (pos + 1 < s.size()) {
+        const char c1 = s[pos + 1];
+        two = (c == 'z' && c1 == 'h') || (c == 'c' && c1 == 'h') ||
+              (c == 's' && c1 == 'h');
+    }
+    if (two) {
+        key->push_back(c);
+        EnumerateAbbrevKeys(s, pos + 2, key, out, budget);
+        key->pop_back();
+    }
+    if (init) {
+        key->push_back(c);
+        EnumerateAbbrevKeys(s, pos + 1, key, out, budget);
+        key->pop_back();
+    }
+    for (int len = 2; len <= 6 && pos + (size_t)len <= s.size(); ++len) {
+        if (!SyllableIndex::IsSyllable(s, (int)pos, len)) continue;
+        key->push_back(c);
+        EnumerateAbbrevKeys(s, pos + (size_t)len, key, out, budget);
+        key->pop_back();
+    }
+}
+
 IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                                        const char* sentence, float delta) {
     if (!eng || !initials || !sentence || delta <= 0) return;
@@ -2460,6 +2499,24 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
             const int chars = Utf8CharCount(target);
             if (chars >= 1 && chars <= 12 && WordFitsPinyinLearn(key, target)) {
                 eng->user.Add(key, target, delta);
+
+                /* 这次打的是全拼/混打（dabaosc → 打包上传）时，把这一串的
+                   缩写形态（dbsc）也记进用户词库：用户选过一次，下次直接
+                   打简拼就能出，排序也由用户词库的权重保证在最前。 */
+                if (key.size() > (size_t)chars) {
+                    std::unordered_set<std::string> alt;
+                    int budget = 16;
+                    std::string buf;
+                    EnumerateAbbrevKeys(key, 0, &buf, &alt, &budget);
+                    for (const auto& k2 : alt) {
+                        if (k2 == key) continue;
+                        if (!WordFitsPinyinLearn(k2, target)) continue;
+                        /* 不在这里重新解码校验：简拼键的 DP 候选会按词频截断，
+                           目标切法未必进前 64；用户刚刚亲手选过这个词，
+                           它的缩写形态就是可信的。 */
+                        eng->user.Add(k2, target, delta);
+                    }
+                }
             }
 
             /* 最近用词：按顺序压栈，最后一个词留在队首（最新） */

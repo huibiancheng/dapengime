@@ -1189,6 +1189,23 @@ static void TestAbbrevSentenceLearn(const std::string& data,
             Check(false, "重新打开声母整句用户库", "");
         }
     }
+
+    /* 用户用全拼/混打选过一次词组，下次打简拼也要能出：
+       dabaosc → 打包上传 学完后，dbsc 应直接出 打包上传。
+       这条守住「学词要连带记缩写键」——否则 dbsc 会被 带病上场 这类
+       低频整词占据，用户永远打不出自己要的词。 */
+    {
+        Eng eng(data, up);
+        if (eng.ok()) {
+            ime_learn_abbrev_sentence(eng.e, "dabaosc", "打包上传", 1.0f);
+            auto v = Unified(eng.e, "dbsc", 6);
+            Check(!v.empty() && std::strcmp(v[0].word, "打包上传") == 0,
+                  "学过 dabaosc 后 dbsc 首位=打包上传（缩写键一起学）",
+                  Dump(v, 5));
+        } else {
+            Check(false, "打开缩写键学词引擎", "");
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
