@@ -35,7 +35,7 @@ public class DapengImeService extends InputMethodService
     private static final String[] OPTIONAL_ASSETS = {
             "bigram_seed.bin", "word_bigram.bin"
     };
-    private static final String ASSET_VERSION = ".v2";
+    private static final String ASSET_VERSION = ".v3";
     private static final int CANDIDATE_LIMIT = 16;
 
     private volatile ImeEngine engine;
