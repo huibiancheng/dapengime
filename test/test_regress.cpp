@@ -613,6 +613,22 @@ static void TestUnified(ImeEngine* e) {
         Check(!v3.empty() && std::strcmp(v3[0].word, "喜欢") == 0,
               "xhuan 首位=喜欢（声母+全拼）", Dump(v3, 5));
     }
+
+    /* zh / ch / sh 是双字母声母，要当整体声母匹配，不能拆成两个字母：
+       ceshyl = ce + sh + y + l → 测试用例。
+       但"拆开读"的路径也要保留（cshyl = 测试(cs) + 用例(yl)），
+       两种读法都进候选，最后按分数排序。 */
+    {
+        auto v = Unified(e, "ceshyl", 8);
+        Check(!v.empty() && std::strcmp(v[0].word, "测试用例") == 0,
+              "ceshyl 首位=测试用例（sh 整体声母）", Dump(v, 5));
+        auto v2 = Unified(e, "shouj", 8);
+        Check(!v2.empty() && std::strcmp(v2[0].word, "手机") == 0,
+              "shouj 首位=手机（sh 整体声母）", Dump(v2, 5));
+        auto v3 = Unified(e, "cshyl", 8);
+        Check(!v3.empty() && std::strcmp(v3[0].word, "测试用例") == 0,
+              "cshyl 首位=测试用例（拆开读：测试+用例）", Dump(v3, 5));
+    }
 }
 
 /* 3 字以上词的组合覆盖：每个音节可以是"全拼"或"只打首字母"，
