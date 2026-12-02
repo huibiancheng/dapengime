@@ -2494,28 +2494,26 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
             for (const auto& w : c.words) joined += w;
             if (joined != target) continue;
 
-            /* 整句以声母串为键记进用户词库：下次同样的输入直接置顶。
-               字数超过 12 的太长，只学 bigram，不塞进用户词库。 */
+            /* 用户词库只记一条"规范声母串"（每个音节一个字母，共=字数）：
+               查询时任何组合都会折回这条键，不用把全拼/混打的各种形态都存下来，
+               否则用户词库会越积越大。全拼/混打本来就能靠系统词库的组合匹配出词。 */
             const int chars = Utf8CharCount(target);
-            if (chars >= 1 && chars <= 12 && WordFitsPinyinLearn(key, target)) {
-                eng->user.Add(key, target, delta);
-
-                /* 这次打的是全拼/混打（dabaosc → 打包上传）时，把这一串的
-                   缩写形态（dbsc）也记进用户词库：用户选过一次，下次直接
-                   打简拼就能出，排序也由用户词库的权重保证在最前。 */
+            if (chars >= 1 && chars <= 12) {
+                std::string learn_key = key;
                 if (key.size() > (size_t)chars) {
                     std::unordered_set<std::string> alt;
-                    int budget = 16;
+                    int budget = 32;
                     std::string buf;
                     EnumerateAbbrevKeys(key, 0, &buf, &alt, &budget);
                     for (const auto& k2 : alt) {
-                        if (k2 == key) continue;
-                        if (!WordFitsPinyinLearn(k2, target)) continue;
-                        /* 不在这里重新解码校验：简拼键的 DP 候选会按词频截断，
-                           目标切法未必进前 64；用户刚刚亲手选过这个词，
-                           它的缩写形态就是可信的。 */
-                        eng->user.Add(k2, target, delta);
+                        if ((int)k2.size() == chars) {
+                            learn_key = k2;
+                            break;
+                        }
                     }
+                }
+                if (WordFitsPinyinLearn(learn_key, target)) {
+                    eng->user.Add(learn_key, target, delta);
                 }
             }
 
