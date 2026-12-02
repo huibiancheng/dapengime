@@ -397,7 +397,7 @@ static void TestAbbrevSentence(ImeEngine* e) {
         {"wsm",         "为什么"},
         {"wm",          "我们"},
         {"sm",          "什么"},
-        {"nhma",        "你好敏感"},      /* 两个简拼词：你好 + 敏感 */
+        {"nhma",        "你好吗"},        /* 混打：nh + ma（你好|吗） */
         {"jintiantq",   "今天天气"},      /* 混打：jintian + tq */
         {"weishenm",    "为什么"},        /* 混打：weishen + m */
         {"zhongguorm",  "中国人民"},      /* 混打：zhongguo + rm */
@@ -418,7 +418,7 @@ static void TestAbbrevSentence(ImeEngine* e) {
               "声母整句 pinyin_len=整串长度", Dump(v, 3));
     }
     {
-        /* nhma 没有整词命中（你好 + 敏感），仍保留备选 */
+        /* nhma 现在有整词命中 你好吗（nh + ma 混打），仍保留备选 */
         auto v = AbbrevSentence(e, "nhma", 3);
         Check(v.size() >= 2 && v[1].weight <= v[0].weight + 1e-4f,
               "声母整句权重非递增（多段输入仍给备选）", Dump(v, 3));
@@ -468,7 +468,7 @@ static void TestAbbrevSentence(ImeEngine* e) {
    规则（改回去就会红）：
      整串恰好等于某个词的完整声母时，每条候选都必须是「key 正好等于
      输入、字数等于字母数」的词典词 —— 拼接出来的句子一条都不许有。
-   反向也守住：没有整词命中的输入（nhma、jintiantq）仍要给多段备选，
+   反向也守住：没有整词命中的输入（wsmz）仍要给多段备选，
    不能矫枉过正变成只认整词。 */
 static void TestWholeWordOnly(ImeEngine* e) {
     Section("整词命中：候选必须是词典词，不许拼凑");
@@ -612,6 +612,61 @@ static void TestUnified(ImeEngine* e) {
         auto v3 = Unified(e, "xhuan", 8);
         Check(!v3.empty() && std::strcmp(v3[0].word, "喜欢") == 0,
               "xhuan 首位=喜欢（声母+全拼）", Dump(v3, 5));
+    }
+}
+
+/* 3 字以上词的组合覆盖：每个音节可以是"全拼"或"只打首字母"，
+   排列组合生成全部 2^k-1 种输入，断言词都能命中（前 8 条内）。
+   这里只是测试生成方式穷举，算法本身是按音节搜索 + 拼音校验，不做规则穷举。 */
+static void TestMixedCombinations(ImeEngine* e) {
+    Section("全拼/声母组合覆盖（3 字以上词）");
+
+    struct Word { const char* word; const char* const* syl; int k; };
+    static const char* kZenmeban[] = {"zen", "me", "ban"};
+    static const char* kJiefangjun[] = {"jie", "fang", "jun"};
+    static const char* kJisuanji[] = {"ji", "suan", "ji"};
+    static const char* kRengongzhineng[] = {"ren", "gong", "zhi", "neng"};
+    static const char* kRenminjiefangjun[] = {"ren", "min", "jie", "fang", "jun"};
+    static const char* kZhrmghg[] = {"zhong", "hua", "ren", "min", "gong", "he", "guo"};
+    const Word words[] = {
+        {"怎么办", kZenmeban, 3},
+        {"解放军", kJiefangjun, 3},
+        {"计算机", kJisuanji, 3},
+        {"人工智能", kRengongzhineng, 4},
+        {"人民解放军", kRenminjiefangjun, 5},
+        {"中华人民共和国", kZhrmghg, 7},
+    };
+
+    for (const auto& w : words) {
+        int total = 0, miss = 0, skipped = 0;
+        std::string miss_input;
+        for (int mask = 1; mask < (1 << w.k); ++mask) {
+            std::string in;
+            for (int j = 0; j < w.k; ++j) {
+                in += (mask & (1 << j)) ? w.syl[j] : std::string(1, w.syl[j][0]);
+            }
+            /* 整串本身能按全拼整句解析时，按产品规则优先全拼
+               （dao 不许拆成 da'o），不把这种输入算作组合用例 */
+            ImeCandidate sbuf[1];
+            if (ime_query_sentence(e, in.c_str(), 1, sbuf) > 0) {
+                ++skipped;
+                continue;
+            }
+            auto v = Unified(e, in.c_str(), 8);
+            bool hit = false;
+            for (const auto& c : v)
+                if (std::strcmp(c.word, w.word) == 0) { hit = true; break; }
+            ++total;
+            if (!hit) {
+                ++miss;
+                if (miss_input.empty()) miss_input = in;
+            }
+        }
+        Check(miss == 0, std::string(w.word) + " 组合命中（" +
+                             std::to_string(total - miss) + "/" +
+                             std::to_string(total) + "，合法全拼跳过 " +
+                             std::to_string(skipped) + "）" +
+                             (miss ? " 首个未命中=" + miss_input : ""));
     }
 }
 
@@ -1163,6 +1218,7 @@ int main(int argc, char** argv) {
         TestAbbrevSentence(eng.e);
         TestWholeWordOnly(eng.e);
         TestUnified(eng.e);
+        TestMixedCombinations(eng.e);
         TestSentence(eng.e);
         TestEmoji(eng.e);
         LearnAll(eng.e);

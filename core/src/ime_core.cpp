@@ -1862,7 +1862,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
 
 /* ============ 声母整句：首字母词格 + beam 搜索 ============ */
 
-const int   kInitMaxSpan   = 20;    /* 一段最多覆盖 20 个声母（= 20 字词） */
+const int   kInitMaxSpan   = 24;    /* 一段最多覆盖 24 个字母（输入上限） */
 const float kInitWholeScore = 100.0f; /* 整串恰好等于一个词：最全匹配固定最高分 */
 const float kInitSinglePen  = 2.0f; /* 声母整句里的单字惩罚：7 个高频单字不能加过 7 字词 */
 const int   kInitBeam      = 64;    /* 每个字母位置最多保留多少条状态 */
@@ -1915,11 +1915,120 @@ void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
     if (weight > it->second.weight) it->second.weight = weight;
 }
 
+/* 混打的一般形式：一个词里每个音节，用户可以打全拼，也可以只打首字母。
+     yhou    = y|hou          → 以后
+     zmeban  = z|me|ban       → 怎么办
+     zenmban = zen|m|ban      → 怎么办
+   不针对具体"规则"写死：对输入串做 1 字母声母 / 完整音节 的切分搜索，
+   折成声母键查 abbrev 索引，再用候选自带的完整拼音逐音节校验。
+   DFS 有节点数和键数上限，不会指数爆炸（真实输入的可切分点很少）。 */
+const int kMixKeyCap = 64;    /* 每段最多试多少个声母键 */
+const int kMixNodeCap = 8192; /* 每段搜索节点上限 */
+
+/* 词拼音能否和 token 序列逐音节对齐：
+   1 字母 token 只要求音节首字母相同，多字母 token 必须与音节完全相等。
+   用带记忆的搜索，不做全部分解的枚举（长拼音的切分数量会超上限）。 */
+static bool MatchSyllablePattern(const std::string& py,
+                                 const std::vector<std::string>& tok,
+                                 size_t ti, size_t pi,
+                                 std::vector<int8_t>* memo) {
+    if (ti == tok.size()) return pi == py.size();
+    int8_t& m = (*memo)[ti * (py.size() + 1) + pi];
+    if (m != -1) return m != 0;
+    bool ok = false;
+    const std::string& t = tok[ti];
+    if (t.size() == 1) {
+        if (pi < py.size() && py[pi] == t[0]) {
+            for (int len = 1; len <= 6 && pi + (size_t)len <= py.size(); ++len) {
+                if (!SyllableIndex::IsSyllable(py, (int)pi, len)) continue;
+                if (MatchSyllablePattern(py, tok, ti + 1, pi + (size_t)len,
+                                         memo)) {
+                    ok = true;
+                    break;
+                }
+            }
+        }
+    } else if (py.compare(pi, t.size(), t) == 0) {
+        ok = MatchSyllablePattern(py, tok, ti + 1, pi + t.size(), memo);
+    }
+    m = ok ? 1 : 0;
+    return ok;
+}
+
+void CollectMixWordEdges(ImeEngine* eng, const std::string& s,
+                         std::unordered_map<std::string, InitEdge>* merged) {
+    struct St {
+        size_t pos;
+        std::string key;
+        std::vector<std::string> tok;
+        int full;               /* 已按全拼打出的字母数 */
+    };
+    auto is_init = [](char c) {
+        static const char* kInits = "bpmfdtnlgkhjqxrzcsyw";
+        return std::strchr(kInits, c) != nullptr;
+    };
+
+    std::vector<St> stack;
+    stack.push_back(St{0, std::string(), std::vector<std::string>(), 0});
+    std::unordered_set<std::string> tried;
+    int nodes = 0;
+    int keys = 0;
+    const size_t n = s.size();
+
+    while (!stack.empty() && nodes < kMixNodeCap && keys < kMixKeyCap) {
+        St st = std::move(stack.back());
+        stack.pop_back();
+        ++nodes;
+        if (st.pos == n) {
+            if (st.tok.size() < 2) continue;   /* 单字不算混打 */
+            if (!tried.insert(st.key).second) continue;
+            ++keys;
+            uint64_t off = 0;
+            if (!eng->abbrev.find(st.key.c_str(), &off)) continue;
+            eng->abbrev.for_each(off,
+                [&](const char* w, uint16_t wlen, float wt,
+                    const char* py, uint16_t pylen) {
+                    if (!py || pylen == 0) return;
+                    const std::string word(w, wlen);
+                    const int chars = Utf8CharCount(word);
+                    if (chars != (int)st.tok.size()) return;
+                    const std::string py_str(py, pylen);
+                    std::vector<int8_t> memo(
+                        (st.tok.size() + 1) * (py_str.size() + 1), -1);
+                    if (!MatchSyllablePattern(py_str, st.tok, 0, 0, &memo)) {
+                        return;
+                    }
+                    ConsiderInitWord(merged, word, wt, chars, 0, st.full);
+                });
+            continue;
+        }
+        /* 这一位当声母：吃掉 1 个字母 */
+        if (is_init(s[st.pos])) {
+            St nx = st;
+            nx.tok.push_back(std::string(1, s[st.pos]));
+            nx.key.push_back(s[st.pos]);
+            nx.pos = st.pos + 1;
+            stack.push_back(std::move(nx));
+        }
+        /* 这一位起按完整音节：吃掉 2~6 个字母 */
+        for (int len = 2; len <= 6; ++len) {
+            if (st.pos + (size_t)len > n) break;
+            if (!SyllableIndex::IsSyllable(s, st.pos, len)) continue;
+            St nx = st;
+            const std::string t = s.substr(st.pos, (size_t)len);
+            nx.tok.push_back(t);
+            nx.key.push_back(t[0]);
+            nx.full += len;
+            nx.pos = st.pos + (size_t)len;
+            stack.push_back(std::move(nx));
+        }
+    }
+}
+
 /* 收集"从 pos 起、跨 span 个字母"的全部候选词。
    两条来源：
    1) 纯声母：span 个字母直接查 abbrev.bin；span==1 查 initial.bin 单字表。
-   2) 混打：前缀是完整拼音、后缀是声母（weishenm = wei|shen|m），
-      折成声母键查索引，再用候选自带的拼音校验前缀确实按全拼出现。 */
+   2) 混打：见 CollectMixWordEdges（全拼/声母任意组合）。 */
 void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
                       std::vector<InitEdge>* out) {
     std::unordered_map<std::string, InitEdge> merged;
@@ -1978,55 +2087,22 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
 
     /* 混打只在"这一段正好吃到输入末尾"时启用：句中间的混拼会凭空多出
        很多切法，而输入后半段本来就是声母，没人会在句子中间换成全拼。
-       两种方向都支持：
-         前缀全拼 + 后缀声母：pingpq = ping + p + q → 乒乓球
-         前缀声母 + 后缀全拼：yhou   = y + hou   → 以后
-       都用整词拼音校验，乱拼不会命中。 */
+       这里不做"规则穷举"，而是把全拼/声母的任意组合交给
+       CollectMixWordEdges 做有上限的切分搜索，再用候选拼音逐音节校验：
+         pingpq = ping + p + q → 乒乓球
+         yhou   = y + hou      → 以后
+         zenmban = zen + m + ban → 怎么办 */
     if (span >= 3 && pos + span == (int)in.size()) {
-        const std::string s = in.substr(pos, span);
-        for (int pre = span - 1; pre >= 1; --pre) {
-            if (span - pre > kInitMaxSpan - 1) break;  /* 尾部长词也要能混打 */
-            const std::string prefix = s.substr(0, pre);
-            if (!CanSplitAll(prefix)) continue;
-
-            /* 同一段全拼可能有多种切分（xian = xian 或 xi+an），全试 */
-            std::vector<std::vector<std::string>> cuts;
-            {
-                std::vector<std::string> cur;
-                EnumSplits(prefix, 0, cur, &cuts, 8);
-            }
-            for (const auto& cut : cuts) {
-                std::string key;
-                key.reserve(cut.size() + (size_t)(span - pre));
-                for (const auto& sy : cut) key.push_back(sy[0]);
-                key.append(s, (size_t)pre, std::string::npos);
-
-                uint64_t off = 0;
-                if (!eng->abbrev.find(key, &off)) continue;
-                eng->abbrev.for_each(off,
-                    [&](const char* w, uint16_t wlen, float wt,
-                        const char* py, uint16_t pylen) {
-                        /* v1 索引没有拼音字段，无法校验混打 */
-                        if (!py || (int)pylen <= pre) return;
-                        if (std::memcmp(py, prefix.data(), (size_t)pre) != 0) {
-                            return;
-                        }
-                        std::string word(w, wlen);
-                        /* 前缀 pre 个字母用户是按全拼打的，计入混打覆盖数 */
-                        ConsiderInitWord(&merged, word, wt,
-                                         Utf8CharCount(word), 0, pre);
-                    });
-            }
-        }
+        CollectMixWordEdges(eng, in.substr(pos, span), &merged);
     }
 
-    /* 反向混打：第一个音节只打声母、后面按全拼（yhou = y + hou → 以后）。
+    /* 反向混打（句中的词，句尾已由 CollectMixWordEdges 覆盖）：
+       第一个音节只打声母、后面按全拼（yhou = y + hou → 以后）。
        只允许 1 个前缀声母：多位前缀会和"纯声母简拼"撞车
        （nhma 应该是 你好+敏感，不能被 你好吗 抢走）。
-       不限句尾——"yhouzenmb" 的 yhou 在句子中间也要能整词入图。
        校验：词拼音必须以 suffix 结尾；剩余部分能按音节切开，且首字母串
        正好等于用户打的前缀、总字数=音节数。 */
-    if (span >= 3) {
+    if (span >= 3 && pos + span < (int)in.size()) {
         const std::string s = in.substr(pos, span);
         for (int pre = 1; pre <= 1; ++pre) {
             const std::string prefix = s.substr(0, (size_t)pre);
