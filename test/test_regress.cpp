@@ -1177,6 +1177,17 @@ static void TestUnifiedOrder(ImeEngine* e) {
         Check(First(v) == "英伟达", "unified yingwd 首位=英伟达", Dump(v, 12));
     }
     {
+        /* 拼错兜底：整串音节都合法但漏打一个字母时，纠错词要排在整句怪词前面。
+           fenghangling 是 fenghuangling 漏了 u，凤凰岭必须排第一。 */
+        auto v = Unified(e, "fenghangling", 12);
+        Check(First(v) == "凤凰岭", "unified fenghangling 首位=凤凰岭", Dump(v, 12));
+    }
+    {
+        /* 反向守卫：带缩写尾巴的混打不是打错，纠错（测试）不许抢测试用例的位置 */
+        auto v = Unified(e, "ceshyl", 8);
+        Check(First(v) == "测试用例", "unified ceshyl 首位=测试用例", Dump(v, 8));
+    }
+    {
         auto v = Unified(e, "pingpq", 12);
         Check(First(v) == "乒乓球", "unified pingpq 首位=乒乓球", Dump(v, 12));
     }
