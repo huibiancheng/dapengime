@@ -2397,6 +2397,28 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
 
 }  // namespace
 
+/* 把解码结果格式化成候选。整句至少 3 个字才算句子：wukai 会被解成
+   「舞慨」这种两个字的东西，它一插到候选最前就把词组路径辛苦排好的
+   「五开」挤到后面去了。两个字以内的输入，词组候选本来就够用。 */
+static int FormatSentenceCandidates(const std::vector<DecodedSentence>& cands,
+                                    int letters, int max_results,
+                                    ImeCandidate* out) {
+    int n = 0;
+    for (const auto& c : cands) {
+        std::string joined;
+        for (const auto& w : c.words) joined += w;
+        if (joined.size() >= sizeof(out[0].word)) continue;
+        if (Utf8CharCount(joined) < 3) continue;
+        std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
+        out[n].word[sizeof(out[n].word) - 1] = '\0';
+        out[n].weight = c.score;
+        out[n].is_user = 0;
+        out[n].pinyin_len = letters;   /* 一次吃掉全部输入 */
+        if (++n >= max_results) break;
+    }
+    return n;
+}
+
 IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
                                int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
@@ -2412,24 +2434,7 @@ IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,
     std::vector<DecodedSentence> cands;
     /* 多要几条：下面会过滤掉 3 字以下的短句，不预留余地会把好候选顶掉 */
     if (!DecodeSentence(eng, raw, max_results + 4, &cands)) return 0;
-
-    int n = 0;
-    for (const auto& c : cands) {
-        std::string joined;
-        for (const auto& w : c.words) joined += w;
-        if (joined.size() >= sizeof(out[0].word)) continue;
-        /* 少于 3 个字不叫句子：wukai 会被解成「舞慨」这种两个字的东西，
-           它一插到候选最前就把词组路径辛苦排好的「五开」挤到后面去了。
-           两个字以内的输入，词组候选本来就够用，不需要整句。 */
-        if (Utf8CharCount(joined) < 3) continue;
-        std::strncpy(out[n].word, joined.c_str(), sizeof(out[n].word) - 1);
-        out[n].word[sizeof(out[n].word) - 1] = '\0';
-        out[n].weight = c.score;
-        out[n].is_user = 0;
-        out[n].pinyin_len = letters;   /* 一次吃掉全部输入 */
-        if (++n >= max_results) break;
-    }
-    return n;
+    return FormatSentenceCandidates(cands, letters, max_results, out);
 }
 
 IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
@@ -2734,21 +2739,47 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     if (whole_word) {
         for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
     }
-    /* 2) 整串音节都合法、但可能打错了（fenghangling → 凤凰岭）：
-       纠正命中排在声母整句拼出的怪词前面。
+    /* 2) 纠正候选站哪边，取决于"整串音节拼出来的句子可不可信"：
+       - fenghangling → 风行|鸰：只有单字拼成的句子，说明这几个音节
+         本身不可信，距离 1 的纠正词（凤凰岭）才是用户想要的，排最前；
+       - bizhiqian → 比|之前：能拼出带多字词的句子，就是精确命中，
+         纠正词（不值钱）只能排在它后面。
        带缩写尾巴的混打不算打错——yingwd 是英伟达、ceshyl 是测试用例，
        纠错（鹦鹉/测试）留在后面的词组里，不抢前面。
        声母串（dbsc）本来就没有全音节单位，进不来。 */
+    bool all_whole = false;
     if (letters && !whole_word) {
         std::vector<std::string> units;
-        bool all_whole = SplitUnits(input, units) && !units.empty();
+        all_whole = SplitUnits(input, units) && !units.empty();
         for (size_t i = 0; all_whole && i < units.size(); ++i)
             all_whole = IsWholeSyllable(units[i]);
-        if (all_whole) {
-            ImeCandidate fx[5];
-            const int n = ime_query_correct(eng, input, 5, fx);
-            for (int i = 0; i < n; ++i) push(fx[i]);
+    }
+
+    /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信" */
+    std::vector<DecodedSentence> sents;
+    bool sent_credible = false;
+    if (letters) {
+        std::vector<DecodedSentence> paths;
+        if (DecodeSentence(eng, in, max_results + 4, &paths)) {
+            for (const auto& c : paths) {
+                std::string joined;
+                for (const auto& w : c.words) joined += w;
+                if (Utf8CharCount(joined) < 3) continue;   /* 两个字不叫句子 */
+                if (sents.empty()) {
+                    for (const auto& w : c.words) {
+                        if (Utf8CharCount(w) >= 2) { sent_credible = true; break; }
+                    }
+                }
+                sents.push_back(c);
+                if ((int)sents.size() >= 4) break;
+            }
         }
+    }
+
+    if (all_whole && !sent_credible) {
+        ImeCandidate fx[5];
+        const int n = ime_query_correct(eng, input, 5, fx);
+        for (int i = 0; i < n; ++i) push(fx[i]);
     }
     /* 3) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
     if (letters) {
@@ -2757,10 +2788,16 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
     /* 4) 整句组句 */
-    if (letters) {
+    {
         ImeCandidate sn[4];
-        const int n = ime_query_sentence(eng, input, 4, sn);
+        const int n = FormatSentenceCandidates(sents, in_letters, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
+    }
+    /* 4a) 整句可信时，纠正候选让到它后面 */
+    if (all_whole && sent_credible) {
+        ImeCandidate fx[5];
+        const int n = ime_query_correct(eng, input, 5, fx);
+        for (int i = 0; i < n; ++i) push(fx[i]);
     }
     /* 5) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
     if (!whole_word) {
