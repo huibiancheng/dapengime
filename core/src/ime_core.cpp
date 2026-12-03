@@ -2734,23 +2734,39 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     if (whole_word) {
         for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
     }
-    /* 2) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
+    /* 2) 整串音节都合法、但可能打错了（fenghangling → 凤凰岭）：
+       纠正命中排在声母整句拼出的怪词前面。
+       带缩写尾巴的混打不算打错——yingwd 是英伟达、ceshyl 是测试用例，
+       纠错（鹦鹉/测试）留在后面的词组里，不抢前面。
+       声母串（dbsc）本来就没有全音节单位，进不来。 */
+    if (letters && !whole_word) {
+        std::vector<std::string> units;
+        bool all_whole = SplitUnits(input, units) && !units.empty();
+        for (size_t i = 0; all_whole && i < units.size(); ++i)
+            all_whole = IsWholeSyllable(units[i]);
+        if (all_whole) {
+            ImeCandidate fx[5];
+            const int n = ime_query_correct(eng, input, 5, fx);
+            for (int i = 0; i < n; ++i) push(fx[i]);
+        }
+    }
+    /* 3) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
     if (letters) {
         ImeCandidate ab[5];
         const int n = ime_query_abbrev_sentence(eng, input, 5, ab);
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
-    /* 3) 整句组句 */
+    /* 4) 整句组句 */
     if (letters) {
         ImeCandidate sn[4];
         const int n = ime_query_sentence(eng, input, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
     }
-    /* 4) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
+    /* 5) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
     if (!whole_word) {
         for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
     }
-    /* 5) 混拼兜底（前缀全拼 + 后缀声母） */
+    /* 6) 混拼兜底（前缀全拼 + 后缀声母） */
     if (letters) {
         ImeCandidate mx[4];
         const int n = ime_query_mix(eng, input, 4, mx);
