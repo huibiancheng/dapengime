@@ -76,7 +76,11 @@ public class KeyboardLayout extends LinearLayout {
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
     private String composing = "";
-    private boolean symbolMode = false;
+    /** 当前页：0 字母 / 1 符号 / 2 数字 */
+    private static final int PAGE_LETTERS = 0;
+    private static final int PAGE_SYMBOLS = 1;
+    private static final int PAGE_NUMBERS = 2;
+    private int page = PAGE_LETTERS;
     private boolean chinese = true;
     private boolean shiftOneShot = false;
     private boolean caps = false;
@@ -114,12 +118,12 @@ public class KeyboardLayout extends LinearLayout {
         setCandidates(Collections.emptyList());
     }
 
-    /** 按当前模式重建按键区（字母 / 符号） */
+    /** 按当前页重建按键区（字母 / 符号 / 数字） */
     private void buildKeys() {
         keyArea.removeAllViews();
         letterViews.clear();
         shiftKey = null;
-        if (symbolMode) {
+        if (page == PAGE_SYMBOLS) {
             keyArea.addView(buildSymbolRow(new String[]{
                     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
             keyArea.addView(buildSymbolRow(chinese ? SYM_ROW2_CN : SYM_ROW2_EN),
@@ -127,6 +131,15 @@ public class KeyboardLayout extends LinearLayout {
             keyArea.addView(buildSymbolRow(chinese ? SYM_ROW3_CN : SYM_ROW3_EN),
                     rowParams());
             keyArea.addView(buildSymbolBottomRow(), rowParams());
+        } else if (page == PAGE_NUMBERS) {
+            /* 大数字键盘：左侧一列运算符，右侧 3×3 数字，底行 符/返回/0/空格/回车 */
+            keyArea.addView(buildNumberRow(new String[]{"+", "1", "2", "3"},
+                    "⌫", true), rowParams());
+            keyArea.addView(buildNumberRow(new String[]{"-", "4", "5", "6"},
+                    ".", false), rowParams());
+            keyArea.addView(buildNumberRow(new String[]{"*", "7", "8", "9"},
+                    "/", false), rowParams());
+            keyArea.addView(buildNumberBottomRow(), rowParams());
         } else {
             /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行 */
             keyArea.addView(buildLetterRow(ROW1, ROW1_HINTS), rowParams());
@@ -248,8 +261,8 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        row.addView(makeFuncKey("符", 1f, this::toggleSymbolMode));
-        row.addView(makeFuncKey("123", 1f, this::toggleSymbolMode));
+        row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
+        row.addView(makeFuncKey("123", 1f, () -> showPage(PAGE_NUMBERS)));
         String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
         row.addView(makeKey("空格", 3f, listener::onSpace));
@@ -281,15 +294,42 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildSymbolBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        row.addView(makeKey("ABC", 1.5f, this::toggleSymbolMode));
+        row.addView(makeKey("ABC", 1.5f, () -> showPage(PAGE_LETTERS)));
         row.addView(makeKey("空格", 4f, listener::onSpace));
         row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         row.addView(makeKey("↵", 3f, listener::onEnter));
         return row;
     }
 
-    private void toggleSymbolMode() {
-        symbolMode = !symbolMode;
+    /** 数字页一行：最左运算符（浅灰）+ 3 个数字（白）+ 右侧符号键 */
+    private LinearLayout buildNumberRow(String[] keys, String right, boolean backspace) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.addView(makeFuncKey(keys[0], 1f, () -> listener.onPunct(keys[0])));
+        for (int i = 1; i < keys.length; ++i) {
+            final String k = keys[i];
+            row.addView(makeKey(k, 1f, () -> listener.onPunct(k)));
+        }
+        if (backspace) row.addView(makeRepeatKey(right, 1f, listener::onBackspace));
+        else row.addView(makeFuncKey(right, 1f, () -> listener.onPunct(right)));
+        return row;
+    }
+
+    /** 数字页底行：符(1) + 返回(1) + 0(1) + 空格(2) + 回车(1) */
+    private LinearLayout buildNumberBottomRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
+        row.addView(makeFuncKey("返回", 1f, () -> showPage(PAGE_LETTERS)));
+        row.addView(makeKey("0", 1f, () -> listener.onPunct("0")));
+        row.addView(makeKey("空格", 2f, listener::onSpace));
+        row.addView(makeAccentKey("↵", 1f, listener::onEnter));
+        return row;
+    }
+
+    private void showPage(int target) {
+        if (page == target) return;
+        page = target;
         buildKeys();
     }
 
@@ -395,8 +435,8 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private LayoutParams rowParams() {
-        /* 行高 52dp，键高 46dp（上下各 3dp 间距），四行合计约 208dp */
-        return new LayoutParams(LayoutParams.MATCH_PARENT, px(52));
+        /* 行高 58dp，键高 52dp（上下各 3dp 间距），四行合计约 232dp */
+        return new LayoutParams(LayoutParams.MATCH_PARENT, px(58));
     }
 
     private GradientDrawable roundRect(int fill, int radius) {

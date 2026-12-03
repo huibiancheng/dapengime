@@ -1183,6 +1183,20 @@ static void TestUnifiedOrder(ImeEngine* e) {
         Check(First(v) == "凤凰岭", "unified fenghangling 首位=凤凰岭", Dump(v, 12));
     }
     {
+        /* 反例：精确全拼能拼出带多字词的句子时，就是精确命中，
+           不能让距离 1 的纠正词压住。bizhiqian = 比+之前。 */
+        auto v = Unified(e, "bizhiqian", 12);
+        Check(First(v) == "比之前", "unified bizhiqian 首位=比之前", Dump(v, 12));
+        const int fx = Find(v, "不值钱");
+        Check(fx > 0, "unified bizhiqian 纠正词不值钱排在精确句之后", Dump(v, 12));
+    }
+    {
+        /* 四段全拼同样适用：勉强能用 是完整句子，纠正词不许插队 */
+        auto v = Unified(e, "mianqiangnengyong", 12);
+        Check(First(v) == "勉强能用", "unified mianqiangnengyong 首位=勉强能用",
+              Dump(v, 12));
+    }
+    {
         /* 反向守卫：带缩写尾巴的混打不是打错，纠错（测试）不许抢测试用例的位置 */
         auto v = Unified(e, "ceshyl", 8);
         Check(First(v) == "测试用例", "unified ceshyl 首位=测试用例", Dump(v, 8));
