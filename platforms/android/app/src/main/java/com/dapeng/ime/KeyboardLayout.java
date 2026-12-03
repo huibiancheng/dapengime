@@ -9,6 +9,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -45,6 +46,15 @@ public class KeyboardLayout extends LinearLayout {
     private static final String[] ROW3 = {
             "z", "x", "c", "v", "b", "n", "m"
     };
+    /** Q-P 行键帽上的数字角标（长按输入） */
+    private static final String[] ROW1_HINTS = {
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    /** A-L 行键帽上的符号角标（长按输入） */
+    private static final String[] ROW2_HINTS = {
+            "~", "@", "#", "!", "%", "&", "*", "(", ")"};
+    /** Z-M 行键帽上的符号角标（长按输入） */
+    private static final String[] ROW3_HINTS = {
+            "`", "/", "-", "=", ":", ";", "?"};
 
     /** 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
     private static final String[] PUNCT_BOTTOM_CN = {"，", "。"};
@@ -96,6 +106,7 @@ public class KeyboardLayout extends LinearLayout {
 
         keyArea = new LinearLayout(context);
         keyArea.setOrientation(VERTICAL);
+        keyArea.setPadding(px(4), 0, px(4), 0);
         addView(keyArea, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
         buildKeys();
@@ -117,10 +128,9 @@ public class KeyboardLayout extends LinearLayout {
                     rowParams());
             keyArea.addView(buildSymbolBottomRow(), rowParams());
         } else {
-            keyArea.addView(buildSymbolRow(new String[]{
-                    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
-            keyArea.addView(buildLetterRow(ROW1), rowParams());
-            keyArea.addView(buildLetterRow(ROW2), rowParams());
+            /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行 */
+            keyArea.addView(buildLetterRow(ROW1, ROW1_HINTS), rowParams());
+            keyArea.addView(buildLetterRow(ROW2, ROW2_HINTS), rowParams());
             keyArea.addView(buildLetterRowZxc(), rowParams());
             keyArea.addView(buildBottomRow(), rowParams());
             setShiftState(shiftOneShot, caps);
@@ -146,7 +156,7 @@ public class KeyboardLayout extends LinearLayout {
             tv.setTextColor(Color.rgb(28, 30, 36));
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(px(14), 0, px(14), 0);
-            tv.setBackground(roundRect(Color.WHITE, px(8), Color.rgb(210, 214, 222)));
+            tv.setBackground(roundRect(Color.WHITE, px(8)));
             tv.setOnClickListener(v -> listener.onCandidate(index));
 
             LayoutParams lp = new LayoutParams(
@@ -169,8 +179,8 @@ public class KeyboardLayout extends LinearLayout {
         if (shiftKey != null) {
             shiftKey.setText(caps ? "⇪" : "⇧");
             shiftKey.setBackground(roundRect(
-                    upper ? Color.rgb(198, 219, 255) : Color.WHITE,
-                    px(8), Color.rgb(210, 214, 222)));
+                    upper ? Color.rgb(198, 219, 255) : Color.rgb(221, 225, 232),
+                    px(8)));
         }
         for (TextView v : letterViews) {
             String base = (String) v.getTag();
@@ -189,38 +199,48 @@ public class KeyboardLayout extends LinearLayout {
         return tv;
     }
 
-    /** 统一十列网格：行内按键等分整宽，键与键之间不留空隙 */
-    private LinearLayout buildLetterRow(String[] keys) {
+    /** 字母行：键帽左上角带数字/符号角标，长按输入角标 */
+    private LinearLayout buildLetterRow(String[] keys, String[] hints) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        for (String label : keys) {
-            final char c = label.charAt(0);
-            TextView key = makeKey(label, 1f, () -> listener.onLetter(c));
-            key.setTag(label);
-            letterViews.add(key);
-            row.addView(key);
+        for (int i = 0; i < keys.length; ++i) {
+            final char c = keys[i].charAt(0);
+            final String hint = hints[i];
+            TextView main = newKeyView(keys[i], () -> listener.onLetter(c));
+            main.setTag(keys[i]);
+            main.setOnLongClickListener(v -> {
+                listener.onPunct(hint);
+                return true;
+            });
+            letterViews.add(main);
+            row.addView(wrapWithHint(main, hint, 1f));
         }
         return row;
     }
 
-    /** 第三行：Shift(1.2) + zxcvbnm(7) + 退格(1.2) = 9.4，剩余宽度均分给字母键 */
+    /** 第三行：Shift(1.5) + zxcvbnm(7) + 退格(1.5) = 10 */
     private LinearLayout buildLetterRowZxc() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        shiftKey = makeKey("⇧", 1.2f, listener::onShift);
+        shiftKey = makeFuncKey("⇧", 1.5f, listener::onShift);
         shiftKey.setOnLongClickListener(v -> {
             listener.onShiftLong();
             return true;
         });
         row.addView(shiftKey);
-        for (String label : ROW3) {
-            final char c = label.charAt(0);
-            TextView key = makeKey(label, 1f, () -> listener.onLetter(c));
-            key.setTag(label);
-            letterViews.add(key);
-            row.addView(key);
+        for (int i = 0; i < ROW3.length; ++i) {
+            final char c = ROW3[i].charAt(0);
+            final String hint = ROW3_HINTS[i];
+            TextView main = newKeyView(ROW3[i], () -> listener.onLetter(c));
+            main.setTag(ROW3[i]);
+            main.setOnLongClickListener(v -> {
+                listener.onPunct(hint);
+                return true;
+            });
+            letterViews.add(main);
+            row.addView(wrapWithHint(main, hint, 1f));
         }
-        row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
+        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         return row;
     }
 
@@ -228,14 +248,16 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        row.addView(makeKey("符", 1f, this::toggleSymbolMode));
-        row.addView(makeKey("123", 1f, this::toggleSymbolMode));
+        row.addView(makeFuncKey("符", 1f, this::toggleSymbolMode));
+        row.addView(makeFuncKey("123", 1f, this::toggleSymbolMode));
         String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
         row.addView(makeKey("空格", 3f, listener::onSpace));
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
-        row.addView(makeKey("中/英", 1f, listener::onToggleLang));
-        row.addView(makeKey("↵", 2f, listener::onEnter));
+        TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
+        lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);   /* 三个字符比单字挤，字号单独调小 */
+        row.addView(lang);
+        row.addView(makeAccentKey("↵", 2f, listener::onEnter));
         return row;
     }
 
@@ -271,25 +293,68 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
     }
 
-    private TextView makeKey(String label, float weight, Runnable action) {
+    /** 键的统一外观：白底圆角、无描边，四周留 2dp 横向 / 3dp 纵向间距 */
+    private TextView newKeyView(String label, Runnable action) {
         TextView tv = new TextView(getContext());
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-        tv.setTextColor(Color.rgb(30, 33, 40));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        tv.setTextColor(Color.rgb(28, 30, 36));
         tv.setGravity(Gravity.CENTER);
-        tv.setBackground(roundRect(Color.WHITE, px(8), Color.rgb(210, 214, 222)));
+        tv.setBackground(roundRect(Color.WHITE, px(8)));
         tv.setClickable(true);
         tv.setFocusable(true);
         tv.setOnClickListener(v -> action.run());
+        return tv;
+    }
 
-        LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
+    private TextView makeKey(String label, float weight, Runnable action) {
+        TextView tv = newKeyView(label, action);
+        LinearLayout.LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
+        lp.setMargins(px(2), px(3), px(2), px(3));
         tv.setLayoutParams(lp);
         return tv;
     }
 
+    /** 功能键（Shift / 退格 / 符 / 123 / 中英）：浅灰底 */
+    private TextView makeFuncKey(String label, float weight, Runnable action) {
+        TextView tv = makeKey(label, weight, action);
+        tv.setBackground(roundRect(Color.rgb(221, 225, 232), px(8)));
+        return tv;
+    }
+
+    /** 强调键（回车）：蓝底白字 */
+    private TextView makeAccentKey(String label, float weight, Runnable action) {
+        TextView tv = makeKey(label, weight, action);
+        tv.setTextColor(Color.WHITE);
+        tv.setBackground(roundRect(Color.rgb(74, 124, 255), px(8)));
+        return tv;
+    }
+
+    /** 给主键套一个带左上角小字的容器（数字 / 符号角标） */
+    private View wrapWithHint(TextView main, String hint, float weight) {
+        FrameLayout frame = new FrameLayout(getContext());
+        LinearLayout.LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
+        flp.setMargins(px(2), px(3), px(2), px(3));
+        frame.setLayoutParams(flp);
+        frame.addView(main, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        TextView tag = new TextView(getContext());
+        tag.setText(hint);
+        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tag.setTextColor(Color.rgb(110, 116, 130));
+        tag.setPadding(px(6), px(3), 0, 0);
+        tag.setClickable(false);
+        tag.setFocusable(false);
+        frame.addView(tag, new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+        return frame;
+    }
+
     /** 按住立即触发并连续触发，抬起停止（退格用） */
     private TextView makeRepeatKey(String label, float weight, Runnable action) {
-        TextView tv = makeKey(label, weight, action);
+        TextView tv = makeFuncKey(label, weight, action);
         tv.setOnClickListener(null);
         tv.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
@@ -330,16 +395,14 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private LayoutParams rowParams() {
-        /* 行高 45dp：保留数字行后共 5 行，总高约 283dp，跟参考图（4 行约 280dp）基本一致 */
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(45));
-        return lp;
+        /* 行高 52dp，键高 46dp（上下各 3dp 间距），四行合计约 208dp */
+        return new LayoutParams(LayoutParams.MATCH_PARENT, px(52));
     }
 
-    private GradientDrawable roundRect(int fill, int radius, int stroke) {
+    private GradientDrawable roundRect(int fill, int radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setCornerRadius(radius);
-        d.setStroke(Math.max(1, px(1) / 2), stroke);
         return d;
     }
 
