@@ -2749,39 +2749,42 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        带缩写尾巴的混打不算打错——yingwd 是英伟达、ceshyl 是测试用例，
        纠错（鹦鹉/测试）留在后面的词组里，不抢前面。
        声母串（dbsc）本来就没有全音节单位，进不来。 */
-    /* 是否值得做"打错一个字"的模糊纠正：
-       - all_whole：每个单位都是完整音节（fenghangling 少打 u）
-       - typo_like：整串是一个切不动的非法块且含元音（dhixian）。
-         纯声母串（dbsc）没有元音，交给声母整句；全拼+声母（fenghl）
-         是多块，也不能当拼写错误去模糊。 */
-    bool all_whole = false;
-    bool typo_like = false;
-    if (letters && !whole_word) {
+    /* 模糊纠正与切词彻底解耦：只要没有任何候选能把整串拼音吃完
+       （包括单字），就直接对整串做编辑距离 1 的纠正。
+       haijeyia / dhixian 这种切不动的串、fenghangling 漏字母都走同一条路。
+       有真实词候选时不纠正：yingwd → 英伟达、jiefj → 解放军、
+       fenghl → 风火轮 是整词缩写/混拼，不能让"鹦鹉/姐夫/缝合"抢位。 */
+    bool covered = false;
+    for (int i = 0; i < pn; ++i) {
+        if (ph[(size_t)i].pinyin_len == in_letters) { covered = true; break; }
+    }
+    bool real_word = false;
+    if (letters && !covered) {
+        /* 只有"缩写形态"（含不完整音节，如 yingwd / jiefj / fenghl）才看
+           缩写整词与混拼；全拼漏字母（fenghangling）不走这两条，否则
+           mix 会把"凤凰岭"当普通候选排在整句后面。 */
+        bool abbrev_form = false;
         std::vector<std::string> units;
-        if (SplitUnits(input, units) && !units.empty()) {
-            all_whole = true;
-            for (size_t i = 0; i < units.size(); ++i) {
-                if (!IsWholeSyllable(units[i])) {
-                    all_whole = false;
-                    break;
-                }
+        if (SplitUnits(input, units)) {
+            for (const auto& u : units) {
+                if (!IsWholeSyllable(u)) { abbrev_form = true; break; }
             }
-            if (units.size() == 1 && !IsWholeSyllable(units[0])) {
-                bool has_vowel = false;
-                for (char c : in) {
-                    if (c == 'a' || c == 'e' || c == 'i' ||
-                        c == 'o' || c == 'u' || c == 'v') {
-                        has_vowel = true;
-                        break;
-                    }
+        }
+        if (abbrev_form) {
+            std::vector<DecodedInitials> ic;
+            if (DecodeInitials(eng, input, 4, &ic) && !ic.empty() &&
+                ic[0].words.size() == 1) {
+                real_word = true;   /* 声母串整词命中 */
+            }
+            if (!real_word) {
+                ImeCandidate mx[4];
+                if (ime_query_mix(eng, input, 4, mx) > 0) {
+                    real_word = true;   /* 混拼命中的一定是整词 */
                 }
-                std::vector<std::string> expand;
-                ExpandPartialSyllable(units[0], expand);
-                typo_like = has_vowel && expand.empty();
             }
         }
     }
-    const bool do_correct = all_whole || typo_like;
+    const bool do_correct = letters && !covered && !real_word;
 
     /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信" */
     std::vector<DecodedSentence> sents;
@@ -2862,57 +2865,23 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
         if (has_any) return 0;
     }
 
-    /* 切音节，同时判断"这是打错了字"还是"还在打字"：
-       - 全部单位都是完整音节      → 打错（fenghangling：三个音节都对，就是漏了 u）
-       - 末尾单位不完整但它不是任何音节的前缀 → 打错（beijng 的 jng、renmmin 的 mmin）
-       - 末尾单位是音节前缀（fenghangl 的 l 可以长成 ling）→ 还在打字，不纠正 */
-    std::vector<std::string> units;
-    SplitUnits(py, units);
-    if (units.empty() || units.size() > 6) return 0;
-    int want_chars = (int)units.size();
-    bool single_blob = false;
-    if (units.size() == 1) {
-        /* 单块合法音节：exact 已查过没词，没有整词可纠正 */
-        if (IsWholeSyllable(units[0])) return 0;
-        /* 整串根本切不出音节（dhixian / dhi+xian 被当成一块）：
-           字数未知，不按音节数过滤，交给编辑距离筛 */
-        want_chars = 0;
-        single_blob = true;
-    } else {
-        for (size_t i = 0; i < units.size(); ++i) {
-            if (IsWholeSyllable(units[i])) continue;
-            if (i + 1 != units.size()) return 0;      /* 只有末尾允许不完整 */
-            std::vector<std::string> expand;
-            ExpandPartialSyllable(units[i], expand);
-            if (!expand.empty()) return 0;            /* 能长大 = 正在输入 */
-        }
-    }
-
+    /* 不切音节：整串直接跑编辑距离 1。打错一个键（替换/插入/删除）
+       都是距离 1；只收多字词——单字命中（ni → 你）没有纠正价值，
+       还会挤掉正在输入的正常候选。 */
     struct Pick { std::string word; float weight; int dist; };
     std::vector<Pick> picked;
-    /* 距离从 1 递进：d=1 覆盖"漏打/多打/打错一个字母"（实测 8~35 us），
-       d=2 覆盖"错两个字母 / 相邻两键换位"（0.1~0.5 ms）。
-       模糊搜索上限固定为 2：距离再大误召和耗时都不划算。
-       整串切不开时（single_blob）只找距离 1 的等长近似：
-       长串跑 d=2 会把 yhouzenmb 误召成"又怎么"，抢掉整句候选。 */
-    const int max_k = single_blob ? 1 : 2;
-    for (int k = 1; k <= max_k && picked.empty(); ++k) {
-        std::vector<ime::QueryResult> hits;
-        eng->fst.fuzzy(py, k, &hits);
-        for (const auto& h : hits) {
-            float d = (float)h.edit_dist;
-            float decay = 1.0f / (1.0f + d * d);
-            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
-                /* 词的字数必须等于音节数：3 音节只收 3 字词。
-                   少了这条，fenghangling 会被"分光镜/凤凰亭"这类 2~3 字杂项塞满。 */
-                int chars = 0;
-                for (uint16_t i = 0; i < len; ++i) {
-                    if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
-                }
-                if (want_chars > 0 && chars != want_chars) return;
-                picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist });
-            });
-        }
+    std::vector<ime::QueryResult> hits;
+    eng->fst.fuzzy(py, 1, &hits);
+    for (const auto& h : hits) {
+        float decay = 1.0f / (1.0f + (float)h.edit_dist * (float)h.edit_dist);
+        eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
+            int chars = 0;
+            for (uint16_t i = 0; i < len; ++i) {
+                if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
+            }
+            if (chars < 2) return;
+            picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist });
+        });
     }
     if (picked.empty()) return 0;
 
