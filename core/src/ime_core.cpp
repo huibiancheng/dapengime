@@ -3103,6 +3103,28 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = ime_query_abbrev_sentence(eng, input, 8, ab);
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
+    /* 2.9) 输入本身不是合法音节、但离某个音节只差一个相邻键（shsng→shang）：
+       精确结果很少时，把纠正后的词和单字补在后面，
+       否则可能只剩几个生僻的整句缩写词可选。精确结果已经很多就别掺噪音。 */
+    if (letters && !IsWholeSyllable(in) && merged.size() <= 4) {
+        std::vector<std::pair<std::string, int>> alts;
+        NeighborSyllables(in, alts);
+        std::stable_sort(alts.begin(), alts.end(),
+                [](const std::pair<std::string, int>& a,
+                   const std::pair<std::string, int>& b) {
+                    return a.second < b.second;
+                });
+        int budget = 3;
+        for (const auto& alt : alts) {
+            if (alt.second > 3 || budget-- <= 0) break;
+            ImeCandidate o[16];
+            const int n = ime_query(eng, alt.first.c_str(), IME_QUERY_PREFIX, 0, 16, o);
+            for (int i = 0; i < n; ++i) {
+                o[i].pinyin_len = in_letters;   /* 选中吃掉整串输入 */
+                push(o[i]);
+            }
+        }
+    }
     /* 3.5) 句尾单键错纠正：句尾虚词（了/的/吗/呢/吧…）常被按成相邻键，
        精确整句只能拼出不自然的结尾（我要吃饭可）。把最后一个音节换成
        相邻键变体再整句解码，若上下文得分（DecodeSentence 的字频/词频 +

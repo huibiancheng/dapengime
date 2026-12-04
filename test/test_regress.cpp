@@ -600,6 +600,13 @@ static void TestUnified(ImeEngine* e) {
         Check(!w.empty() && First(w) == "大模型",
               "damoxing 近分按搭配紧密度：大模型 > 打模型", Dump(w, 6));
     }
+    /* 整个音节按错一个相邻键（shsng 的第二个 s≈a）：整串不是合法音节，
+       应把纠正成 shang 后的单字/词补进候选，不能只剩生僻缩写词。 */
+    {
+        auto v = Unified(e, "shsng", 16);
+        Check(Find(v, "上") >= 0 && Find(v, "商") >= 0,
+              "shsng 单音节相邻键纠正补出 上/商", Dump(v, 10));
+    }
     /* 缩写里首音节打错一个相邻键（mi ≈ mo）：mihss 要能纠出「模糊…」，
        而不是只剩 米/迷/密 这些全拼前缀单字。这条路径靠"音节级模糊混打"：
        mi 取 mo 的相邻键变体 + 后缀 hss 声母 → 模糊|搜索。 */
