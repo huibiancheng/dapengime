@@ -596,6 +596,9 @@ static void TestUnified(ImeEngine* e) {
         auto v = Unified(e, "damoxng", 16);
         Check(!v.empty() && First(v) == "大模型",
               "damoxng 补字母还原 大模型", Dump(v, 6));
+        auto w = Unified(e, "damoxing", 16);
+        Check(!w.empty() && First(w) == "大模型",
+              "damoxing 近分按搭配紧密度：大模型 > 打模型", Dump(w, 6));
     }
     /* 缩写里首音节打错一个相邻键（mi ≈ mo）：mihss 要能纠出「模糊…」，
        而不是只剩 米/迷/密 这些全拼前缀单字。这条路径靠"音节级模糊混打"：
