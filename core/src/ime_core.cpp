@@ -1518,6 +1518,37 @@ float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& c
     return s > kSentSeedMax ? kSentSeedMax : s;
 }
 
+/* 词的"紧密度"：词内相邻字的字级搭配计数（取 log）之和。
+   两个候选首词相同、分数又接近时，用它打破平手——例如声母串 mihss 的
+   "模糊搜索" 与 "模糊损失" 都合法，单看词频 损失 更高，但 搜索 本身
+   是更紧的搭配。只作近分内的次级排序，不改变明显更优的候选顺序。 */
+float WordTightness(ImeEngine* eng, const std::string& word) {
+    std::vector<std::string> chars;
+    for (size_t i = 0; i < word.size();) {
+        unsigned char c = (unsigned char)word[i];
+        int len = 1;
+        if (c >= 0xF0) len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        chars.push_back(word.substr(i, (size_t)len));
+        i += (size_t)len;
+    }
+    float sum = 0.0f;
+    for (size_t i = 0; i + 1 < chars.size(); ++i) {
+        float cnt = 0.0f;
+        bool hit = false;
+        if (eng->seed_bin.valid()) {
+            hit = eng->seed_bin.lookup(Utf8Codepoint(chars[i]),
+                                       Utf8Codepoint(chars[i + 1]), &cnt);
+        } else {
+            auto it = eng->seed_bi.find(chars[i] + '\x01' + chars[i + 1]);
+            if (it != eng->seed_bi.end()) { hit = true; cnt = it->second; }
+        }
+        if (hit && cnt > 0.0f) sum += std::log10(1.0f + cnt);
+    }
+    return sum;
+}
+
 /* 回溯切分：pos 为当前位置，尝试所有合法音节前缀，递归切剩余串。
  * 成功返回 true 并填充 out；失败返回 false。*/
 static bool SplitRec(const std::string& s, size_t pos,
@@ -2596,6 +2627,29 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
     if (CanSplitAll(key)) return 0;
     std::vector<DecodedInitials> cands;
     if (!DecodeInitials(eng, key, max_results, &cands)) return 0;
+
+    /* 首词相同、分数相差不大的多词候选，按尾词的词内搭配紧密度打破平手。
+       mihss 的 模糊搜索 / 模糊损失 都来自 mi≈mo + ss，单看词频 损失 更高，
+       但 搜索 本身是更紧的词，用户打的正是 模糊搜索。只重排近分同首词的
+       一组，明显更优的候选不受影响。 */
+    const float kTieMargin = 0.6f;
+    for (size_t i = 0; i + 1 < cands.size();) {
+        size_t j = i + 1;
+        while (j < cands.size() &&
+               cands[j].words.size() >= 2 &&
+               cands[j].words.front() == cands[i].words.front() &&
+               cands[i].score - cands[j].score <= kTieMargin) {
+            ++j;
+        }
+        if (j - i > 1 && cands[i].words.size() >= 2) {
+            std::stable_sort(cands.begin() + i, cands.begin() + j,
+                [eng](const DecodedInitials& a, const DecodedInitials& b) {
+                    return WordTightness(eng, a.words.back()) >
+                           WordTightness(eng, b.words.back());
+                });
+        }
+        i = j;
+    }
 
     int n = 0;
     for (const auto& c : cands) {
