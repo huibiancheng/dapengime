@@ -580,6 +580,16 @@ static void TestUnified(ImeEngine* e) {
         }
         Check(found, "dhixian 模糊纠正出「实现」", Dump(v, 5));
     }
+
+    /* 部分音节合法、后面是含元音的非法块（hai|jeyia）也要纠正 */
+    {
+        auto v = Unified(e, "haijeyia", 12);
+        bool found = false;
+        for (const auto& c : v) {
+            if (std::strcmp(c.word, "还可以啊") == 0) { found = true; break; }
+        }
+        Check(found, "haijeyia 模糊纠正出「还可以啊」", Dump(v, 5));
+    }
     /* 非纯字母只查整词，不进入整句/声母路径 */
     auto bad = Unified(e, "ni3hao", 8);
     Check(bad.size() <= 8, "unified 非字母输入安全返回");
