@@ -38,6 +38,9 @@ public class KeyboardLayout extends LinearLayout {
         void onShift();
         void onShiftLong();
         void onToggleLang();
+        /** 长按空格：开始语音输入（松手时回调 onSpaceLongEnd） */
+        void onSpaceLongStart();
+        void onSpaceLongEnd();
     }
 
     private static final String[] ROW1 = {
@@ -259,7 +262,14 @@ public class KeyboardLayout extends LinearLayout {
         row.addView(makeFuncKey("123", 1f, () -> showPage(PAGE_NUMBERS)));
         String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
-        row.addView(makeKey("空格", 3f, listener::onSpace));
+        /* 空格：点击上屏空格，长按说话（键帽右侧带麦克风图标） */
+        TextView space = newKeyView("空格");
+        space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 3f));
+        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
+        space.setCompoundDrawablePadding(px(6));
+        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
+                listener::onSpaceLongEnd);
+        row.addView(space);
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
         TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
         lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);   /* 三个字符比单字挤，字号单独调小 */
@@ -378,11 +388,15 @@ public class KeyboardLayout extends LinearLayout {
         return new InsetDrawable(g, px(2), px(3), px(2), px(3));
     }
 
+    private void bindKey(View v, Runnable tap, Runnable longPress) {
+        bindKey(v, tap, longPress, null);
+    }
+
     /**
      * 按键触控：按下立即反馈，抬起触发；手指在 14dp 内滑动不算取消。
-     * 这样相邻键之间没有伸手够不到的死区，也不会因为轻微抖动丢掉这一下。
+     * longRelease 只在长按已经触发过的情况下、抬起/取消时回调（空格按住说话用）。
      */
-    private void bindKey(View v, Runnable tap, Runnable longPress) {
+    private void bindKey(View v, Runnable tap, Runnable longPress, Runnable longRelease) {
         final float slop = px(14);
         /* 无障碍 / 键盘导航：走 performClick */
         v.setOnClickListener(view -> tap.run());
@@ -416,13 +430,20 @@ public class KeyboardLayout extends LinearLayout {
                     case MotionEvent.ACTION_UP:
                         repeatHandler.removeCallbacks(fire);
                         view.setPressed(false);
-                        if (active && !longFired) tap.run();
+                        if (longFired) {
+                            if (longRelease != null) longRelease.run();
+                        } else if (active) {
+                            tap.run();
+                        }
                         active = false;
+                        longFired = false;
                         return true;
                     case MotionEvent.ACTION_CANCEL:
                         repeatHandler.removeCallbacks(fire);
                         view.setPressed(false);
+                        if (longFired && longRelease != null) longRelease.run();
                         active = false;
+                        longFired = false;
                         return true;
                 }
                 return false;
