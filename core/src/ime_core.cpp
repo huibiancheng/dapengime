@@ -3104,9 +3104,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
     /* 2.9) 输入本身不是合法音节、但离某个音节只差一个相邻键（shsng→shang）：
-       精确结果很少时，把纠正后的词和单字补在后面，
-       否则可能只剩几个生僻的整句缩写词可选。精确结果已经很多就别掺噪音。 */
-    if (letters && !IsWholeSyllable(in) && merged.size() <= 4) {
+       候选不足 10 个时，把纠正后的词和单字补在后面，
+       否则可能只剩几个生僻的整句缩写词可选。候选已经够多就别掺噪音。 */
+    if (letters && !IsWholeSyllable(in) && merged.size() < 10 && in.size() >= 4) {
         std::vector<std::pair<std::string, int>> alts;
         NeighborSyllables(in, alts);
         std::stable_sort(alts.begin(), alts.end(),
@@ -3198,6 +3198,47 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         ImeCandidate mx[4];
         const int n = ime_query_mix(eng, input, 4, mx);
         for (int i = 0; i < n; ++i) push(mx[i]);
+    }
+
+    /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1 的模糊
+       结果补齐（含单字）。替换/插入/删除都算距离 1：shsng、shng 都能找回
+       shang；同一纠正距离下按键盘远近、再按词频排。
+       整串本身就是词条（neng→能）时不掺模糊结果，避免"完美命中还乱补"。 */
+    if (letters && (int)merged.size() < 10 && in.size() >= 4) {
+        uint64_t off = 0;
+        bool exact_hit = false;
+        if (eng->fst.exact(in, &off)) {
+            eng->cand.for_each(off, [&](const char*, uint16_t, float) {
+                exact_hit = true;
+            });
+        }
+        if (!exact_hit) {
+        std::vector<ime::QueryResult> hits;
+        eng->fst.fuzzy(in, 1, &hits);
+        struct FP { std::string w; float wt; int kc; };
+        std::vector<FP> picks;
+        for (const auto& h : hits) {
+            if (picks.size() >= 256) break;
+            const int kc = KeyStrokeCost(in, h.key);
+            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
+                if (picks.size() < 256) picks.push_back(FP{ std::string(w, len), wt, kc });
+            });
+        }
+        std::stable_sort(picks.begin(), picks.end(),
+                [](const FP& a, const FP& b) {
+                    if (a.kc != b.kc) return a.kc < b.kc;
+                    return a.wt > b.wt;
+                });
+        for (const auto& p : picks) {
+            if ((int)merged.size() >= 10) break;
+            ImeCandidate c{};
+            std::strncpy(c.word, p.w.c_str(), sizeof(c.word) - 1);
+            c.weight = p.wt;
+            c.is_user = 0;
+            c.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
+            push(c);
+        }
+        }
     }
 
     const int n = (int)merged.size();

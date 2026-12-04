@@ -606,6 +606,10 @@ static void TestUnified(ImeEngine* e) {
         auto v = Unified(e, "shsng", 16);
         Check(Find(v, "上") >= 0 && Find(v, "商") >= 0,
               "shsng 单音节相邻键纠正补出 上/商", Dump(v, 10));
+        auto w = Unified(e, "shng", 16);
+        Check(Find(w, "上") >= 0, "shng 漏一个字母也补出 上", Dump(w, 10));
+        auto s = Unified(e, "sang", 16);
+        Check(Find(s, "上") < 0, "sang 整词命中不掺模糊", Dump(s, 8));
     }
     /* 缩写里首音节打错一个相邻键（mi ≈ mo）：mihss 要能纠出「模糊…」，
        而不是只剩 米/迷/密 这些全拼前缀单字。这条路径靠"音节级模糊混打"：
