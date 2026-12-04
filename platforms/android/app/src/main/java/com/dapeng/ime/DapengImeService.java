@@ -541,7 +541,10 @@ public class DapengImeService extends InputMethodService
         }
     }
 
-    /** 当前剪贴板里可展示的文本；和最近粘贴过的那条相同就不显示 */
+    /** 当前剪贴板里可展示的文本；和最近粘贴过的那条相同就不显示。
+        比较和保存都用完整文本——绝不能先截断再存，否则长文本粘贴后
+        完整串与截断串永远不相等，会反复挂回候选栏（且粘贴只剩前 500 字）。
+        候选栏显示由 clipLabel 截到 12 字，巨型剪贴板也不会撑爆界面。 */
     private String currentClipCandidate() {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null || !cm.hasPrimaryClip()) return "";
@@ -551,7 +554,6 @@ public class DapengImeService extends InputMethodService
         if (cs == null) return "";
         String s = cs.toString().trim();
         if (s.isEmpty() || s.equals(lastPastedClip)) return "";
-        if (s.length() > 500) s = s.substring(0, 500);   /* 防止巨型剪贴板拖垮候选栏 */
         return s;
     }
 
