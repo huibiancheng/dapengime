@@ -3024,6 +3024,58 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = ime_query_abbrev_sentence(eng, input, 8, ab);
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
+    /* 3.5) 句尾单键错纠正：句尾虚词（了/的/吗/呢/吧…）常被按成相邻键，
+       精确整句只能拼出不自然的结尾（我要吃饭可）。把最后一个音节换成
+       相邻键变体再整句解码，若上下文得分（DecodeSentence 的字频/词频 +
+       bigram）明显更高，就排到精确整句前面。不硬编码任何虚词，
+       正误只由句子自身的上下文打分决定。 */
+    if (letters && sent_credible && !whole_word && !sents.empty() &&
+        Utf8CharCount(sents[0].words.back()) == 1) {
+        /* 只有精确整句末尾是"孤零零一个单字"时才怀疑句尾错键；
+           末尾已经是 时刻/万科 这类完整词就别动（这时刻 不该变 这时了）。 */
+        std::vector<std::string> units;
+        if (SplitUnits(in, units) && units.size() >= 2 && units.size() <= 8) {
+            bool whole_ok = true;
+            for (const auto& u : units) {
+                if (!IsWholeSyllable(u)) { whole_ok = false; break; }
+            }
+            if (whole_ok) {
+                const std::string& last = units.back();
+                std::vector<std::pair<std::string, int>> alts;
+                NeighborSyllables(last, alts);
+                const float exact_score = sents[0].score;
+                std::string best_word;
+                float best_score = -1e9f;
+                int budget = 12;
+                for (const auto& alt : alts) {
+                    if (alt.second > 3) continue;   /* 只认相邻键的一键错 */
+                    if (budget-- <= 0) break;
+                    std::string v;
+                    for (size_t i = 0; i < units.size(); ++i)
+                        v += (i + 1 == units.size() ? alt.first : units[i]);
+                    std::vector<DecodedSentence> paths;
+                    if (!DecodeSentence(eng, v, 1, &paths) || paths.empty()) {
+                        continue;
+                    }
+                    std::string joined;
+                    for (const auto& w : paths[0].words) joined += w;
+                    if (Utf8CharCount(joined) < 3) continue;
+                    if (joined.size() >= sizeof(out[0].word)) continue;
+                    const float s = paths[0].score - 0.05f * (float)alt.second;
+                    if (s > best_score) { best_score = s; best_word = joined; }
+                }
+                if (!best_word.empty() && best_score > exact_score + 0.25f) {
+                    ImeCandidate c{};
+                    std::strncpy(c.word, best_word.c_str(), sizeof(c.word) - 1);
+                    c.word[sizeof(c.word) - 1] = '\0';
+                    c.weight = best_score;
+                    c.is_user = 0;
+                    c.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
+                    push(c);
+                }
+            }
+        }
+    }
     /* 4) 整句组句 */
     {
         ImeCandidate sn[4];

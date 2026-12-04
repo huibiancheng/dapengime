@@ -749,6 +749,30 @@ static void TestSentence(ImeEngine* e) {
         auto v = Sentence(e, "woyaoxi'an");
         Check(Find(v, "我要西安") >= 0, "sentence woyaoqi'an 含 我要西安", Dump(v, 3));
     }
+
+    /* 句尾单键错（ke 打成 le 的相邻键）：精确整句只剩一个孤字结尾时，
+       用上下文得分（DecodeSentence 的上下文/bigram）纠成 了 并置顶。 */
+    {
+        struct Case { const char* py; const char* want; };
+        const Case fixes[] = {
+            {"woyaochifanke", "我要吃饭了"},
+            {"chifanke",      "吃饭了"},
+            {"wanshangke",    "晚上了"},
+        };
+        for (const auto& c : fixes) {
+            auto v = Unified(e, c.py, 16);
+            Check(!v.empty() && First(v) == c.want,
+                  std::string("句尾纠错 ") + c.py + " 首位=" + c.want,
+                  Dump(v, 6));
+        }
+        /* 末尾已是完整词（时刻）不能被动；打对了的 le 也不能变 */
+        auto z = Unified(e, "zheshike", 16);
+        Check(!z.empty() && First(z) == "这时刻",
+              "句尾纠错不误伤 zheshike=这时刻", Dump(z, 6));
+        auto r = Unified(e, "woyaochifanle", 16);
+        Check(!r.empty() && First(r) == "我要吃饭了",
+              "句尾纠错不影响正确输入 woyaochifanle", Dump(r, 6));
+    }
 }
 
 /* ------------------------------------------------------------------ */
