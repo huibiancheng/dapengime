@@ -873,17 +873,80 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     if (mode == IME_QUERY_EXACT) {
         if (has_exact) hits.push_back({ exact_value, 0 });
     } else if (mode == IME_QUERY_FUZZY) {
-        eng->fst.fuzzy(py, max_edit, &hits);
-        /* 模糊命中数按距离升序截断：距离小的才是"手滑打错一个键"的真实意图，
-           距离大的即使词频高也基本不是用户想要的结果。 */
-        const size_t kFuzzyMaxHits = 6000;
-        if (hits.size() > kFuzzyMaxHits) {
-            std::stable_sort(hits.begin(), hits.end(),
-                             [](const ime::QueryResult& a, const ime::QueryResult& b) {
-                                 return a.edit_dist < b.edit_dist;
-                             });
-            hits.resize(kFuzzyMaxHits);
+        /* 所有平台统一：1→2→3 递进，展开成候选词后超过 64 就停止加深；
+           最后按 距离→键盘远近→词频 排序，取前 64。 */
+        auto kcost = [](const std::string& a, const std::string& b) {
+            if (a.size() != b.size()) return 1;
+            static const char* rows[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+            for (size_t k = 0; k < a.size(); ++k) {
+                if (a[k] == b[k]) continue;
+                int ra = -1, ca = -1, rb = -1, cb = -1;
+                for (int r = 0; r < 3; ++r)
+                    for (int i = 0; rows[r][i]; ++i) {
+                        if (rows[r][i] == a[k]) { ra = r; ca = i; }
+                        if (rows[r][i] == b[k]) { rb = r; cb = i; }
+                    }
+                if (ra < 0 || rb < 0) return 6;
+                const int dr = std::abs(ra - rb), dc = std::abs(ca - cb);
+                if (dr == 0) return dc;
+                if (dr == 1) return 2 + (dc > 1 ? dc - 1 : 0);
+                return 2 * dr + dc - 1;
+            }
+            return 0;
+        };
+        const int ceil = std::max(0, std::min(max_edit, 3));
+        std::vector<ime::QueryResult> fh;
+        const int start = (ceil == 0) ? 0 : 1;
+        for (int d = start; d <= ceil; ++d) {
+            fh.clear();
+            eng->fst.fuzzy(py, d, &fh);
+            std::unordered_set<std::string> seen;
+            bool over = false;
+            for (const auto& h : fh) {
+                eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float) {
+                    if (over) return;
+                    seen.emplace(w, len);
+                    if (seen.size() > 64) over = true;
+                });
+                if (over) break;
+            }
+            if (over) break;
         }
+        struct C { std::string w; float wt; int dist; int kc; };
+        std::unordered_map<std::string, C> best;
+        for (const auto& h : fh) {
+            const int kc = kcost(py, h.key);
+            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
+                std::string ws(w, len);
+                auto it = best.find(ws);
+                if (it == best.end()) {
+                    best.emplace(ws, C{ ws, wt, h.edit_dist, kc });
+                } else if (h.edit_dist < it->second.dist ||
+                           (h.edit_dist == it->second.dist && kc < it->second.kc)) {
+                    it->second = C{ ws, wt, h.edit_dist, kc };
+                }
+            });
+        }
+        std::vector<C> vec;
+        vec.reserve(best.size());
+        for (auto& kv : best) vec.push_back(std::move(kv.second));
+        std::sort(vec.begin(), vec.end(), [](const C& a, const C& b) {
+            if (a.dist != b.dist) return a.dist < b.dist;
+            if (a.kc != b.kc) return a.kc < b.kc;
+            if (a.wt != b.wt) return a.wt > b.wt;
+            return a.w < b.w;
+        });
+        if (vec.size() > 64) vec.resize(64);
+        const int fn = std::min((int)vec.size(), max_results);
+        for (int i = 0; i < fn; ++i) {
+            size_t len = std::min(vec[(size_t)i].w.size(), sizeof(out[i].word) - 1);
+            std::memcpy(out[i].word, vec[(size_t)i].w.data(), len);
+            out[i].word[len] = '\0';
+            out[i].weight = vec[(size_t)i].wt;
+            out[i].is_user = 0;
+            out[i].pinyin_len = 0;   /* 只有 ime_query_phrase 会填有效值 */
+        }
+        return fn;
     } else {
         eng->fst.prefix(py, &hits);
     }
@@ -1052,6 +1115,60 @@ static int KeyStrokeCost(const std::string& from, const std::string& to) {
         if (from[i] != to[i]) return KeyDistance(from[i], to[i]);
     }
     return 0;
+}
+
+/* 模糊搜索的一条命中（已展开成候选词） */
+struct FuzzyPick { std::string word; float weight; int dist; int key_cost; };
+
+/* 模糊搜索：按编辑距离 1→2→3 递进。每加深一档，先数"展开后有多少个不同的
+   候选词"，超过 64 条立即停止加深；最终仍统一展开，按 距离→键盘远近→词频
+   排序，再截前 64 条。 */
+static void FuzzyProgressive(ImeEngine* eng, const std::string& py, int max_edit,
+                             std::vector<FuzzyPick>* out) {
+    out->clear();
+    const int ceil = std::max(0, std::min(max_edit, 3));
+    std::vector<ime::QueryResult> hits;
+    const int start = (ceil == 0) ? 0 : 1;
+    for (int d = start; d <= ceil; ++d) {
+        hits.clear();
+        eng->fst.fuzzy(py, d, &hits);
+        std::unordered_set<std::string> seen;
+        bool over = false;
+        for (const auto& h : hits) {
+            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float) {
+                if (over) return;
+                seen.emplace(w, len);
+                if (seen.size() > 64) over = true;
+            });
+            if (over) break;
+        }
+        if (over) break;
+    }
+    if (hits.empty()) return;
+
+    std::unordered_map<std::string, FuzzyPick> best;
+    for (const auto& h : hits) {
+        const int kc = KeyStrokeCost(py, h.key);
+        eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
+            std::string ws(w, len);
+            auto it = best.find(ws);
+            if (it == best.end()) {
+                best.emplace(ws, FuzzyPick{ ws, wt, h.edit_dist, kc });
+            } else if (h.edit_dist < it->second.dist ||
+                       (h.edit_dist == it->second.dist && kc < it->second.key_cost)) {
+                it->second = FuzzyPick{ ws, wt, h.edit_dist, kc };
+            }
+        });
+    }
+    out->reserve(best.size());
+    for (auto& kv : best) out->push_back(std::move(kv.second));
+    std::stable_sort(out->begin(), out->end(),
+            [](const FuzzyPick& a, const FuzzyPick& b) {
+                if (a.dist != b.dist) return a.dist < b.dist;
+                if (a.key_cost != b.key_cost) return a.key_cost < b.key_cost;
+                return a.weight > b.weight;
+            });
+    if (out->size() > 64) out->resize(64);
 }
 
 /* 与 s 等长、且只差一个相邻键的合法音节，带键盘代价 */
@@ -3200,9 +3317,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (int i = 0; i < n; ++i) push(mx[i]);
     }
 
-    /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1 的模糊
-       结果补齐（含单字）。替换/插入/删除都算距离 1：shsng、shng 都能找回
-       shang；同一纠正距离下按键盘远近、再按词频排。
+    /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1→2→3 的
+       模糊结果补齐（含单字），超过 64 个候选词就停止加深，排序后取前 64。
+       替换/插入/删除都算距离 1：shsng、shng 都能找回 shang。
        整串本身就是词条（neng→能）时不掺模糊结果，避免"完美命中还乱补"。 */
     if (letters && (int)merged.size() < 10 && in.size() >= 4) {
         uint64_t off = 0;
@@ -3220,23 +3337,20 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             if (!eng->last_word.empty()) s += ContextBonus(eng, eng->last_word, w);
             return s;
         };
-        std::vector<ime::QueryResult> hits;
-        eng->fst.fuzzy(in, 1, &hits);
-        struct FP { std::string w; float wt; int kc; float score; };
+        /* 与 IME_QUERY_FUZZY 同一套策略：1→2→3 递进、>64 停止加深、排序后截 64 */
+        std::vector<FuzzyPick> fp;
+        FuzzyProgressive(eng, in, 3, &fp);
+        struct FP { std::string w; float wt; int dist; int kc; float score; };
         std::vector<FP> picks;
-        for (const auto& h : hits) {
-            if (picks.size() >= 256) break;
-            const int kc = KeyStrokeCost(in, h.key);
-            eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
-                if (picks.size() < 256) {
-                    std::string ws(w, len);
-                    picks.push_back(FP{ ws, wt, kc, ctx_score(ws, wt) });
-                }
-            });
+        picks.reserve(fp.size());
+        for (const auto& p : fp) {
+            picks.push_back(FP{ p.word, p.weight, p.dist, p.key_cost,
+                                ctx_score(p.word, p.weight) });
         }
         std::stable_sort(picks.begin(), picks.end(),
                 [](const FP& a, const FP& b) {
                     if (a.score != b.score) return a.score > b.score;
+                    if (a.dist != b.dist) return a.dist < b.dist;
                     return a.kc < b.kc;
                 });
         float best_existing = -1e9f;
@@ -3283,24 +3397,24 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
         if (has_any) return 0;
     }
 
-    /* 不切音节：整串直接跑编辑距离 1。打错一个键（替换/插入/删除）
-       都是距离 1；只收多字词——单字命中（ni → 你）没有纠正价值，
+    /* 不切音节：整串只跑编辑距离 1。纠正跟"候选模糊补齐"不是一回事：
+       这里一旦放宽到 2/3，像 shng→事故、mihss→迷糊 这种"多差两个键也凑得出"
+       的整词会先被收进 picked，把下面"补字母还原大模型""相邻音节还原模糊
+       搜索"这些更准的整句路径挡掉，还会塞进 unified 挤掉用户真正想要的词。
+       深层模糊只在候选窗（ime_query FUZZY / unified 第 7 步）里补，不在这里
+       抢整句纠正的位置。只收多字词——单字命中（ni → 你）没有纠正价值，
        还会挤掉正在输入的正常候选。 */
     struct Pick { std::string word; float weight; int dist; int key_cost; };
     std::vector<Pick> picked;
-    std::vector<ime::QueryResult> hits;
-    eng->fst.fuzzy(py, 1, &hits);
-    for (const auto& h : hits) {
-        float decay = 1.0f / (1.0f + (float)h.edit_dist * (float)h.edit_dist);
-        eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
-            int chars = 0;
-            for (uint16_t i = 0; i < len; ++i) {
-                if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
-            }
-            if (chars < 2) return;
-            picked.push_back(Pick{ std::string(w, len), wt * decay,
-                                   h.edit_dist, KeyStrokeCost(py, h.key) });
-        });
+    std::vector<FuzzyPick> fp;
+    FuzzyProgressive(eng, py, 1, &fp);
+    for (const auto& p : fp) {
+        int chars = 0;
+        for (char ch : p.word) {
+            if (((unsigned char)ch & 0xC0) != 0x80) ++chars;
+        }
+        if (chars < 2) continue;
+        picked.push_back(Pick{ p.word, p.weight, p.dist, p.key_cost });
     }
     /* 整词模糊查不到短语："模糊|搜索"在词典里是两条词，mohusousuo
        不是任何单词条的键。回到音节层：每个音节允许改一个字母，
