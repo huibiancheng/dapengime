@@ -757,6 +757,36 @@ static void TestLearnWrite(const std::string& user_path) {
           "learn xi'an→西安 存成键 xian（不带引号）", "");
 }
 
+static void TestJunkUserWords(const std::string& data) {
+    Section("用户词库脏数据过滤（半行 UTF-8 / 标点开头的乱码不许进候选）");
+
+    const std::string dir = TempDir() + "/junkuser";
+    MAKE_DIR(dir.c_str());
+    const std::string path = dir + "/user.txt";
+    std::remove(path.c_str());
+    std::remove((dir + "/user.dat").c_str());
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "bzq\t比之前\t1\n";
+        f << "bzq\t\xE6\xAF\t80\n";     /* 断电写坏的半行：非法 UTF-8 */
+        f << "bzq\t!埪\t80\n";          /* ASCII 标点开头的脏词 */
+    }
+
+    Eng eng(data, path);
+    if (!eng.ok()) return;
+
+    auto v = Unified(eng.e, "bizhiqian", 12);
+    Check(First(v) == "比之前", "bizhiqian 首位=比之前（脏数据已过滤）",
+          Dump(v, 12));
+    bool junk = false;
+    for (const auto& c : v) {
+        std::string w(c.word);
+        if (w.find('!') != std::string::npos ||
+            w.find("\xE2") != std::string::npos) junk = true;
+    }
+    Check(!junk, "候选里没有乱码条目", Dump(v, 12));
+}
+
 static void TestLearnedRank(ImeEngine* e) {
     Section("学过的词要置顶");
 
@@ -1358,6 +1388,7 @@ int main(int argc, char** argv) {
     }
 
     TestLearnWrite(user);
+    TestJunkUserWords(data);
 
     {
         Eng eng(data, user);

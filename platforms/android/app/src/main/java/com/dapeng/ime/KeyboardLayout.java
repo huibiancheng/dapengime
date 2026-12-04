@@ -2,7 +2,10 @@ package com.dapeng.ime;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -191,9 +194,9 @@ public class KeyboardLayout extends LinearLayout {
         boolean upper = oneShot || caps;
         if (shiftKey != null) {
             shiftKey.setText(caps ? "⇪" : "⇧");
-            shiftKey.setBackground(roundRect(
-                    upper ? Color.rgb(198, 219, 255) : Color.rgb(221, 225, 232),
-                    px(8)));
+            shiftKey.setBackground(upper
+                    ? keyBg(Color.rgb(198, 219, 255), Color.rgb(178, 199, 235), 8)
+                    : keyBg(Color.rgb(221, 225, 232), Color.rgb(203, 209, 219), 8));
         }
         for (TextView v : letterViews) {
             String base = (String) v.getTag();
@@ -219,12 +222,9 @@ public class KeyboardLayout extends LinearLayout {
         for (int i = 0; i < keys.length; ++i) {
             final char c = keys[i].charAt(0);
             final String hint = hints[i];
-            TextView main = newKeyView(keys[i], () -> listener.onLetter(c));
+            TextView main = newKeyView(keys[i]);
             main.setTag(keys[i]);
-            main.setOnLongClickListener(v -> {
-                listener.onPunct(hint);
-                return true;
-            });
+            bindKey(main, () -> listener.onLetter(c), () -> listener.onPunct(hint));
             letterViews.add(main);
             row.addView(wrapWithHint(main, hint, 1f));
         }
@@ -235,25 +235,19 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildLetterRowZxc() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        shiftKey = makeFuncKey("⇧", 1.5f, listener::onShift);
-        shiftKey.setOnLongClickListener(v -> {
-            listener.onShiftLong();
-            return true;
-        });
+        shiftKey = makeFuncKey("⇧", 1.2f, listener::onShift);
+        bindKey(shiftKey, listener::onShift, listener::onShiftLong);
         row.addView(shiftKey);
         for (int i = 0; i < ROW3.length; ++i) {
             final char c = ROW3[i].charAt(0);
             final String hint = ROW3_HINTS[i];
-            TextView main = newKeyView(ROW3[i], () -> listener.onLetter(c));
+            TextView main = newKeyView(ROW3[i]);
             main.setTag(ROW3[i]);
-            main.setOnLongClickListener(v -> {
-                listener.onPunct(hint);
-                return true;
-            });
+            bindKey(main, () -> listener.onLetter(c), () -> listener.onPunct(hint));
             letterViews.add(main);
             row.addView(wrapWithHint(main, hint, 1f));
         }
-        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
+        row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
         return row;
     }
 
@@ -333,32 +327,31 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
     }
 
-    /** 键的统一外观：白底圆角、无描边，四周留 2dp 横向 / 3dp 纵向间距 */
-    private TextView newKeyView(String label, Runnable action) {
+    /** 键的统一外观：白底圆角，背景内缩 2/3dp（视觉上的键间距），触控区域是整个格子 */
+    private TextView newKeyView(String label) {
         TextView tv = new TextView(getContext());
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         tv.setTextColor(Color.rgb(28, 30, 36));
         tv.setGravity(Gravity.CENTER);
-        tv.setBackground(roundRect(Color.WHITE, px(8)));
+        tv.setBackground(keyBg(Color.WHITE, Color.rgb(226, 231, 240), 8));
         tv.setClickable(true);
         tv.setFocusable(true);
-        tv.setOnClickListener(v -> action.run());
         return tv;
     }
 
     private TextView makeKey(String label, float weight, Runnable action) {
-        TextView tv = newKeyView(label, action);
+        TextView tv = newKeyView(label);
         LinearLayout.LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
-        lp.setMargins(px(2), px(3), px(2), px(3));
         tv.setLayoutParams(lp);
+        bindKey(tv, action, null);
         return tv;
     }
 
     /** 功能键（Shift / 退格 / 符 / 123 / 中英）：浅灰底 */
     private TextView makeFuncKey(String label, float weight, Runnable action) {
         TextView tv = makeKey(label, weight, action);
-        tv.setBackground(roundRect(Color.rgb(221, 225, 232), px(8)));
+        tv.setBackground(keyBg(Color.rgb(221, 225, 232), Color.rgb(203, 209, 219), 8));
         return tv;
     }
 
@@ -366,15 +359,81 @@ public class KeyboardLayout extends LinearLayout {
     private TextView makeAccentKey(String label, float weight, Runnable action) {
         TextView tv = makeKey(label, weight, action);
         tv.setTextColor(Color.WHITE);
-        tv.setBackground(roundRect(Color.rgb(74, 124, 255), px(8)));
+        tv.setBackground(keyBg(Color.rgb(74, 124, 255), Color.rgb(54, 104, 235), 8));
         return tv;
     }
 
-    /** 给主键套一个带左上角小字的容器（数字 / 符号角标） */
+    /** 圆角底色 + 四周内缩：视觉上有间距，但热区仍是整格 */
+    private Drawable keyBg(int normal, int pressed, int radiusDp) {
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_pressed}, insetRound(pressed, radiusDp));
+        s.addState(new int[0], insetRound(normal, radiusDp));
+        return s;
+    }
+
+    private Drawable insetRound(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(px(radiusDp));
+        return new InsetDrawable(g, px(2), px(3), px(2), px(3));
+    }
+
+    /**
+     * 按键触控：按下立即反馈，抬起触发；手指在 14dp 内滑动不算取消。
+     * 这样相邻键之间没有伸手够不到的死区，也不会因为轻微抖动丢掉这一下。
+     */
+    private void bindKey(View v, Runnable tap, Runnable longPress) {
+        final float slop = px(14);
+        /* 无障碍 / 键盘导航：走 performClick */
+        v.setOnClickListener(view -> tap.run());
+        v.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            boolean active, longFired;
+            final Runnable fire = () -> {
+                longFired = true;
+                if (longPress != null) longPress.run();
+            };
+
+            @Override
+            public boolean onTouch(View view, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getX();
+                        downY = e.getY();
+                        active = true;
+                        longFired = false;
+                        view.setPressed(true);
+                        if (longPress != null) repeatHandler.postDelayed(fire, 380);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (active && (Math.abs(e.getX() - downX) > slop
+                                || Math.abs(e.getY() - downY) > slop)) {
+                            active = false;
+                            view.setPressed(false);
+                            repeatHandler.removeCallbacks(fire);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        repeatHandler.removeCallbacks(fire);
+                        view.setPressed(false);
+                        if (active && !longFired) tap.run();
+                        active = false;
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        repeatHandler.removeCallbacks(fire);
+                        view.setPressed(false);
+                        active = false;
+                        return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    /** 给主键套一个带左上角小字的容器（数字 / 符号角标）；热区仍是整格 */
     private View wrapWithHint(TextView main, String hint, float weight) {
         FrameLayout frame = new FrameLayout(getContext());
         LinearLayout.LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT, weight);
-        flp.setMargins(px(2), px(3), px(2), px(3));
         frame.setLayoutParams(flp);
         frame.addView(main, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -383,7 +442,7 @@ public class KeyboardLayout extends LinearLayout {
         tag.setText(hint);
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tag.setTextColor(Color.rgb(110, 116, 130));
-        tag.setPadding(px(6), px(3), 0, 0);
+        tag.setPadding(px(8), px(5), 0, 0);
         tag.setClickable(false);
         tag.setFocusable(false);
         frame.addView(tag, new FrameLayout.LayoutParams(
