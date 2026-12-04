@@ -52,7 +52,7 @@ IME_API ImeEngine* ime_open(const char* fst_path,
  * 查询候选
  *   pinyin      : 输入拼音（ASCII，如 "zhongwen"）
  *   mode        : IME_QUERY_*
- *   max_edit    : 仅 FUZZY 模式有效，0/1/2
+ *   max_edit    : 仅 FUZZY 模式有效，0/1/2/3
  *   max_results : 最多返回多少条
  *   out         : 调用者分配的数组
  * 返回实际写入 out 的条数（<= max_results）
