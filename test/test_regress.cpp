@@ -590,6 +590,13 @@ static void TestUnified(ImeEngine* e) {
         }
         Check(found, "haijeyia 模糊纠正出「还可以啊」", Dump(v, 5));
     }
+    /* 漏打一个字母（damoxng 的 xng=xing）：词库里没有 damoxing 这个键
+       （大模型是整句拼出来的），只能先把残音节补全再整句解码。 */
+    {
+        auto v = Unified(e, "damoxng", 16);
+        Check(!v.empty() && First(v) == "大模型",
+              "damoxng 补字母还原 大模型", Dump(v, 6));
+    }
     /* 缩写里首音节打错一个相邻键（mi ≈ mo）：mihss 要能纠出「模糊…」，
        而不是只剩 米/迷/密 这些全拼前缀单字。这条路径靠"音节级模糊混打"：
        mi 取 mo 的相邻键变体 + 后缀 hss 声母 → 模糊|搜索。 */
