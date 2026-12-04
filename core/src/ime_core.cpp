@@ -3213,30 +3213,48 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             });
         }
         if (!exact_hit) {
+        /* 用上文 bigram/搭配给模糊候选打分，并决定"要不要补"：
+           有上文时，最好的模糊候选若明显不如现有候选贴合上下文，就不掺。 */
+        auto ctx_score = [&](const std::string& w, float wt) {
+            float s = std::log10((wt > 1.0f ? wt : 1.0f) + 1.0f);
+            if (!eng->last_word.empty()) s += ContextBonus(eng, eng->last_word, w);
+            return s;
+        };
         std::vector<ime::QueryResult> hits;
         eng->fst.fuzzy(in, 1, &hits);
-        struct FP { std::string w; float wt; int kc; };
+        struct FP { std::string w; float wt; int kc; float score; };
         std::vector<FP> picks;
         for (const auto& h : hits) {
             if (picks.size() >= 256) break;
             const int kc = KeyStrokeCost(in, h.key);
             eng->cand.for_each(h.value, [&](const char* w, uint16_t len, float wt) {
-                if (picks.size() < 256) picks.push_back(FP{ std::string(w, len), wt, kc });
+                if (picks.size() < 256) {
+                    std::string ws(w, len);
+                    picks.push_back(FP{ ws, wt, kc, ctx_score(ws, wt) });
+                }
             });
         }
         std::stable_sort(picks.begin(), picks.end(),
                 [](const FP& a, const FP& b) {
-                    if (a.kc != b.kc) return a.kc < b.kc;
-                    return a.wt > b.wt;
+                    if (a.score != b.score) return a.score > b.score;
+                    return a.kc < b.kc;
                 });
-        for (const auto& p : picks) {
-            if ((int)merged.size() >= 10) break;
-            ImeCandidate c{};
-            std::strncpy(c.word, p.w.c_str(), sizeof(c.word) - 1);
-            c.weight = p.wt;
-            c.is_user = 0;
-            c.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
-            push(c);
+        float best_existing = -1e9f;
+        for (const auto& c : merged) {
+            best_existing = std::max(best_existing, ctx_score(c.word, c.weight));
+        }
+        const bool context_ok = eng->last_word.empty() || picks.empty() ||
+                picks[0].score >= best_existing - 0.25f;
+        if (context_ok) {
+            for (const auto& p : picks) {
+                if ((int)merged.size() >= 10) break;
+                ImeCandidate c{};
+                std::strncpy(c.word, p.w.c_str(), sizeof(c.word) - 1);
+                c.weight = p.wt;
+                c.is_user = 0;
+                c.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
+                push(c);
+            }
         }
         }
     }
