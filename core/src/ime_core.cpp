@@ -1022,11 +1022,37 @@ static bool KeyAdjacent(char a, char b) {
     return std::abs(ca - cb) <= 1;
 }
 
-/* 与 s 等长、且只差一个相邻键的合法音节。
-   元音被按错（mi → mo）比辅音（mi → ji）更常见，分两档返回。 */
+/* 键盘上的距离代价：左右相邻 1，上下相邻 2，越远越大。
+   编辑距离都是一时，用它决定谁排前面（j→k 比 j→a 优先）。 */
+static int KeyDistance(char a, char b) {
+    if (a == b) return 0;
+    static const char* kRows[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+    int ra = -1, ca = -1, rb = -1, cb = -1;
+    for (int r = 0; r < 3; ++r) {
+        for (int i = 0; kRows[r][i]; ++i) {
+            if (kRows[r][i] == a) { ra = r; ca = i; }
+            if (kRows[r][i] == b) { rb = r; cb = i; }
+        }
+    }
+    if (ra < 0 || rb < 0) return 6;
+    const int dr = std::abs(ra - rb), dc = std::abs(ca - cb);
+    if (dr == 0) return dc;
+    if (dr == 1) return 2 + (dc > 1 ? dc - 1 : 0);
+    return 2 * dr + dc - 1;
+}
+
+/* 整串纠正的按键代价：等长替换看两键距离，插入/删除算 1 */
+static int KeyStrokeCost(const std::string& from, const std::string& to) {
+    if (from.size() != to.size()) return 1;
+    for (size_t i = 0; i < from.size(); ++i) {
+        if (from[i] != to[i]) return KeyDistance(from[i], to[i]);
+    }
+    return 0;
+}
+
+/* 与 s 等长、且只差一个相邻键的合法音节，带键盘代价 */
 static void NeighborSyllables(const std::string& s,
-                              std::vector<std::string>& vowel_alts,
-                              std::vector<std::string>& cons_alts) {
+                              std::vector<std::pair<std::string, int>>& out) {
     for (int i = 0; i < kImeSyllableCount; ++i) {
         const std::string t(kImeSyllables[i]);
         if (t.size() != s.size()) continue;
@@ -1039,10 +1065,8 @@ static void NeighborSyllables(const std::string& s,
         }
         if (!ok || diff < 0) continue;
         if (!KeyAdjacent(s[(size_t)diff], t[(size_t)diff])) continue;
-        const bool va = std::strchr("aeiou", s[(size_t)diff]) != nullptr;
-        const bool vb = std::strchr("aeiou", t[(size_t)diff]) != nullptr;
-        if (va && vb) vowel_alts.push_back(t);
-        else cons_alts.push_back(t);
+        out.push_back(std::make_pair(
+                t, KeyDistance(s[(size_t)diff], t[(size_t)diff])));
     }
 }
 
@@ -2916,7 +2940,7 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
     /* 不切音节：整串直接跑编辑距离 1。打错一个键（替换/插入/删除）
        都是距离 1；只收多字词——单字命中（ni → 你）没有纠正价值，
        还会挤掉正在输入的正常候选。 */
-    struct Pick { std::string word; float weight; int dist; int tier; };
+    struct Pick { std::string word; float weight; int dist; int key_cost; };
     std::vector<Pick> picked;
     std::vector<ime::QueryResult> hits;
     eng->fst.fuzzy(py, 1, &hits);
@@ -2928,7 +2952,8 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
                 if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
             }
             if (chars < 2) return;
-            picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist, 0 });
+            picked.push_back(Pick{ std::string(w, len), wt * decay,
+                                   h.edit_dist, KeyStrokeCost(py, h.key) });
         });
     }
     /* 整词模糊查不到短语："模糊|搜索"在词典里是两条词，mohusousuo
@@ -2946,26 +2971,22 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
                 int budget = 32;
                 std::unordered_set<std::string> seen_word;
                 for (size_t i = 0; i < units.size() && budget > 0; ++i) {
-                    std::vector<std::string> va, ca;
-                    NeighborSyllables(units[i], va, ca);
-                    for (int pass = 0; pass < 2 && budget > 0; ++pass) {
-                        const std::vector<std::string>& alts = pass == 0 ? va : ca;
-                        for (const auto& alt : alts) {
-                            if (budget-- <= 0) break;
-                            std::string v;
-                            for (size_t j = 0; j < units.size(); ++j) {
-                                v += (j == i ? alt : units[j]);
-                            }
-                            std::vector<DecodedSentence> paths;
-                            if (!DecodeSentence(eng, v, 2, &paths)) continue;
-                            for (const auto& p : paths) {
-                                std::string joined;
-                                for (const auto& w : p.words) joined += w;
-                                if (Utf8CharCount(joined) < 2) continue;
-                                if (!seen_word.insert(joined).second) continue;
-                                /* tier 0 = 元音按错，优先于辅音变体 */
-                                picked.push_back(Pick{ joined, p.score, 1, pass });
-                            }
+                    std::vector<std::pair<std::string, int>> alts;
+                    NeighborSyllables(units[i], alts);
+                    for (const auto& alt : alts) {
+                        if (budget-- <= 0) break;
+                        std::string v;
+                        for (size_t j = 0; j < units.size(); ++j) {
+                            v += (j == i ? alt.first : units[j]);
+                        }
+                        std::vector<DecodedSentence> paths;
+                        if (!DecodeSentence(eng, v, 2, &paths)) continue;
+                        for (const auto& p : paths) {
+                            std::string joined;
+                            for (const auto& w : p.words) joined += w;
+                            if (Utf8CharCount(joined) < 2) continue;
+                            if (!seen_word.insert(joined).second) continue;
+                            picked.push_back(Pick{ joined, p.score, 1, alt.second });
                         }
                     }
                 }
@@ -2974,10 +2995,11 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
     }
     if (picked.empty()) return 0;
 
-    /* 距离近的优先；其次元音变体优先；同档按权重。同词只留最强的一条。 */
+    /* 编辑距离近的优先；同距离按键位距离排序（左右 1、上下 2），
+       最后才比词频。同词只留最强的一条。 */
     std::sort(picked.begin(), picked.end(), [](const Pick& a, const Pick& b) {
         if (a.dist != b.dist) return a.dist < b.dist;
-        if (a.tier != b.tier) return a.tier < b.tier;
+        if (a.key_cost != b.key_cost) return a.key_cost < b.key_cost;
         if (a.weight != b.weight) return a.weight > b.weight;
         return a.word < b.word;
     });

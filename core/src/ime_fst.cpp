@@ -496,7 +496,7 @@ void FstReader::fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
     const uint8_t* cur = dp[depth];
     if (st->is_final && cur[m] <= (uint8_t)k) {
         uint64_t v = lookup(path);
-        if (v) out->push_back({ v, (int)cur[m] });
+        if (v) out->push_back({ v, (int)cur[m], path });
     }
 
     /* 再走一步就是 depth+1；若已用完 k 次插入额度，继续只会更差 */

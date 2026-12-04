@@ -100,6 +100,7 @@ private:
 struct QueryResult {
     uint64_t value;      // 候选表偏移
     int      edit_dist;  // 模糊查询的编辑距离，其它模式为 0
+    std::string key;     // 命中的拼音键（模糊查询用，用于键盘距离排序）
 };
 
 class FstReader {
