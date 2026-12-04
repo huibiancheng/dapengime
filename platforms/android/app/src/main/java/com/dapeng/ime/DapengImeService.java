@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -55,6 +56,17 @@ public class DapengImeService extends InputMethodService
     private boolean voiceListening = false;
     /** 每次语音输入一个会话号，防止切换输入框后旧回调把文字上到新地方 */
     private int voiceSession = 0;
+    /** 最近一次实时识别结果：最终回调丢失/为空时用它兜底上屏 */
+    private String lastVoicePartial = "";
+    /** 本次语音是否已经上过屏，避免最终回调和看门狗重复提交 */
+    private boolean voiceFinalCommitted = false;
+    /** 松手后 1.5s 仍没等到最终回调，就用最后一次 partial 上屏 */
+    private final Runnable voiceWatchdog = () -> {
+        if (!voiceListening || voiceFinalCommitted) return;
+        voiceFinalCommitted = true;
+        Log.w("DapengVoice", "final 超时，用 partial 兜底上屏");
+        finishVoice(lastVoicePartial);
+    };
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private KeyboardLayout keyboard;
@@ -342,6 +354,8 @@ public class DapengImeService extends InputMethodService
 
         commitRaw();   /* 先把正在拼的拼音上屏，语音结果接在后面 */
         voiceListening = true;
+        lastVoicePartial = "";
+        voiceFinalCommitted = false;
         final int session = ++voiceSession;
         if (keyboard != null) {
             keyboard.setComposing("正在听…");
@@ -353,6 +367,7 @@ public class DapengImeService extends InputMethodService
             public void onPartial(String text) {
                 mainHandler.post(() -> {
                     if (session != voiceSession) return;
+                    if (text != null && !text.isEmpty()) lastVoicePartial = text;
                     if (keyboard != null) {
                         /* 只显示尾部，避免长句子把候选栏撑到屏幕外 */
                         String tail = text.length() > 20
@@ -366,8 +381,13 @@ public class DapengImeService extends InputMethodService
             @Override
             public void onFinal(String text) {
                 mainHandler.post(() -> {
+                    mainHandler.removeCallbacks(voiceWatchdog);
                     if (session != voiceSession) return;
-                    finishVoice(text);
+                    if (voiceFinalCommitted) return;
+                    voiceFinalCommitted = true;
+                    String t = (text == null) ? "" : text.trim();
+                    if (t.isEmpty()) t = lastVoicePartial;
+                    finishVoice(t);
                 });
             }
 
@@ -376,6 +396,8 @@ public class DapengImeService extends InputMethodService
                 mainHandler.post(() -> {
                     if (session != voiceSession) return;
                     voiceListening = false;
+                    voiceFinalCommitted = true;   /* 别再让看门狗补一个残缺结果 */
+                    mainHandler.removeCallbacks(voiceWatchdog);
                     resetVoiceStatus();
                     if (!destroyed) {
                         Toast.makeText(DapengImeService.this,
@@ -388,25 +410,41 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public void onSpaceLongEnd() {
-        if (voiceListening && voice != null) voice.stop();
+        if (voiceListening && voice != null) {
+            voice.stop();
+            /* 收尾解码/最终回调若迟迟不来，用最后一次 partial 兜底上屏 */
+            mainHandler.removeCallbacks(voiceWatchdog);
+            mainHandler.postDelayed(voiceWatchdog, 1500);
+        }
     }
 
     private void finishVoice(String text) {
         voiceListening = false;
-        resetVoiceStatus();
         String result = text == null ? "" : text.trim();
         if (result.isEmpty()) {
+            resetVoiceStatus();
             Toast.makeText(this, "没听清，请再说一次", Toast.LENGTH_SHORT).show();
             return;
         }
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(result, 1);
+        if (ic == null) {
+            Log.e("DapengVoice", "finishVoice: InputConnection 为空，无法上屏");
+            resetVoiceStatus();
+            Toast.makeText(this, "输入框不可用，请点一下输入框再试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        /* 先上屏，再清语音状态：避免个别机型清状态触发的重绘把刚提交的文字顶掉 */
+        ic.commitText(result, 1);
+        ic.finishComposingText();
+        Log.i("DapengVoice", "voice committed len=" + result.length());
+        resetVoiceStatus();
     }
 
     /** 切换输入目标 / 服务销毁：停掉录音并作废旧会话 */
     private void cancelVoice() {
         voiceSession++;
         voiceListening = false;
+        mainHandler.removeCallbacks(voiceWatchdog);
         if (voice != null) voice.stop();
         resetVoiceStatus();
     }

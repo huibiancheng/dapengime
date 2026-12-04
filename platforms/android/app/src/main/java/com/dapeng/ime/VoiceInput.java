@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.util.Log;
 
 import com.k2fsa.sherpa.onnx.FeatureConfig;
 import com.k2fsa.sherpa.onnx.OfflinePunctuation;
@@ -276,7 +277,22 @@ public final class VoiceInput {
             }
             stream.inputFinished();
             while (rec.isReady(stream)) rec.decode(stream);
-            callback.onFinal(punctuate(rec.getResult(stream)));
+            /* 最终结果偶尔会取到空串（inputFinished 后 result 被刷新），
+               此时回落到最后一帧 partial，避免"识别出来了却上屏为空"。 */
+            OnlineRecognizerResult res = rec.getResult(stream);
+            String raw = res == null ? null : res.getText();
+            if (raw == null) raw = "";
+            String out;
+            try {
+                out = raw.isEmpty() ? last : punctuate(res);
+            } catch (Throwable t) {
+                Log.w("DapengVoice", "punctuate 失败，用原始文本上屏", t);
+                out = raw.isEmpty() ? last : raw;
+            }
+            Log.i("DapengVoice", "final raw.len=" + raw.length()
+                    + " last.len=" + (last == null ? 0 : last.length())
+                    + " out.len=" + (out == null ? 0 : out.length()));
+            callback.onFinal(out == null ? "" : out);
         } catch (Throwable t) {
             callback.onError(t.getMessage() == null ? t.toString() : t.getMessage());
         } finally {
