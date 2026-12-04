@@ -2,6 +2,7 @@ package com.dapeng.ime;
 
 import android.Manifest;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -62,6 +63,10 @@ public class DapengImeService extends InputMethodService
     private String pendingClip = "";
     /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
     private String lastPastedClip = "";
+    /** 当前展示在候选栏的剪贴板所对应的系统时间戳 */
+    private long pendingClipTs = -1L;
+    /** 已粘贴过的那条剪贴板的时间戳：同一条剪贴板事件不再重复挂出 */
+    private long lastPastedClipTs = -1L;
     private List<ImeEngine.Candidate> candidates = Collections.emptyList();
     /* Shift 只影响大小写，不切换中英模式 */
     private boolean shiftOneShot = false;
@@ -74,6 +79,9 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onCreate() {
         super.onCreate();
+        /* 上次粘贴过的内容跨服务重建也要记住，否则重新聚焦时又会挂出来 */
+        lastPastedClip = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
+                .getString("last_pasted_clip", "");
         /* 复制了新内容时，如果用户还没开始打字，立刻把剪贴板挂到候选栏 */
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
@@ -530,18 +538,28 @@ public class DapengImeService extends InputMethodService
 
     /** 空缓冲时点击候选：整段粘贴，并记下这份内容 */
     private void pasteClip() {
-        InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(pendingClip, 1);
-        lastPastedClip = pendingClip;
+        final String text = pendingClip;
+        /* 关键顺序：先把这条标记为「已粘贴」，再上屏。
+           commitText 可能同步触发 refresh，若标记晚于上屏，
+           refresh 会把同一条剪贴板又挂回候选栏，表现为「要点两次才消失」。 */
+        lastPastedClip = text;
+        lastPastedClipTs = pendingClipTs;
+        try {
+            getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
+                    .putString("last_pasted_clip", text).apply();
+        } catch (Throwable ignored) {
+        }
         pendingClip = "";
         candidates = Collections.emptyList();
         if (keyboard != null) {
             keyboard.setComposing("");
             keyboard.setCandidates(candidates);
         }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(text, 1);
     }
 
-    /** 当前剪贴板里可展示的文本；和最近粘贴过的那条相同就不显示。
+    /** 当前剪贴板里可展示的文本；粘贴过的那条（同文本或同一次剪贴板事件）不显示。
         比较和保存都用完整文本——绝不能先截断再存，否则长文本粘贴后
         完整串与截断串永远不相等，会反复挂回候选栏（且粘贴只剩前 500 字）。
         候选栏显示由 clipLabel 截到 12 字，巨型剪贴板也不会撑爆界面。 */
@@ -550,10 +568,16 @@ public class DapengImeService extends InputMethodService
         if (cm == null || !cm.hasPrimaryClip()) return "";
         ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return "";
+        ClipDescription desc = clip.getDescription();
+        final long ts = desc != null ? desc.getTimestamp() : -1L;
+        /* 同一次剪贴板事件（时间戳相同）已经粘贴过：即便读取到的文本被系统
+           或目标应用改写过一点，也不用再挂出来。 */
+        if (ts >= 0 && ts == lastPastedClipTs) return "";
         CharSequence cs = clip.getItemAt(0).coerceToText(this);
         if (cs == null) return "";
         String s = cs.toString().trim();
         if (s.isEmpty() || s.equals(lastPastedClip)) return "";
+        pendingClipTs = ts;
         return s;
     }
 
