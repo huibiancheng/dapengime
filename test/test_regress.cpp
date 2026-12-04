@@ -590,6 +590,14 @@ static void TestUnified(ImeEngine* e) {
         }
         Check(found, "haijeyia 模糊纠正出「还可以啊」", Dump(v, 5));
     }
+    /* 缩写里首音节打错一个相邻键（mi ≈ mo）：mihss 要能纠出「模糊…」，
+       而不是只剩 米/迷/密 这些全拼前缀单字。这条路径靠"音节级模糊混打"：
+       mi 取 mo 的相邻键变体 + 后缀 hss 声母 → 模糊|搜索。 */
+    {
+        auto v = Unified(e, "mihss", 16);
+        Check(Find(v, "模糊搜索") >= 0,
+              "mihss 模糊纠正出「模糊搜索」", Dump(v, 8));
+    }
     /* 非纯字母只查整词，不进入整句/声母路径 */
     auto bad = Unified(e, "ni3hao", 8);
     Check(bad.size() <= 8, "unified 非字母输入安全返回");
