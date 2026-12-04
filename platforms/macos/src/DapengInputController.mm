@@ -9,7 +9,7 @@
 #include "ime_core.h"
 
 static const int kPageSize = 9;
-static const int kMaxCandidates = 45;
+static const int kMaxCandidates = 64;
 
 static ImeEngine *g_engine = nullptr;
 

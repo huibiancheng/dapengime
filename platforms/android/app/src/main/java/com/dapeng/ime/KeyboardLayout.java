@@ -8,13 +8,16 @@ import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -79,6 +82,14 @@ public class KeyboardLayout extends LinearLayout {
     private final LinearLayout candidateRow;
     private final HorizontalScrollView candidateScroll;
     private final LinearLayout keyArea;
+    /** 候选太多时展开多行（隐藏键盘），右侧箭头切换 */
+    private final TextView expandKey;
+    private final ScrollView expandScroll;
+    private final CandidateGrid expandGrid;
+    private boolean expanded = false;
+    private List<ImeEngine.Candidate> lastCandidates = Collections.emptyList();
+    /** 超过这个数量才显示展开箭头（一行大约放得下 6~7 个词） */
+    private static final int EXPAND_THRESHOLD = 8;
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
     private String composing = "";
@@ -112,7 +123,23 @@ public class KeyboardLayout extends LinearLayout {
         candidateRow.setGravity(Gravity.CENTER_VERTICAL);
         scroll.addView(candidateRow,
                 new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
-        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, px(50)));
+
+        /* 候选栏 = 横向滚动 + 右侧展开箭头 */
+        LinearLayout bar = new LinearLayout(context);
+        bar.setOrientation(HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(scroll, new LinearLayout.LayoutParams(0,
+                LayoutParams.MATCH_PARENT, 1f));
+        expandKey = new TextView(context);
+        expandKey.setText("▼");
+        expandKey.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        expandKey.setTextColor(Color.rgb(96, 102, 116));
+        expandKey.setGravity(Gravity.CENTER);
+        expandKey.setVisibility(GONE);
+        expandKey.setOnClickListener(v -> toggleExpand());
+        bar.addView(expandKey, new LinearLayout.LayoutParams(px(34),
+                LayoutParams.MATCH_PARENT));
+        addView(bar, new LayoutParams(LayoutParams.MATCH_PARENT, px(50)));
 
         keyArea = new LinearLayout(context);
         keyArea.setOrientation(VERTICAL);
@@ -120,6 +147,16 @@ public class KeyboardLayout extends LinearLayout {
         addView(keyArea, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
         buildKeys();
+
+        /* 展开的多行候选：占住键盘原来的高度，选中后收起 */
+        expandGrid = new CandidateGrid(context, px(46), 4);
+        expandScroll = new ScrollView(context);
+        expandScroll.setFillViewport(true);
+        expandScroll.setBackgroundColor(Color.rgb(232, 235, 241));
+        expandScroll.addView(expandGrid, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        expandScroll.setVisibility(GONE);
+        addView(expandScroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0));
 
         setCandidates(Collections.emptyList());
     }
@@ -158,17 +195,23 @@ public class KeyboardLayout extends LinearLayout {
 
     /** 候选栏内容；index 与传入列表下标一致 */
     public void setCandidates(List<ImeEngine.Candidate> candidates) {
+        lastCandidates = candidates == null
+                ? Collections.<ImeEngine.Candidate>emptyList()
+                : new ArrayList<>(candidates);
+        collapse();   /* 换一批候选先回到单行 */
         candidateRow.removeAllViews();
         candidateScroll.scrollTo(0, 0);   /* 选完/换词后回到最左 */
-        if (candidates == null || candidates.isEmpty()) {
+        expandKey.setVisibility(lastCandidates.size() > EXPAND_THRESHOLD
+                ? VISIBLE : GONE);
+        if (lastCandidates.isEmpty()) {
             if (!composing.isEmpty()) {
                 candidateRow.addView(makeStatus(composing));
             }
             return;
         }
-        for (int i = 0; i < candidates.size(); ++i) {
+        for (int i = 0; i < lastCandidates.size(); ++i) {
             final int index = i;
-            ImeEngine.Candidate c = candidates.get(i);
+            ImeEngine.Candidate c = lastCandidates.get(i);
             TextView tv = new TextView(getContext());
             tv.setText(c.word);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
@@ -183,6 +226,59 @@ public class KeyboardLayout extends LinearLayout {
             lp.setMargins(px(4), px(4), px(4), px(4));
             candidateRow.addView(tv, lp);
         }
+    }
+
+    /** 展开/收起多行候选：展开时隐藏键盘，用候选占满原键盘高度 */
+    private void toggleExpand() {
+        if (expanded) {
+            collapse();
+            return;
+        }
+        if (lastCandidates.isEmpty()) return;
+        expanded = true;
+
+        expandGrid.removeAllViews();
+        int inset = px(3);
+        for (int i = 0; i < lastCandidates.size(); ++i) {
+            final int index = i;
+            TextView tv = new TextView(getContext());
+            tv.setText(lastCandidates.get(i).word);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            tv.setTextColor(Color.rgb(28, 30, 36));
+            tv.setGravity(Gravity.CENTER);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setPadding(px(6), 0, px(6), 0);
+            tv.setBackground(roundRect(Color.WHITE, px(8)));
+            tv.setOnClickListener(v -> {
+                collapse();
+                listener.onCandidate(index);
+            });
+            ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+            lp.setMargins(inset, inset, inset, inset);
+            expandGrid.addView(tv, lp);
+        }
+
+        int h = keyArea.getHeight();
+        if (h <= 0) h = px(240);
+        LayoutParams lp = (LayoutParams) expandScroll.getLayoutParams();
+        lp.height = h;
+        expandScroll.setLayoutParams(lp);
+        keyArea.setVisibility(GONE);
+        expandScroll.setVisibility(VISIBLE);
+        expandKey.setText("▲");
+    }
+
+    private void collapse() {
+        if (!expanded) {
+            expandKey.setText("▼");
+            return;
+        }
+        expanded = false;
+        keyArea.setVisibility(VISIBLE);
+        expandScroll.setVisibility(GONE);
+        expandKey.setText("▼");
     }
 
     /** 当前正在输入的拼音（候选为空时也显示出来） */
@@ -528,5 +624,54 @@ public class KeyboardLayout extends LinearLayout {
 
     private int px(int dp) {
         return Math.round(dp * density);
+    }
+
+    /** 展开候选：固定列数等宽网格，超出高度由外层 ScrollView 滚动 */
+    private static class CandidateGrid extends ViewGroup {
+        private final int columns;
+        private final int cellHeight;
+
+        CandidateGrid(Context context, int cellHeight, int columns) {
+            super(context);
+            this.columns = columns;
+            this.cellHeight = cellHeight;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            int cellW = (width - getPaddingLeft() - getPaddingRight()) / columns;
+            for (int i = 0; i < getChildCount(); ++i) {
+                View child = getChildAt(i);
+                ViewGroup.MarginLayoutParams lp =
+                        (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+                child.measure(MeasureSpec.makeMeasureSpec(
+                                Math.max(1, cellW - lp.leftMargin - lp.rightMargin),
+                                MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(
+                                Math.max(1, cellHeight - lp.topMargin - lp.bottomMargin),
+                                MeasureSpec.EXACTLY));
+            }
+            int rows = (getChildCount() + columns - 1) / columns;
+            int h = rows * cellHeight + getPaddingTop() + getPaddingBottom();
+            setMeasuredDimension(width, resolveSize(h, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int cellW = (getWidth() - getPaddingLeft() - getPaddingRight()) / columns;
+            for (int i = 0; i < getChildCount(); ++i) {
+                View child = getChildAt(i);
+                ViewGroup.MarginLayoutParams lp =
+                        (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+                int row = i / columns;
+                int col = i % columns;
+                int left = getPaddingLeft() + col * cellW + lp.leftMargin;
+                int top = getPaddingTop() + row * cellHeight + lp.topMargin;
+                child.layout(left, top,
+                        left + child.getMeasuredWidth(),
+                        top + child.getMeasuredHeight());
+            }
+        }
     }
 }

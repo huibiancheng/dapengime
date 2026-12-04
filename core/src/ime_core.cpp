@@ -1215,7 +1215,9 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                          return a.cand.weight > b.cand.weight;
                      });
 
-    /* 单字候选最多 3 个，避免同质候选占满候选窗 */
+    /* 单字候选最多 3 个，避免同质候选占满候选窗。
+       注意 k=1 段的 EXACT 单字（group=5019）不受这条限制，
+       单音节/无词输入的同音字本来就全部输出，外壳把上限放大即可看到。 */
     std::unordered_set<std::string> seen;
     std::vector<ImeCandidate> result;
     int singles = 0;
@@ -2747,13 +2749,39 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        带缩写尾巴的混打不算打错——yingwd 是英伟达、ceshyl 是测试用例，
        纠错（鹦鹉/测试）留在后面的词组里，不抢前面。
        声母串（dbsc）本来就没有全音节单位，进不来。 */
+    /* 是否值得做"打错一个字"的模糊纠正：
+       - all_whole：每个单位都是完整音节（fenghangling 少打 u）
+       - typo_like：整串是一个切不动的非法块且含元音（dhixian）。
+         纯声母串（dbsc）没有元音，交给声母整句；全拼+声母（fenghl）
+         是多块，也不能当拼写错误去模糊。 */
     bool all_whole = false;
+    bool typo_like = false;
     if (letters && !whole_word) {
         std::vector<std::string> units;
-        all_whole = SplitUnits(input, units) && !units.empty();
-        for (size_t i = 0; all_whole && i < units.size(); ++i)
-            all_whole = IsWholeSyllable(units[i]);
+        if (SplitUnits(input, units) && !units.empty()) {
+            all_whole = true;
+            for (size_t i = 0; i < units.size(); ++i) {
+                if (!IsWholeSyllable(units[i])) {
+                    all_whole = false;
+                    break;
+                }
+            }
+            if (units.size() == 1 && !IsWholeSyllable(units[0])) {
+                bool has_vowel = false;
+                for (char c : in) {
+                    if (c == 'a' || c == 'e' || c == 'i' ||
+                        c == 'o' || c == 'u' || c == 'v') {
+                        has_vowel = true;
+                        break;
+                    }
+                }
+                std::vector<std::string> expand;
+                ExpandPartialSyllable(units[0], expand);
+                typo_like = has_vowel && expand.empty();
+            }
+        }
     }
+    const bool do_correct = all_whole || typo_like;
 
     /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信" */
     std::vector<DecodedSentence> sents;
@@ -2776,7 +2804,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         }
     }
 
-    if (all_whole && !sent_credible) {
+    if (do_correct && !sent_credible) {
         ImeCandidate fx[5];
         const int n = ime_query_correct(eng, input, 5, fx);
         for (int i = 0; i < n; ++i) push(fx[i]);
@@ -2794,7 +2822,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (int i = 0; i < n; ++i) push(sn[i]);
     }
     /* 4a) 整句可信时，纠正候选让到它后面 */
-    if (all_whole && sent_credible) {
+    if (do_correct && sent_credible) {
         ImeCandidate fx[5];
         const int n = ime_query_correct(eng, input, 5, fx);
         for (int i = 0; i < n; ++i) push(fx[i]);
@@ -2840,22 +2868,35 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
        - 末尾单位是音节前缀（fenghangl 的 l 可以长成 ling）→ 还在打字，不纠正 */
     std::vector<std::string> units;
     SplitUnits(py, units);
-    if (units.size() < 2 || units.size() > 6) return 0;
-    for (size_t i = 0; i < units.size(); ++i) {
-        if (IsWholeSyllable(units[i])) continue;
-        if (i + 1 != units.size()) return 0;      /* 只有末尾允许不完整 */
-        std::vector<std::string> expand;
-        ExpandPartialSyllable(units[i], expand);
-        if (!expand.empty()) return 0;            /* 能长大 = 正在输入 */
+    if (units.empty() || units.size() > 6) return 0;
+    int want_chars = (int)units.size();
+    bool single_blob = false;
+    if (units.size() == 1) {
+        /* 单块合法音节：exact 已查过没词，没有整词可纠正 */
+        if (IsWholeSyllable(units[0])) return 0;
+        /* 整串根本切不出音节（dhixian / dhi+xian 被当成一块）：
+           字数未知，不按音节数过滤，交给编辑距离筛 */
+        want_chars = 0;
+        single_blob = true;
+    } else {
+        for (size_t i = 0; i < units.size(); ++i) {
+            if (IsWholeSyllable(units[i])) continue;
+            if (i + 1 != units.size()) return 0;      /* 只有末尾允许不完整 */
+            std::vector<std::string> expand;
+            ExpandPartialSyllable(units[i], expand);
+            if (!expand.empty()) return 0;            /* 能长大 = 正在输入 */
+        }
     }
-    const int want_chars = (int)units.size();
 
     struct Pick { std::string word; float weight; int dist; };
     std::vector<Pick> picked;
     /* 距离从 1 递进：d=1 覆盖"漏打/多打/打错一个字母"（实测 8~35 us），
        d=2 覆盖"错两个字母 / 相邻两键换位"（0.1~0.5 ms）。
-       模糊搜索上限固定为 2：距离再大误召和耗时都不划算。 */
-    for (int k = 1; k <= 2 && picked.empty(); ++k) {
+       模糊搜索上限固定为 2：距离再大误召和耗时都不划算。
+       整串切不开时（single_blob）只找距离 1 的等长近似：
+       长串跑 d=2 会把 yhouzenmb 误召成"又怎么"，抢掉整句候选。 */
+    const int max_k = single_blob ? 1 : 2;
+    for (int k = 1; k <= max_k && picked.empty(); ++k) {
         std::vector<ime::QueryResult> hits;
         eng->fst.fuzzy(py, k, &hits);
         for (const auto& h : hits) {
@@ -2868,7 +2909,7 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
                 for (uint16_t i = 0; i < len; ++i) {
                     if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
                 }
-                if (chars != want_chars) return;
+                if (want_chars > 0 && chars != want_chars) return;
                 picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist });
             });
         }

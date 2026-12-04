@@ -80,7 +80,7 @@ final class KeyboardViewController: UIInputViewController {
     private var shifted = false
     private var kbPage: KeyboardPage = .letters
 
-    private let maxCandidates = 45
+    private let maxCandidates = 64
 
     // MARK: - 视图
 
