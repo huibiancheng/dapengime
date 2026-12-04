@@ -84,6 +84,8 @@ public class KeyboardLayout extends LinearLayout {
     private final LinearLayout keyArea;
     /** 候选太多时展开多行（隐藏键盘），右侧箭头切换 */
     private final TextView expandKey;
+    /** 剪贴板整条候选：占满整行，左右留白 */
+    private final TextView clipChip;
     private final ScrollView expandScroll;
     private final CandidateGrid expandGrid;
     private boolean expanded = false;
@@ -139,6 +141,23 @@ public class KeyboardLayout extends LinearLayout {
         expandKey.setOnClickListener(v -> toggleExpand());
         bar.addView(expandKey, new LinearLayout.LayoutParams(px(34),
                 LayoutParams.MATCH_PARENT));
+
+        /* 剪贴板整条：和候选区同样占满剩余宽度，单行，超出省略 */
+        clipChip = new TextView(context);
+        clipChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        clipChip.setTextColor(Color.rgb(28, 30, 36));
+        clipChip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        clipChip.setSingleLine(true);
+        clipChip.setEllipsize(TextUtils.TruncateAt.END);
+        clipChip.setPadding(px(14), 0, px(14), 0);
+        clipChip.setBackground(roundRect(Color.WHITE, px(8)));
+        clipChip.setVisibility(GONE);
+        clipChip.setOnClickListener(v -> listener.onCandidate(0));
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(0,
+                LayoutParams.MATCH_PARENT, 1f);
+        chipLp.setMargins(px(4), px(4), px(4), px(4));
+        bar.addView(clipChip, chipLp);
+
         addView(bar, new LayoutParams(LayoutParams.MATCH_PARENT, px(50)));
 
         keyArea = new LinearLayout(context);
@@ -195,12 +214,29 @@ public class KeyboardLayout extends LinearLayout {
 
     /** 候选栏内容；index 与传入列表下标一致 */
     public void setCandidates(List<ImeEngine.Candidate> candidates) {
+        setCandidates(candidates, false);
+    }
+
+    /** fillRow=true 时把唯一的候选（剪贴板）拉满整行，左右留白 */
+    public void setCandidates(List<ImeEngine.Candidate> candidates, boolean fillRow) {
         lastCandidates = candidates == null
                 ? Collections.<ImeEngine.Candidate>emptyList()
                 : new ArrayList<>(candidates);
         collapse();   /* 换一批候选先回到单行 */
         candidateRow.removeAllViews();
         candidateScroll.scrollTo(0, 0);   /* 选完/换词后回到最左 */
+
+        /* 剪贴板整条：用专门占满宽度的 TextView，不走横向滚动列表 */
+        if (fillRow && lastCandidates.size() == 1) {
+            clipChip.setText(lastCandidates.get(0).word);
+            clipChip.setVisibility(VISIBLE);
+            candidateScroll.setVisibility(GONE);
+            expandKey.setVisibility(GONE);
+            return;
+        }
+        clipChip.setVisibility(GONE);
+        candidateScroll.setVisibility(VISIBLE);
+
         expandKey.setVisibility(lastCandidates.size() > EXPAND_THRESHOLD
                 ? VISIBLE : GONE);
         if (lastCandidates.isEmpty()) {
