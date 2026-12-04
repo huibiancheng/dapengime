@@ -638,6 +638,10 @@ struct ImeEngine {
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
     /* 最近上屏的 20 个词：同层候选里给刚用过的词一点加分 */
     std::deque<std::string> recent_words;
+    /* 单字母预测的候选缓存：单个字母的前缀展开要遍历整棵 s 子树（~25ms），
+       每个字母只算一次，之后只做上下文重排。 */
+    std::unordered_map<std::string,
+        std::vector<std::pair<std::string, float>>> letter_cache;
 };
 
 namespace {
@@ -2927,6 +2931,58 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         if (!seen.insert(c.word).second) return;
         merged.push_back(c);
     };
+
+    /* 单字母预测：只敲一个字母时，用上文 bigram/搭配预测带这个声母的词。
+       以前这里所有路径都返回 0（"m" 不是一个完整音节，切不出词）。
+       取该字母打头的候选（滤掉 M3/3D 这类纯 ASCII 噪音），
+       按 词频 + 上下文 + 最近用词 排序。 */
+    if (letters && in_letters == 1) {
+        auto cit = eng->letter_cache.find(in);
+        if (cit == eng->letter_cache.end()) {
+            /* 首次：向前缀展开要该字母的全部候选（缓存起来，别每次遍历子树） */
+            ImeCandidate raw[256];
+            const int rn = ime_query(eng, input, IME_QUERY_PREFIX, 0, 256, raw);
+            std::vector<std::pair<std::string, float>> list;
+            for (int i = 0; i < rn; ++i) {
+                bool has_han = false;
+                for (const char* p = raw[i].word; *p; ++p) {
+                    if ((unsigned char)*p >= 0xE0) { has_han = true; break; }
+                }
+                if (has_han) list.emplace_back(raw[i].word, raw[i].weight);
+            }
+            cit = eng->letter_cache.emplace(in, std::move(list)).first;
+        }
+        struct SR { const std::string* w; float weight; float score; };
+        std::vector<SR> ranked;
+        ranked.reserve(cit->second.size());
+        for (const auto& it : cit->second) {
+            const float w = it.second > 1.0f ? it.second : 1.0f;
+            float score = std::log10(w + 1.0f);
+            if (!eng->last_word.empty()) {
+                score += ContextBonus(eng, eng->last_word, it.first);
+            }
+            for (const auto& r : eng->recent_words) {
+                if (r == it.first) { score += 0.35f; break; }
+            }
+            ranked.push_back(SR{ &it.first, it.second, score });
+        }
+        std::stable_sort(ranked.begin(), ranked.end(),
+            [](const SR& a, const SR& b) { return a.score > b.score; });
+        int n = 0;
+        for (const auto& s : ranked) {
+            if (n >= max_results) break;
+            ImeCandidate c{};
+            std::strncpy(c.word, s.w->c_str(), sizeof(c.word) - 1);
+            c.weight = s.weight;
+            c.is_user = 0;
+            c.pinyin_len = in_letters;   /* 选中吃掉这个字母 */
+            if (!seen.insert(c.word).second) continue;
+            merged.push_back(c);
+            ++n;
+        }
+        for (int i = 0; i < n; ++i) out[i] = merged[(size_t)i];
+        return n;
+    }
 
     /* 先算词组：它知道"整串是否被一个词吃完"，决定后面整句候选要不要让位。
        lajixiang 的整句解码会给出 垃圾+想 这类两段拼接（词库里根本没有这个
