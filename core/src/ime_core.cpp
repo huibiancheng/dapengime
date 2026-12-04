@@ -3179,6 +3179,49 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
             }
         }
     }
+    /* 漏打一个字母：某个音节拼不完整（damoxng 的 xng = xing）时，
+       往这个音节里补一个字母凑成合法音节，再整句解码。
+       大模型 不是词库里的单词条（damoxing 在 fst 里没有键），
+       整串 fst.fuzzy 和按音节改键都找不到它，只能靠补字母还原。 */
+    if (picked.empty()) {
+        std::vector<std::string> units;
+        if (SplitUnits(py, units) && units.size() >= 2 && units.size() <= 8) {
+            int bad = -1, bad_count = 0;
+            for (size_t i = 0; i < units.size(); ++i) {
+                if (!IsWholeSyllable(units[i])) { bad = (int)i; ++bad_count; }
+            }
+            /* 只补"较完整的一个残音节"，单个字母的尾巴多半是还没打完 */
+            if (bad_count == 1 && units[(size_t)bad].size() >= 2) {
+                const std::string u = units[(size_t)bad];
+                std::unordered_set<std::string> seen_word;
+                int budget = 64;
+                for (size_t pos = 0; pos <= u.size() && budget > 0; ++pos) {
+                    for (char ch = 'a'; ch <= 'z' && budget > 0; ++ch) {
+                        std::string w = u.substr(0, pos) + ch + u.substr(pos);
+                        if (!IsWholeSyllable(w)) continue;
+                        --budget;
+                        std::string v;
+                        for (size_t j = 0; j < units.size(); ++j) {
+                            v += ((int)j == bad ? w : units[j]);
+                        }
+                        std::vector<DecodedSentence> paths;
+                        if (!DecodeSentence(eng, v, 2, &paths)) continue;
+                        for (const auto& p : paths) {
+                            std::string joined;
+                            for (const auto& w2 : p.words) joined += w2;
+                            if (Utf8CharCount(joined) < 2) continue;
+                            if (!seen_word.insert(joined).second) continue;
+                            /* 同样分数下，词内字级搭配更紧的读法优先
+                               （大模型 的 大→模 比 打→模 有搭配证据）。 */
+                            picked.push_back(Pick{ joined,
+                                p.score + 0.4f * WordTightness(eng, joined),
+                                1, 1 });
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (picked.empty()) return 0;
 
     /* 编辑距离近的优先；同距离按键位距离排序（左右 1、上下 2），
