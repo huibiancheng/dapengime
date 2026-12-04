@@ -30,8 +30,8 @@ android {
         applicationId 'com.dapeng.ime'
         minSdk 26
         targetSdk 34
-        versionCode 12
-        versionName '1.0.1'
+        versionCode 13
+        versionName '1.0.2'
 
         // 只发真机包：现代安卓机都是 arm64-v8a，去掉 armv7 与模拟器 x86_64 控制体积
         ndk {
