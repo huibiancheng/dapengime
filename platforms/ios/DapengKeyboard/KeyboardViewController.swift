@@ -2,22 +2,67 @@ import UIKit
 
 /// 键盘按键动作。标题只是显示，行为由这里决定。
 private enum KeyAction {
-    case character(String)
+    case character(String)   // 字母：中文模式进拼音缓冲，英文模式直接上屏
+    case raw(String)         // 数字 / 符号：直接上屏（中文模式映射成全角）
     case shift
     case delete
-    case symbols
-    case globe
+    case page(KeyboardPage)
     case language
-    case emoji
     case space
     case ret
 }
 
-private final class KeyButton: UIButton {
-    var action: KeyAction = .character("")
+/// 键盘页：字母 / 符号 / 数字，与 Android 键盘一一对应
+private enum KeyboardPage {
+    case letters
+    case symbols
+    case numbers
 }
 
-/// 大鹏输入法 iOS 键盘：程序化 QWERTY + 候选条，输入逻辑全部走 DapengEngine。
+private enum KeyStyle {
+    case normal      // 白底
+    case function    // 浅灰底
+    case accent      // 蓝底白字
+}
+
+/// 一个按键的完整描述
+private struct KeySpec {
+    let title: String
+    let action: KeyAction
+    var hint: String? = nil          // 键帽左上角小字（长按输入）
+    var weight: CGFloat = 1
+    var style: KeyStyle = .normal
+    var fontSize: CGFloat = 20
+}
+
+private final class KeyButton: UIButton {
+    var action: KeyAction = .raw("")
+    var hint: String?
+    private let hintLabel = UILabel()
+
+    /// 键帽左上角的小字（数字 / 符号角标）
+    func setHint(_ text: String?) {
+        hint = text
+        guard let text = text, !text.isEmpty else {
+            hintLabel.removeFromSuperview()
+            return
+        }
+        hintLabel.text = text
+        hintLabel.font = .systemFont(ofSize: 11)
+        hintLabel.textColor = UIColor(white: 0.43, alpha: 1)
+        hintLabel.isUserInteractionEnabled = false
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        if hintLabel.superview == nil {
+            addSubview(hintLabel)
+            NSLayoutConstraint.activate([
+                hintLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                hintLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            ])
+        }
+    }
+}
+
+/// 大鹏输入法 iOS 键盘：布局与 Android 对齐，输入逻辑全部走 DapengEngine。
 final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 引擎
@@ -33,32 +78,30 @@ final class KeyboardViewController: UIInputViewController {
     private var emojiMode = false
     private var englishMode = false
     private var shifted = false
-    private var symbolsMode = false
-    private var page = 0
+    private var kbPage: KeyboardPage = .letters
 
-    private let pageSize = 9
     private let maxCandidates = 45
 
     // MARK: - 视图
 
-    private let previewLabel = UILabel()
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
     private let rowsStack = UIStackView()
-    private let prevButton = UIButton(type: .system)
-    private let nextButton = UIButton(type: .system)
     private var heightConstraint: NSLayoutConstraint?
 
-    private let letterRows = [
-        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
-        ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
-        ["shift", "z", "x", "c", "v", "b", "n", "m", "delete"],
-    ]
-    private let symbolRows = [
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
-        ["-", "/", ":", ";", "(", ")", "¥", "@", "“"],
-        [".", ",", "?", "!", "'", "delete"],
-    ]
+    // MARK: - 键位表（与 Android KeyboardLayout 一致）
+
+    private static let row1Letters = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+    private static let row1Hints = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+    private static let row2Letters = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
+    private static let row2Hints = ["~", "@", "#", "!", "%", "&", "*", "(", ")"]
+    private static let row3Letters = ["z", "x", "c", "v", "b", "n", "m"]
+    private static let row3Hints = ["`", "/", "-", "=", ":", ";", "?"]
+
+    private static let symRow2CN = ["@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"]
+    private static let symRow2EN = ["@", "#", "￥", "%", "&", "*", "(", ")", "-", "+"]
+    private static let symRow3CN = ["、", "。", "，", "？", "！", "：", "；", "“", "”", "‘"]
+    private static let symRow3EN = [",", ".", "?", "!", ":", ";", "\"", "'", "/", "~"]
 
     /// 中文模式下直接输出全角标点
     private let fullwidthPunctuation: [String: String] = [
@@ -74,7 +117,6 @@ final class KeyboardViewController: UIInputViewController {
         view.backgroundColor = .systemGray5
         setupLayout()
         rebuildKeys()
-        updatePreview()
         renderCandidates()
     }
 
@@ -84,9 +126,8 @@ final class KeyboardViewController: UIInputViewController {
         // 每次唤起键盘都从干净状态开始，避免上次残留的拼音 buffer
         buffer = ""
         candidates = []
-        page = 0
+        kbPage = .letters
         emojiMode = false
-        updatePreview()
         renderCandidates()
     }
 
@@ -97,7 +138,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let target: CGFloat = view.bounds.width > view.bounds.height ? 222 : 248
+        // 与 Android 一致：四行按键 + 候选条，竖屏约 306pt、横屏 262pt
+        let target: CGFloat = view.bounds.width > view.bounds.height ? 262 : 306
         if let constraint = heightConstraint, constraint.constant != target {
             constraint.constant = target
         }
@@ -130,13 +172,6 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - 布局
 
     private func setupLayout() {
-        previewLabel.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
-        previewLabel.textAlignment = .center
-        previewLabel.adjustsFontSizeToFitWidth = true
-        previewLabel.minimumScaleFactor = 0.6
-        previewLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewLabel.widthAnchor.constraint(equalToConstant: 74).isActive = true
-
         candidateStack.axis = .horizontal
         candidateStack.spacing = 2
         candidateStack.alignment = .center
@@ -157,27 +192,19 @@ final class KeyboardViewController: UIInputViewController {
                 equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
         ])
 
-        prevButton.setTitle("‹", for: .normal)
-        nextButton.setTitle("›", for: .normal)
-        for button in [prevButton, nextButton] {
-            button.titleLabel?.font = .systemFont(ofSize: 22)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        }
-        prevButton.addAction(UIAction { [weak self] _ in
-            self?.turnPage(-1)
-        }, for: .touchUpInside)
-        nextButton.addAction(UIAction { [weak self] _ in
-            self?.turnPage(1)
-        }, for: .touchUpInside)
-
-        let bar = UIStackView(arrangedSubviews: [
-            previewLabel, candidateScroll, prevButton, nextButton,
+        // iOS 必须保留"切换输入法"入口，表情入口也放这里，不占用按键区
+        let settings = UIStackView(arrangedSubviews: [
+            makeBarButton("🌐", #selector(tapGlobe)),
+            makeBarButton("😊", #selector(tapEmoji)),
         ])
+        settings.axis = .horizontal
+        settings.spacing = 2
+
+        let bar = UIStackView(arrangedSubviews: [candidateScroll, settings])
         bar.axis = .horizontal
         bar.spacing = 2
         bar.alignment = .fill
-        bar.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
         rowsStack.axis = .vertical
         rowsStack.spacing = 6
@@ -195,117 +222,177 @@ final class KeyboardViewController: UIInputViewController {
             root.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -4),
         ])
 
-        let height = view.heightAnchor.constraint(equalToConstant: 248)
+        let height = view.heightAnchor.constraint(equalToConstant: 306)
         height.priority = UILayoutPriority(999)
         height.isActive = true
         heightConstraint = height
     }
 
-    private func rebuildKeys() {
-        rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        for titles in symbolsMode ? symbolRows : letterRows {
-            let row = UIStackView()
-            row.axis = .horizontal
-            row.spacing = 6
-            row.distribution = .fillEqually
-            row.heightAnchor.constraint(equalToConstant: 42).isActive = true
-            for title in titles {
-                row.addArrangedSubview(makeLetterKey(title))
-            }
-            rowsStack.addArrangedSubview(row)
-        }
-        rowsStack.addArrangedSubview(makeBottomRow())
-    }
-
-    private func makeLetterKey(_ title: String) -> KeyButton {
-        let button = KeyButton()
-        switch title {
-        case "shift":
-            configure(button, title: "⇧",
-                      background: shifted ? .systemGray2 : .systemGray4)
-            button.action = .shift
-        case "delete":
-            configure(button, title: "⌫", background: .systemGray4)
-            button.action = .delete
-        case "symbols":
-            configure(button, title: symbolsMode ? "ABC" : "123",
-                      background: .systemGray4, font: .systemFont(ofSize: 15))
-            button.action = .symbols
-        default:
-            let shown = (!symbolsMode && shifted) ? title.uppercased() : title
-            configure(button, title: shown, background: .systemBackground)
-            button.action = .character(shown)
-        }
-        attach(button)
+    private func makeBarButton(_ title: String, _ action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 17)
+        button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
 
-    private func makeBottomRow() -> UIStackView {
+    private func rebuildKeys() {
+        rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        switch kbPage {
+        case .letters: rowsStack.addArrangedSubview(makeRow(letterSpecs()))
+        case .symbols: rowsStack.addArrangedSubview(makeRow(symbolSpecs()))
+        case .numbers: rowsStack.addArrangedSubview(makeRow(numberSpecs()))
+        }
+    }
+
+    // MARK: - 各页键位（与 Android 同构）
+
+    /// 字母页：Q-P 带数字角标、A-L 带符号角标、Z-M 与 Shift/退格，底行 符/123/，/空格/。/中英/↵
+    private func letterSpecs() -> [KeySpec] {
+        var specs: [KeySpec] = []
+        for (letter, hint) in zip(Self.row1Letters, Self.row1Hints) {
+            let shown = shifted ? letter.uppercased() : letter
+            specs.append(KeySpec(title: shown, action: .character(letter),
+                                 hint: hint, fontSize: 22))
+        }
+        for (letter, hint) in zip(Self.row2Letters, Self.row2Hints) {
+            let shown = shifted ? letter.uppercased() : letter
+            specs.append(KeySpec(title: shown, action: .character(letter),
+                                 hint: hint, fontSize: 22))
+        }
+        specs.append(KeySpec(title: shifted ? "⇪" : "⇧", action: .shift,
+                             weight: 1.2, style: .function))
+        for (letter, hint) in zip(Self.row3Letters, Self.row3Hints) {
+            let shown = shifted ? letter.uppercased() : letter
+            specs.append(KeySpec(title: shown, action: .character(letter),
+                                 hint: hint, fontSize: 22))
+        }
+        specs.append(KeySpec(title: "⌫", action: .delete, weight: 1.2, style: .function))
+
+        let punct = englishMode ? [",", "."] : ["，", "。"]
+        specs.append(KeySpec(title: "符", action: .page(.symbols),
+                             style: .function, fontSize: 16))
+        specs.append(KeySpec(title: "123", action: .page(.numbers),
+                             style: .function, fontSize: 16))
+        specs.append(KeySpec(title: punct[0], action: .raw(punct[0])))
+        specs.append(KeySpec(title: "空格", action: .space, weight: 3, fontSize: 16))
+        specs.append(KeySpec(title: punct[1], action: .raw(punct[1])))
+        specs.append(KeySpec(title: "中/英", action: .language,
+                             style: .function, fontSize: 14))
+        specs.append(KeySpec(title: "↵", action: .ret, weight: 2, style: .accent))
+        return specs
+    }
+
+    /// 符号页：数字行 + 两行符号 + ABC/空格/⌫/↵
+    private func symbolSpecs() -> [KeySpec] {
+        var specs: [KeySpec] = (0...9).map {
+            KeySpec(title: "\($0)", action: .raw("\($0)"))
+        }
+        for sym in (englishMode ? Self.symRow2EN : Self.symRow2CN) {
+            specs.append(KeySpec(title: sym, action: .raw(sym)))
+        }
+        for sym in (englishMode ? Self.symRow3EN : Self.symRow3CN) {
+            specs.append(KeySpec(title: sym, action: .raw(sym)))
+        }
+        specs.append(KeySpec(title: "ABC", action: .page(.letters),
+                             weight: 1.5, style: .function, fontSize: 16))
+        specs.append(KeySpec(title: "空格", action: .space, weight: 4, fontSize: 16))
+        specs.append(KeySpec(title: "⌫", action: .delete, weight: 1.5, style: .function))
+        specs.append(KeySpec(title: "↵", action: .ret, weight: 3, style: .accent))
+        return specs
+    }
+
+    /// 数字页：左侧运算符 + 3×3 数字 + 符/返回/0/空格/↵
+    private func numberSpecs() -> [KeySpec] {
+        let ops = ["+", "-", "*"]
+        let grid = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+        var specs: [KeySpec] = []
+        for (i, op) in ops.enumerated() {
+            specs.append(KeySpec(title: op, action: .raw(op), style: .function))
+            for digit in grid[i] {
+                specs.append(KeySpec(title: digit, action: .raw(digit)))
+            }
+            let right = ["⌫", ".", "/"][i]
+            if right == "⌫" {
+                specs.append(KeySpec(title: right, action: .delete, style: .function))
+            } else {
+                specs.append(KeySpec(title: right, action: .raw(right), style: .function))
+            }
+        }
+        specs.append(KeySpec(title: "符", action: .page(.symbols),
+                             style: .function, fontSize: 16))
+        specs.append(KeySpec(title: "返回", action: .page(.letters),
+                             style: .function, fontSize: 16))
+        specs.append(KeySpec(title: "0", action: .raw("0")))
+        specs.append(KeySpec(title: "空格", action: .space, weight: 2, fontSize: 16))
+        specs.append(KeySpec(title: "↵", action: .ret, style: .accent))
+        return specs
+    }
+
+    // MARK: - 键的构建
+
+    private func makeRow(_ specs: [KeySpec]) -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 6
+        row.spacing = 4
         row.distribution = .fill
-        row.heightAnchor.constraint(equalToConstant: 42).isActive = true
-
-        let emoji = KeyButton()
-        configure(emoji, title: "😊", background: .systemGray4)
-        emoji.action = .emoji
-
-        let symbols = KeyButton()
-        configure(symbols, title: symbolsMode ? "ABC" : "123",
-                  background: .systemGray4, font: .systemFont(ofSize: 15))
-        symbols.action = .symbols
-
-        let globe = KeyButton()
-        configure(globe, title: "🌐", background: .systemGray4)
-        globe.action = .globe
-
-        let language = KeyButton()
-        configure(language, title: englishMode ? "英" : "中",
-                  background: .systemGray4, font: .systemFont(ofSize: 15))
-        language.action = .language
-
-        let space = KeyButton()
-        configure(space, title: "空格", background: .systemBackground,
-                  font: .systemFont(ofSize: 16))
-        space.action = .space
-
-        let ret = KeyButton()
-        configure(ret, title: "⏎", background: .systemBlue,
-                  font: .systemFont(ofSize: 18))
-        ret.setTitleColor(.white, for: .normal)
-        ret.action = .ret
-
-        let keys = [emoji, symbols, globe, language, space, ret]
-        for key in keys {
+        let total = specs.reduce(0) { $0 + $1.weight }
+        for spec in specs {
+            let key = KeyButton()
+            configure(key, spec: spec)
             attach(key)
             row.addArrangedSubview(key)
-        }
-        for key in [emoji, symbols, globe, language, ret] {
-            key.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.1).isActive = true
+            let width = key.widthAnchor.constraint(equalTo: row.widthAnchor,
+                                                   multiplier: spec.weight / total)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
         }
         return row
     }
 
-    private func configure(_ button: UIButton, title: String, background: UIColor,
-                           font: UIFont = .systemFont(ofSize: 20)) {
-        button.setTitle(title, for: .normal)
-        button.setTitleColor(.label, for: .normal)
-        button.titleLabel?.font = font
-        button.backgroundColor = background
-        button.layer.cornerRadius = 5
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.12
-        button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.layer.shadowRadius = 0
+    private func configure(_ button: KeyButton, spec: KeySpec) {
+        button.setTitle(spec.title, for: .normal)
+        button.setTitleColor(spec.style == .accent ? .white : .label, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: spec.fontSize)
+        switch spec.style {
+        case .normal: button.backgroundColor = .systemBackground
+        case .function: button.backgroundColor = .systemGray4
+        case .accent: button.backgroundColor = .systemBlue
+        }
+        button.layer.cornerRadius = 8
+        button.action = spec.action
+
+        // 长按角标：与 Android 一致，键帽小字用长按输入
+        button.setHint(spec.hint)
+        if spec.hint != nil {
+            let press = UILongPressGestureRecognizer(
+                target: self, action: #selector(handleHint(_:)))
+            press.minimumPressDuration = 0.35
+            button.addGestureRecognizer(press)
+        }
     }
 
     private func attach(_ button: KeyButton) {
         button.addAction(UIAction { [weak self, weak button] _ in
-            guard let self, let button else { return }
+            guard let self = self, let button = button else { return }
             self.handle(button.action)
         }, for: .touchUpInside)
+    }
+
+    @objc private func handleHint(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began,
+              let button = gesture.view as? KeyButton,
+              let hint = button.hint else { return }
+        insertRaw(hint)
+    }
+
+    @objc private func tapGlobe() {
+        advanceToNextInputMode()
+    }
+
+    @objc private func tapEmoji() {
+        toggleEmoji()
     }
 
     // MARK: - 按键行为
@@ -314,20 +401,18 @@ final class KeyboardViewController: UIInputViewController {
         switch action {
         case .character(let text):
             handleCharacter(text)
+        case .raw(let text):
+            insertRaw(text)
         case .shift:
             shifted.toggle()
             rebuildKeys()
         case .delete:
             handleDelete()
-        case .symbols:
-            symbolsMode.toggle()
+        case .page(let target):
+            kbPage = target
             rebuildKeys()
-        case .globe:
-            advanceToNextInputMode()
         case .language:
             toggleLanguage()
-        case .emoji:
-            toggleEmoji()
         case .space:
             handleSpace()
         case .ret:
@@ -335,17 +420,18 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func handleCharacter(_ text: String) {
-        if symbolsMode {
-            if !englishMode && !emojiMode {
-                commitFirstCandidateOrRaw()
-                textDocumentProxy.insertText(fullwidthPunctuation[text] ?? text)
-            } else {
-                textDocumentProxy.insertText(shifted ? text.uppercased() : text)
-            }
-            clearShift()
-            return
+    /// 数字 / 符号直接上屏；中文模式下映射成全角标点
+    private func insertRaw(_ text: String) {
+        if !buffer.isEmpty { commitFirstCandidateOrRaw() }
+        if !englishMode && !emojiMode {
+            textDocumentProxy.insertText(fullwidthPunctuation[text] ?? text)
+        } else {
+            textDocumentProxy.insertText(text)
         }
+        clearShift()
+    }
+
+    private func handleCharacter(_ text: String) {
         if englishMode {
             textDocumentProxy.insertText(shifted ? text.uppercased() : text)
             clearShift()
@@ -361,7 +447,6 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         buffer.append(Character(String(scalar)))
-        page = 0
         clearShift()
         refresh()
     }
@@ -375,7 +460,6 @@ final class KeyboardViewController: UIInputViewController {
     private func handleDelete() {
         if !buffer.isEmpty {
             buffer.removeLast()
-            page = 0
             refresh()
             return
         }
@@ -389,7 +473,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleSpace() {
         if !candidates.isEmpty {
-            commitCandidate(at: page * pageSize)
+            commitCandidate(at: 0)
         } else if !buffer.isEmpty {
             commitRaw()
         } else {
@@ -423,15 +507,10 @@ final class KeyboardViewController: UIInputViewController {
     private func resetComposition() {
         buffer = ""
         candidates = []
-        page = 0
         textDocumentProxy.unmarkText()
     }
 
     // MARK: - 候选
-
-    private var pageCount: Int {
-        max(1, (candidates.count + pageSize - 1) / pageSize)
-    }
 
     private func refresh() {
         if engineReady && !englishMode {
@@ -445,11 +524,7 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             candidates = []
         }
-        if page >= pageCount {
-            page = max(0, pageCount - 1)
-        }
         updateMarkedText()
-        updatePreview()
         renderCandidates()
     }
 
@@ -464,38 +539,32 @@ final class KeyboardViewController: UIInputViewController {
                                                                length: 0))
     }
 
-    private func updatePreview() {
-        if emojiMode {
-            previewLabel.text = buffer.isEmpty ? "表情" : ":" + buffer
-        } else if englishMode {
-            previewLabel.text = "EN"
-        } else if buffer.isEmpty {
-            previewLabel.text = "中"
-        } else {
-            previewLabel.text = buffer
-        }
-    }
-
     private func renderCandidates() {
         candidateStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        let start = page * pageSize
-        let end = min(candidates.count, start + pageSize)
-        if start < end {
-            for index in start..<end {
-                let candidate = candidates[index]
-                let font: UIFont = emojiMode
-                    ? .systemFont(ofSize: 22)
-                    : .systemFont(ofSize: 19)
-                let button = makeCandidateButton(candidate.text, font: font) { [weak self] in
-                    self?.commitCandidate(at: index)
-                }
-                candidateStack.addArrangedSubview(button)
-            }
-        }
-        prevButton.isEnabled = page > 0
-        nextButton.isEnabled = end < candidates.count
         candidateScroll.setContentOffset(.zero, animated: false)
+
+        if candidates.isEmpty {
+            // 与 Android 一致：没有候选时把正在输入的拼音显示在候选栏里
+            if !buffer.isEmpty {
+                let status = UILabel()
+                status.text = emojiMode ? ":" + buffer : buffer
+                status.font = .systemFont(ofSize: 17)
+                status.textColor = .label
+                status.setContentHuggingPriority(.required, for: .horizontal)
+                candidateStack.addArrangedSubview(status)
+            }
+            return
+        }
+
+        for (index, candidate) in candidates.enumerated() {
+            let font: UIFont = emojiMode
+                ? .systemFont(ofSize: 22)
+                : .systemFont(ofSize: 19)
+            let button = makeCandidateButton(candidate.text, font: font) { [weak self] in
+                self?.commitCandidate(at: index)
+            }
+            candidateStack.addArrangedSubview(button)
+        }
     }
 
     private func makeCandidateButton(_ title: String, font: UIFont,
@@ -508,13 +577,6 @@ final class KeyboardViewController: UIInputViewController {
         let button = UIButton(configuration: configuration)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
-    }
-
-    private func turnPage(_ delta: Int) {
-        let target = page + delta
-        guard target >= 0, target < pageCount else { return }
-        page = target
-        renderCandidates()
     }
 
     // MARK: - 上屏
@@ -538,10 +600,8 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(candidate.text)
         buffer = ""
         candidates = []
-        page = 0
         emojiMode = false
         textDocumentProxy.unmarkText()
-        updatePreview()
         renderCandidates()
     }
 
@@ -550,17 +610,15 @@ final class KeyboardViewController: UIInputViewController {
         let text = buffer
         buffer = ""
         candidates = []
-        page = 0
         emojiMode = false
         textDocumentProxy.insertText(text)
         textDocumentProxy.unmarkText()
-        updatePreview()
         renderCandidates()
     }
 
     private func commitFirstCandidateOrRaw() {
         if !candidates.isEmpty {
-            commitCandidate(at: page * pageSize)
+            commitCandidate(at: 0)
         } else if !buffer.isEmpty {
             commitRaw()
         }

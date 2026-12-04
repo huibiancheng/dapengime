@@ -42,6 +42,37 @@ std::string CleanKey(const std::string& s) {
     return out;
 }
 
+/* 用户词必须是合法的 CJK 字符串。旧版本或断电写坏的半行会留下非法 UTF-8，
+   经 JNI 的 NewStringUTF 一转就成了「âr」「!埪」这种乱码，还会因为次数高
+   霸占候选第一位；快照里的同类脏数据也在这里一并挡掉。 */
+bool IsCjkWord(const std::string& w) {
+    size_t i = 0;
+    while (i < w.size()) {
+        unsigned char c = (unsigned char)w[i];
+        uint32_t cp = 0;
+        int len = 0;
+        if (c < 0x80) return false;                       /* ASCII 一律不要 */
+        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1Fu; len = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0Fu; len = 3; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07u; len = 4; }
+        else return false;
+        if (i + (size_t)len > w.size()) return false;
+        for (int k = 1; k < len; ++k) {
+            unsigned char cc = (unsigned char)w[i + (size_t)k];
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        const bool cjk = (cp >= 0x3400 && cp <= 0x4DBF) ||   /* 扩展 A */
+                         (cp >= 0x4E00 && cp <= 0x9FFF) ||   /* 基本区 */
+                         (cp >= 0xF900 && cp <= 0xFAFF) ||   /* 兼容区 */
+                         (cp >= 0x20000 && cp <= 0x2FA1F) || /* 扩展 B 及以后 */
+                         cp == 0x3007;                       /* 〇 */
+        if (!cjk) return false;
+        i += (size_t)len;
+    }
+    return !w.empty();
+}
+
 }  // namespace
 
 /* ------------------------------------------------------------------ */
@@ -272,6 +303,7 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
 void UserTrie::Add(const std::string& pinyin, const std::string& word,
                    float delta) {
     if (pinyin.empty() || word.empty() || delta == 0.0f) return;
+    if (!IsCjkWord(word)) return;
     if (!Materialize()) return;
 
     int32_t s = Traverse(pinyin.data(), pinyin.size(), true);
@@ -336,6 +368,7 @@ void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const
         UserHit h;
         h.pinyin = key;
         h.word = WordOf(w[e]);
+        if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
         h.count = w[e].count;
         out.push_back(h);
     }
@@ -357,6 +390,7 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
         UserHit h;
         h.pinyin = cur;
         h.word = WordOf(w[e]);
+        if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
         h.count = w[e].count;
         out.push_back(h);
     }
@@ -512,6 +546,7 @@ int UserTrie::ReplayLog() {
         float d = (float)std::atof(line.c_str() + p2 + 1);
         /* 负数=降级（同键下用户改选了别的词），必须重放，否则重开后旧词又回来 */
         if (wd.empty() || d == 0.0f) continue;
+        if (!IsCjkWord(wd)) continue;   /* 丢掉历史脏数据 */
         Add(py, wd, d);
         ++n;
     }
