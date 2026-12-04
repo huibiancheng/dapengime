@@ -42,7 +42,8 @@ public class DapengImeService extends InputMethodService
             "bigram_seed.bin", "word_bigram.bin"
     };
     private static final String ASSET_VERSION = ".v3";
-    private static final int CANDIDATE_LIMIT = 16;
+    /* 无词候选时要逐字铺开同音字，16 条会截断后面的单字；候选栏可横向滚动 */
+    private static final int CANDIDATE_LIMIT = 64;
 
     private volatile ImeEngine engine;
     private volatile boolean destroyed = false;

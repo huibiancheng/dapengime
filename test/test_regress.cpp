@@ -569,6 +569,17 @@ static void TestUnified(ImeEngine* e) {
     Check(Unified(e, "rmjfj", 3).size() <= 3, "unified 遵守 max_results=3");
     Check(Unified(e, "rmjfj", 1).size() == 1,
           "unified max_results=1 只返回 1 条");
+
+    /* 整串切不出音节（dhixian 的 dhi 不是合法音节）也要走编辑距离纠正：
+       距离 1 就是 shixian，必须给得出「实现」 */
+    {
+        auto v = Unified(e, "dhixian", 8);
+        bool found = false;
+        for (const auto& c : v) {
+            if (std::strcmp(c.word, "实现") == 0) { found = true; break; }
+        }
+        Check(found, "dhixian 模糊纠正出「实现」", Dump(v, 5));
+    }
     /* 非纯字母只查整词，不进入整句/声母路径 */
     auto bad = Unified(e, "ni3hao", 8);
     Check(bad.size() <= 8, "unified 非字母输入安全返回");
