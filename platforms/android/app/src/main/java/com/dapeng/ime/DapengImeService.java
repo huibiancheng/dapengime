@@ -455,7 +455,8 @@ public class DapengImeService extends InputMethodService
                         : (chineseMode ? "" : "EN");
             }
             keyboard.setComposing(status);
-            keyboard.setCandidates(candidates);
+            keyboard.setCandidates(candidates,
+                    buffer.length() == 0 && !pendingClip.isEmpty());
         }
     }
 
@@ -581,9 +582,9 @@ public class DapengImeService extends InputMethodService
         return s;
     }
 
-    /** 候选栏只显示前 12 个字，上屏仍用完整文本 */
+    /** 候选栏用整行显示，给足长度，超出由 TextView 自己省略 */
     private static String clipLabel(String s) {
-        final int max = 12;
+        final int max = 200;
         if (s.codePointCount(0, s.length()) <= max) return s;
         return s.substring(0, s.offsetByCodePoints(0, max)) + "…";
     }
