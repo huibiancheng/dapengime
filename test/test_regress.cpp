@@ -595,8 +595,8 @@ static void TestUnified(ImeEngine* e) {
        mi 取 mo 的相邻键变体 + 后缀 hss 声母 → 模糊|搜索。 */
     {
         auto v = Unified(e, "mihss", 16);
-        Check(Find(v, "模糊搜索") >= 0,
-              "mihss 模糊纠正出「模糊搜索」", Dump(v, 8));
+        Check(!v.empty() && First(v) == "模糊搜索",
+              "mihss 模糊纠正后首位=模糊搜索", Dump(v, 8));
     }
     /* 非纯字母只查整词，不进入整句/声母路径 */
     auto bad = Unified(e, "ni3hao", 8);
