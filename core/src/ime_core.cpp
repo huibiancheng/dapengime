@@ -3007,6 +3007,29 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             }
         }
     }
+    /* 分数咬得很紧的整句读法，按词内字级搭配紧密度打破平手：
+       打模型/大模型 都是「X + 模型」，单字「打」(402.9) 只比「大」(402.4)
+       高 0.5，但 大→模 有搭配证据、打→模 没有。只动近分的一小段，
+       不改变明显更优的读法。 */
+    if (sents.size() > 1) {
+        const float tie = 0.05f;
+        for (size_t i = 0; i + 1 < sents.size();) {
+            size_t j = i + 1;
+            while (j < sents.size() && sents[i].score - sents[j].score <= tie) {
+                ++j;
+            }
+            if (j - i > 1) {
+                std::stable_sort(sents.begin() + i, sents.begin() + j,
+                    [eng](const DecodedSentence& a, const DecodedSentence& b) {
+                        std::string wa, wb;
+                        for (const auto& w : a.words) wa += w;
+                        for (const auto& w : b.words) wb += w;
+                        return WordTightness(eng, wa) > WordTightness(eng, wb);
+                    });
+            }
+            i = j;
+        }
+    }
 
     /* 整句不可信（全由单字拼成）时，模糊 top5 排最前；
        整句可信时让到整句后面，避免把正确拼音（mohusousuo → 模糊搜索）
