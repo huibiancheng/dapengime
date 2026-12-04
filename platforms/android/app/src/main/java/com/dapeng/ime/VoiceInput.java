@@ -1,0 +1,205 @@
+package com.dapeng.ime;
+
+import android.content.Context;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+
+import com.k2fsa.sherpa.onnx.FeatureConfig;
+import com.k2fsa.sherpa.onnx.OnlineModelConfig;
+import com.k2fsa.sherpa.onnx.OnlineRecognizer;
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OnlineStream;
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig;
+
+/**
+ * 端侧流式语音识别（sherpa-onnx）。
+ *
+ * 模型直接放在 assets/sherpa，首次使用时加载一次并常驻。
+ * 录音线程边录边解码，partial 回调给上层做实时字幕，松手后回调最终文本。
+ */
+public final class VoiceInput {
+
+    public interface Callback {
+        /** 识别中的临时结果（可能多次回调） */
+        void onPartial(String text);
+
+        /** 松手后的最终文本，可能为空串 */
+        void onFinal(String text);
+
+        void onError(String message);
+    }
+
+    private static final int SAMPLE_RATE = 16000;
+    private static final String MODEL_DIR = "sherpa/";
+
+    private final Context context;
+    /** 保护录音线程状态，不能和模型加载共用，否则主线程 start 会被加载卡住 */
+    private final Object lock = new Object();
+    /** 保护识别器实例 */
+    private final Object modelLock = new Object();
+
+    private OnlineRecognizer recognizer;
+    private Thread worker;
+    private volatile boolean stopRequested;
+
+    public VoiceInput(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    /** 录音线程是否还活着（含开始/收尾阶段） */
+    public boolean isBusy() {
+        synchronized (lock) {
+            return worker != null;
+        }
+    }
+
+    public void start(Callback callback) {
+        synchronized (lock) {
+            if (worker != null) return;
+            stopRequested = false;
+            worker = new Thread(() -> run(callback), "dapeng-voice");
+            worker.start();
+        }
+    }
+
+    /** 请求结束录音；结果通过 onFinal 回调 */
+    public void stop() {
+        stopRequested = true;
+    }
+
+    public void release() {
+        stop();
+        Thread t;
+        synchronized (lock) {
+            t = worker;
+        }
+        /* 等录音线程把最后一段解码完，避免释放 native 对象时它还在 decode */
+        if (t != null) {
+            try {
+                t.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        synchronized (lock) {
+            if (worker != null) return;   /* 还没收尾完，交给在线程里的 finalize */
+        }
+        synchronized (modelLock) {
+            if (recognizer != null) {
+                recognizer.release();
+                recognizer = null;
+            }
+        }
+    }
+
+    /** 在输入法启动时后台预热模型，避免第一次长按要等加载 */
+    public void warmUp() {
+        try {
+            recognizer();
+        } catch (Throwable ignored) {
+            /* 失败就等真正长按时再报错 */
+        }
+    }
+
+    /** 懒加载识别器：模型 30MB，只在第一次长按时初始化一次 */
+    private OnlineRecognizer recognizer() {
+        synchronized (modelLock) {
+            if (recognizer != null) return recognizer;
+
+            FeatureConfig feat = new FeatureConfig();
+            feat.setSampleRate(SAMPLE_RATE);
+            feat.setFeatureDim(80);
+
+            OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
+            transducer.setEncoder(MODEL_DIR + "encoder-epoch-99-avg-1.int8.onnx");
+            transducer.setDecoder(MODEL_DIR + "decoder-epoch-99-avg-1.onnx");
+            transducer.setJoiner(MODEL_DIR + "joiner-epoch-99-avg-1.int8.onnx");
+
+            OnlineModelConfig model = new OnlineModelConfig();
+            model.setTransducer(transducer);
+            model.setTokens(MODEL_DIR + "tokens.txt");
+            model.setNumThreads(2);
+            model.setModelType("zipformer");
+
+            OnlineRecognizerConfig config = new OnlineRecognizerConfig();
+            config.setFeatConfig(feat);
+            config.setModelConfig(model);
+            config.setEnableEndpoint(false);   /* 按住说话，不靠端点检测断句 */
+            config.setDecodingMethod("greedy_search");
+
+            recognizer = new OnlineRecognizer(context.getAssets(), config);
+            return recognizer;
+        }
+    }
+
+    private void run(Callback callback) {
+        AudioRecord record = null;
+        OnlineStream stream = null;
+        try {
+            OnlineRecognizer rec = recognizer();
+
+            int minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            int bufBytes = Math.max(minBuf, SAMPLE_RATE * 2);   /* 约 1 秒 */
+            record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, bufBytes);
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                callback.onError("无法打开麦克风");
+                return;
+            }
+
+            stream = rec.createStream("");
+            record.startRecording();
+
+            short[] pcm = new short[1600];   /* 100ms */
+            String last = "";
+            while (!stopRequested) {
+                int n = record.read(pcm, 0, pcm.length);
+                if (n < 0) break;   /* 麦克风被抢占/权限被回收，直接收尾 */
+                if (n == 0) continue;
+                float[] samples = new float[n];
+                for (int i = 0; i < n; ++i) {
+                    samples[i] = pcm[i] / 32768.0f;
+                }
+                stream.acceptWaveform(samples, SAMPLE_RATE);
+                while (rec.isReady(stream)) rec.decode(stream);
+
+                String text = rec.getResult(stream).getText();
+                if (!text.isEmpty() && !text.equals(last)) {
+                    last = text;
+                    callback.onPartial(text);
+                }
+            }
+
+            try {
+                record.stop();
+            } catch (IllegalStateException ignored) {
+                /* 没真正开始录音时 stop 会抛，忽略 */
+            }
+            stream.inputFinished();
+            while (rec.isReady(stream)) rec.decode(stream);
+            callback.onFinal(rec.getResult(stream).getText());
+        } catch (Throwable t) {
+            callback.onError(t.getMessage() == null ? t.toString() : t.getMessage());
+        } finally {
+            if (record != null) {
+                try {
+                    record.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (stream != null) {
+                try {
+                    stream.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            synchronized (lock) {
+                worker = null;
+            }
+        }
+    }
+}

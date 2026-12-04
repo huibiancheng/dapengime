@@ -28,6 +28,9 @@ platforms/android/local.properties
 platforms/android/build/
 platforms/android/app/build/
 platforms/android/app/.cxx/
+# 语音识别依赖（约 80MB，由 tools/fetch_sherpa.sh 现场下载）
+platforms/android/app/libs/*.aar
+platforms/android/app/src/main/assets/sherpa/
 
 # Python 缓存
 __pycache__/
