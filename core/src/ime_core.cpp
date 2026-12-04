@@ -1001,6 +1001,51 @@ static void ExpandPartialSyllable(const std::string& partial,
     }
 }
 
+/* 两个键位是否相邻（含元音互通）：打错一个键多是按到旁边或混元音。
+   mi → mo（i/o 同排相邻）、dhixian → shixian（d/s 相邻）都算；
+   mi → ji（m/j 隔很远）不算，避免变体整句乱飞。 */
+static bool KeyAdjacent(char a, char b) {
+    if (a == b) return false;
+    const char* vowels = "aeiou";
+    if (std::strchr(vowels, a) && std::strchr(vowels, b)) return true;
+    static const char* kRows[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+    int ra = -1, ca = -1, rb = -1, cb = -1;
+    for (int r = 0; r < 3; ++r) {
+        for (int i = 0; kRows[r][i]; ++i) {
+            if (kRows[r][i] == a) { ra = r; ca = i; }
+            if (kRows[r][i] == b) { rb = r; cb = i; }
+        }
+    }
+    if (ra < 0 || rb < 0) return false;
+    if (ra == rb) return std::abs(ca - cb) == 1;
+    if (std::abs(ra - rb) != 1) return false;
+    return std::abs(ca - cb) <= 1;
+}
+
+/* 与 s 等长、且只差一个相邻键的合法音节。
+   元音被按错（mi → mo）比辅音（mi → ji）更常见，分两档返回。 */
+static void NeighborSyllables(const std::string& s,
+                              std::vector<std::string>& vowel_alts,
+                              std::vector<std::string>& cons_alts) {
+    for (int i = 0; i < kImeSyllableCount; ++i) {
+        const std::string t(kImeSyllables[i]);
+        if (t.size() != s.size()) continue;
+        int diff = -1;
+        bool ok = true;
+        for (size_t k = 0; k < t.size(); ++k) {
+            if (t[k] == s[k]) continue;
+            if (diff >= 0) { ok = false; break; }
+            diff = (int)k;
+        }
+        if (!ok || diff < 0) continue;
+        if (!KeyAdjacent(s[(size_t)diff], t[(size_t)diff])) continue;
+        const bool va = std::strchr("aeiou", s[(size_t)diff]) != nullptr;
+        const bool vb = std::strchr("aeiou", t[(size_t)diff]) != nullptr;
+        if (va && vb) vowel_alts.push_back(t);
+        else cons_alts.push_back(t);
+    }
+}
+
 static int Utf8CharCount(const std::string& s) {
     int n = 0;
     for (unsigned char c : s) {
@@ -2807,6 +2852,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         }
     }
 
+    /* 整句不可信（全由单字拼成）时，模糊 top5 排最前；
+       整句可信时让到整句后面，避免把正确拼音（mohusousuo → 模糊搜索）
+       用变体垃圾（没和搜索）盖住。 */
     if (do_correct && !sent_credible) {
         ImeCandidate fx[5];
         const int n = ime_query_correct(eng, input, 5, fx);
@@ -2868,7 +2916,7 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
     /* 不切音节：整串直接跑编辑距离 1。打错一个键（替换/插入/删除）
        都是距离 1；只收多字词——单字命中（ni → 你）没有纠正价值，
        还会挤掉正在输入的正常候选。 */
-    struct Pick { std::string word; float weight; int dist; };
+    struct Pick { std::string word; float weight; int dist; int tier; };
     std::vector<Pick> picked;
     std::vector<ime::QueryResult> hits;
     eng->fst.fuzzy(py, 1, &hits);
@@ -2880,14 +2928,56 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
                 if (((unsigned char)w[i] & 0xC0) != 0x80) ++chars;
             }
             if (chars < 2) return;
-            picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist });
+            picked.push_back(Pick{ std::string(w, len), wt * decay, h.edit_dist, 0 });
         });
+    }
+    /* 整词模糊查不到短语："模糊|搜索"在词典里是两条词，mohusousuo
+       不是任何单词条的键。回到音节层：每个音节允许改一个字母，
+       拼回去交给整句解码，得到"模糊搜索"这类短语。
+       只在整串 fuzzy 无命中且音节全合法时做，变体数封顶防慢。 */
+    if (picked.empty()) {
+        std::vector<std::string> units;
+        if (SplitUnits(py, units) && units.size() >= 2 && units.size() <= 6) {
+            bool whole_ok = true;
+            for (const auto& u : units) {
+                if (!IsWholeSyllable(u)) { whole_ok = false; break; }
+            }
+            if (whole_ok) {
+                int budget = 32;
+                std::unordered_set<std::string> seen_word;
+                for (size_t i = 0; i < units.size() && budget > 0; ++i) {
+                    std::vector<std::string> va, ca;
+                    NeighborSyllables(units[i], va, ca);
+                    for (int pass = 0; pass < 2 && budget > 0; ++pass) {
+                        const std::vector<std::string>& alts = pass == 0 ? va : ca;
+                        for (const auto& alt : alts) {
+                            if (budget-- <= 0) break;
+                            std::string v;
+                            for (size_t j = 0; j < units.size(); ++j) {
+                                v += (j == i ? alt : units[j]);
+                            }
+                            std::vector<DecodedSentence> paths;
+                            if (!DecodeSentence(eng, v, 2, &paths)) continue;
+                            for (const auto& p : paths) {
+                                std::string joined;
+                                for (const auto& w : p.words) joined += w;
+                                if (Utf8CharCount(joined) < 2) continue;
+                                if (!seen_word.insert(joined).second) continue;
+                                /* tier 0 = 元音按错，优先于辅音变体 */
+                                picked.push_back(Pick{ joined, p.score, 1, pass });
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if (picked.empty()) return 0;
 
-    /* 距离近的优先；同距离按衰减后权重。同词只留最强的一条。 */
+    /* 距离近的优先；其次元音变体优先；同档按权重。同词只留最强的一条。 */
     std::sort(picked.begin(), picked.end(), [](const Pick& a, const Pick& b) {
         if (a.dist != b.dist) return a.dist < b.dist;
+        if (a.tier != b.tier) return a.tier < b.tier;
         if (a.weight != b.weight) return a.weight > b.weight;
         return a.word < b.word;
     });
