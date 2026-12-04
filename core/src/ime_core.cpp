@@ -1950,6 +1950,10 @@ const float kInitExactBonus = 1.10f;
 /* 混打前缀（zenm → 怎么办，zen 是全拼、m/b 是声母）的每字母加分。
    比全拼整词低：用户把整段打全（能用）比只打了前半段（用来）更可信。 */
 const float kInitMixBonus = 0.45f;
+/* 音节级模糊（mi ≈ mo → 模糊）每个按键距离单位的惩罚。首音节打错一个相邻键
+   时，仍按"用户打了这个音节"给混打覆盖加分，但用这个惩罚跟精确匹配拉开，
+   并让键盘上更近的候选占优。 */
+const float kInitTypoPen = 0.30f;
 
 struct InitEdge {
     std::string word;
@@ -1960,6 +1964,9 @@ struct InitEdge {
        纯声母简写两者都为 0。得分按覆盖字母数加分，与具体是哪个词无关。 */
     int         exact_len;
     int         mix_len;
+    /* 音节级模糊（mi ≈ mo → 模糊）的按键代价惩罚，<=0；
+       同一词既精确又模糊命中时取惩罚最小的那条。 */
+    float       typo_pen;
 };
 
 struct InitState {
@@ -1976,16 +1983,19 @@ struct DecodedInitials {
 
 void ConsiderInitWord(std::unordered_map<std::string, InitEdge>* merged,
                       const std::string& word, float weight, int chars,
-                      int exact_len = 0, int mix_len = 0) {
+                      int exact_len = 0, int mix_len = 0,
+                      float typo_pen = 0.0f) {
     if (chars <= 0) return;
     auto it = merged->find(word);
     if (it == merged->end()) {
-        (*merged)[word] = InitEdge{word, weight, chars, exact_len, mix_len};
+        (*merged)[word] = InitEdge{word, weight, chars, exact_len, mix_len,
+                                   typo_pen};
         return;
     }
     /* 同一个词可能既是纯声母边又是全拼边：覆盖数取大的 */
     if (exact_len > it->second.exact_len) it->second.exact_len = exact_len;
     if (mix_len > it->second.mix_len) it->second.mix_len = mix_len;
+    if (typo_pen > it->second.typo_pen) it->second.typo_pen = typo_pen;
     if (weight > it->second.weight) it->second.weight = weight;
 }
 
@@ -2261,6 +2271,73 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
         }
     }
 
+    /* 音节级模糊混打：用户把某段开头的一个完整音节打错了一个相邻键，
+       后面只打声母（mih = mi≈mo + h → 模糊；接 ss → 搜索）。
+       只枚举"完整音节前缀 + 纯声母后缀"的形态，且前缀必须是相邻键变体，
+       所以不会跟精确的全拼/简拼边重复，长全拼串（后缀含元音）也自然跳过。
+       每个候选按按键距离记惩罚，排序时仍优先显示更贴近键入的读法。
+       只在段尾之外启用：段尾的混打已由 CollectMixWordEdges 按原样精确处理
+       （fenghl → 风火轮，不能被 feng≈fang 的 防护林 顶掉）。 */
+    if (span >= 3 && pos + span < (int)in.size()) {
+        const std::string s = in.substr(pos, span);
+        for (int lp = 2; lp < span; ++lp) {
+            const std::string p = s.substr(0, (size_t)lp);
+            if (!IsWholeSyllable(p)) continue;
+            const std::string suffix = s.substr((size_t)lp);
+            bool suffix_ok = true;
+            for (char c : suffix) {
+                if (!std::strchr("bpmfdtnlgkhjqxrzcsyw", c)) {
+                    suffix_ok = false;
+                    break;
+                }
+            }
+            if (!suffix_ok) continue;
+
+            std::vector<std::pair<std::string, int>> alts;
+            NeighborSyllables(p, alts);
+            for (const auto& alt : alts) {
+                const std::string& t = alt.first;
+                /* 只改元音、不改声母：用户是把音节打错一个键（mi ≈ mo），
+                   m 这个首字母仍然可信。若连声母都换（mi → ni 你好），
+                   已经不是"缩写"而是另一个词的简拼，交给全拼纠正处理，
+                   否则高频词会靠词频把真正的缩写候选挤掉。 */
+                if (t[0] != p[0]) continue;
+                std::string key(1, t[0]);
+                key += suffix;
+                uint64_t off = 0;
+                if (!eng->abbrev.find(key, &off)) continue;
+                eng->abbrev.for_each(off,
+                    [&](const char* w, uint16_t wlen, float wt,
+                        const char* py, uint16_t pylen) {
+                        if (!py || (int)pylen <= (int)t.size()) return;
+                        if (std::memcmp(py, t.data(), t.size()) != 0) return;
+                        const std::string rest(py + t.size(),
+                                               (size_t)pylen - t.size());
+                        if (!CanSplitAll(rest)) return;
+                        std::vector<std::vector<std::string>> cuts;
+                        {
+                            std::vector<std::string> cur;
+                            EnumSplits(rest, 0, cur, &cuts, 8);
+                        }
+                        const std::string word(w, wlen);
+                        const int chars = Utf8CharCount(word);
+                        for (const auto& cut : cuts) {
+                            if ((int)cut.size() != (int)suffix.size()) continue;
+                            std::string ini;
+                            for (const auto& sy : cut) ini.push_back(sy[0]);
+                            if (ini != suffix) continue;
+                            if (chars != 1 + (int)suffix.size()) break;
+                            /* 用户把这一个音节完整打出来了（虽然按错一个键），
+                               计入混打覆盖；再按按键距离扣分。 */
+                            ConsiderInitWord(&merged, word, wt, chars, 0, lp,
+                                             -(float)alt.second * kInitTypoPen);
+                            break;
+                        }
+                    });
+            }
+        }
+    }
+
     /* 每条边只留权重最高的若干个，控制 beam 规模 */
     std::vector<InitEdge> vec;
     vec.reserve(merged.size());
@@ -2296,6 +2373,7 @@ float InitEdgeScore(const InitEdge& e) {
         uni += kInitExactBonus * (float)e.exact_len;
         uni += kInitMixBonus * (float)e.mix_len;
     }
+    uni += e.typo_pen;
     if (e.chars == 1) {
         uni -= kInitSinglePen;
         if (IsCliticChar(e.word)) uni -= kSentCliticPen;
@@ -2884,10 +2962,12 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = ime_query_correct(eng, input, 5, fx);
         for (int i = 0; i < n; ++i) push(fx[i]);
     }
-    /* 3) 声母整句：整串恰好被一个词吃完时由 core 直接置顶 */
+    /* 3) 声母整句：整串恰好被一个词吃完时由 core 直接置顶
+       缩写末尾是"歧义声母"（mihss 的 ss = 搜索/损失/上升…）时，正确的
+       短语未必是词频最高的那个，多取几条让人能选到（如「模糊搜索」）。 */
     if (letters) {
-        ImeCandidate ab[5];
-        const int n = ime_query_abbrev_sentence(eng, input, 5, ab);
+        ImeCandidate ab[8];
+        const int n = ime_query_abbrev_sentence(eng, input, 8, ab);
         for (int i = 0; i < n; ++i) push(ab[i]);
     }
     /* 4) 整句组句 */
