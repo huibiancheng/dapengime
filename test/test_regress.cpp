@@ -1208,6 +1208,17 @@ static void TestContextRank(const std::string& data, const std::string& dir) {
         Check(after[(size_t)i].weight < 20000.0f,
               "上下文加分不改写候选权重", std::to_string(after[(size_t)i].weight));
     }
+
+    /* 单字母预测：只敲一个字母时，按上文 bigram 预测带该声母的词。
+       此时 last_word=我，「m」应优先 们/没/吗，而不是纯词频的 模式。 */
+    {
+        auto m = Unified(eng.e, "m", 8);
+        Check(!m.empty(), "单字母 m 有候选", Dump(m, 8));
+        const int im = Find(m, "们");
+        const int ip = Find(m, "模式");
+        Check(im >= 0 && (ip < 0 || im < ip),
+              "单字母 m 按上文「我」优先 们 而非 模式", Dump(m, 8));
+    }
 }
 
 /* ------------------------------------------------------------------ */
