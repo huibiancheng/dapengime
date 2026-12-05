@@ -7,9 +7,6 @@ import android.media.MediaRecorder;
 import android.util.Log;
 
 import com.k2fsa.sherpa.onnx.FeatureConfig;
-import com.k2fsa.sherpa.onnx.OfflinePunctuation;
-import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig;
-import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig;
 import com.k2fsa.sherpa.onnx.OnlineModelConfig;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig;
@@ -37,11 +34,6 @@ public final class VoiceInput {
 
     private static final int SAMPLE_RATE = 16000;
     private static final String MODEL_DIR = "sherpa/";
-    /** 离线标点模型（可选，放在 assets/sherpa/punct/ 下） */
-    private static final String[] PUNCT_MODELS = {
-            MODEL_DIR + "punct/model.int8.onnx",
-            MODEL_DIR + "punct/model.onnx"
-    };
 
     private final Context context;
     /** 保护录音线程状态，不能和模型加载共用，否则主线程 start 会被加载卡住 */
@@ -50,8 +42,6 @@ public final class VoiceInput {
     private final Object modelLock = new Object();
 
     private OnlineRecognizer recognizer;
-    private OfflinePunctuation punctuator;
-    private boolean punctTried = false;
     private Thread worker;
     private volatile boolean stopRequested;
 
@@ -102,10 +92,6 @@ public final class VoiceInput {
                 recognizer.release();
                 recognizer = null;
             }
-            if (punctuator != null) {
-                punctuator.release();
-                punctuator = null;
-            }
         }
     }
 
@@ -151,36 +137,14 @@ public final class VoiceInput {
 
     /**
      * 给识别结果补标点。
-     * 识别模型本身不出标点，优先用 assets/sherpa/punct/ 下的离线标点模型
-     * （CT-Transformer）；模型不存在或加载失败时退化为句末补一个 。/？。
+     * 识别模型本身不出标点，且包内没有内置 CT-Transformer 标点模型（+75MB），
+     * 所以这里只做停顿断句 + 句末补标点，绝不尝试加载不存在的模型
+     * （sherpa 原生层遇到缺失模型会直接终止进程，导致识别完就上不了屏）。
      */
     private String punctuate(OnlineRecognizerResult res) {
         final String text = res.getText();
         if (text == null || text.isEmpty()) return text;
-        synchronized (modelLock) {
-            if (!punctTried) {
-                punctTried = true;
-                for (String path : PUNCT_MODELS) {
-                    try {
-                        OfflinePunctuationModelConfig mc =
-                                new OfflinePunctuationModelConfig(path, 2, false, "cpu");
-                        punctuator = new OfflinePunctuation(context.getAssets(),
-                                new OfflinePunctuationConfig(mc));
-                        break;
-                    } catch (Throwable ignored) {
-                        punctuator = null;
-                    }
-                }
-            }
-            if (punctuator != null) {
-                try {
-                    String r = punctuator.addPunctuation(text);
-                    if (r != null && !r.isEmpty()) return r;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        /* 没有标点模型时，用识别结果里每个字的结束时间做停顿断句：
+        /* 用识别结果里每个字的结束时间做停顿断句：
            这个中文模型一个 token 就是一个汉字，时间戳与字一一对应。 */
         String byPause = pausePunctuate(res);
         return byPause != null ? byPause : fallbackPunctuate(text);
