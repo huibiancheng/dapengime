@@ -191,7 +191,7 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
 
         /* 展开的多行候选：占住键盘原来的高度，选中后收起 */
-        expandGrid = new CandidateGrid(context, px(46), 4);
+        expandGrid = new CandidateGrid(context, px(46), 1);
         expandScroll = new ScrollView(context);
         expandScroll.setFillViewport(true);
         expandScroll.setBackgroundColor(Color.rgb(232, 235, 241));
@@ -307,7 +307,6 @@ public class KeyboardLayout extends LinearLayout {
             tv.setTextColor(Color.rgb(28, 30, 36));
             tv.setGravity(Gravity.CENTER);
             tv.setSingleLine(true);
-            tv.setEllipsize(TextUtils.TruncateAt.END);
             tv.setPadding(px(6), 0, px(6), 0);
             tv.setBackground(roundRect(Color.WHITE, px(8)));
             tv.setOnClickListener(v -> {
