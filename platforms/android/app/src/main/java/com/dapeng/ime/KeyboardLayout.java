@@ -191,7 +191,7 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
 
         /* 展开的多行候选：占住键盘原来的高度，选中后收起 */
-        expandGrid = new CandidateGrid(context, px(46), 1);
+        expandGrid = new CandidateGrid(context, px(46), 0);
         expandScroll = new ScrollView(context);
         expandScroll.setFillViewport(true);
         expandScroll.setBackgroundColor(Color.rgb(232, 235, 241));
@@ -314,7 +314,7 @@ public class KeyboardLayout extends LinearLayout {
                 listener.onCandidate(index);
             });
             ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
-                    LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+                    LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
             lp.setMargins(inset, inset, inset, inset);
             expandGrid.addView(tv, lp);
         }
@@ -735,7 +735,7 @@ public class KeyboardLayout extends LinearLayout {
 
     /** 展开候选：固定列数等宽网格，超出高度由外层 ScrollView 滚动 */
     private static class CandidateGrid extends ViewGroup {
-        private final int columns;
+        private final int columns;   /* <=0 表示流式：按候选宽度横向排、放不下换行 */
         private final int cellHeight;
 
         CandidateGrid(Context context, int cellHeight, int columns) {
@@ -747,25 +747,66 @@ public class KeyboardLayout extends LinearLayout {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int width = MeasureSpec.getSize(widthMeasureSpec);
-            int cellW = (width - getPaddingLeft() - getPaddingRight()) / columns;
-            for (int i = 0; i < getChildCount(); ++i) {
-                View child = getChildAt(i);
-                ViewGroup.MarginLayoutParams lp =
-                        (ViewGroup.MarginLayoutParams) child.getLayoutParams();
-                child.measure(MeasureSpec.makeMeasureSpec(
-                                Math.max(1, cellW - lp.leftMargin - lp.rightMargin),
-                                MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(
-                                Math.max(1, cellHeight - lp.topMargin - lp.bottomMargin),
-                                MeasureSpec.EXACTLY));
+            int avail = Math.max(1, width - getPaddingLeft() - getPaddingRight());
+            int h;
+            if (columns <= 0) {
+                int x = 0, rows = 1;
+                for (int i = 0; i < getChildCount(); ++i) {
+                    View child = getChildAt(i);
+                    ViewGroup.MarginLayoutParams lp =
+                            (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+                    child.measure(MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST),
+                            MeasureSpec.makeMeasureSpec(
+                                    Math.max(1, cellHeight - lp.topMargin - lp.bottomMargin),
+                                    MeasureSpec.EXACTLY));
+                    int cw = child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
+                    if (x > 0 && x + cw > avail) {
+                        rows++;
+                        x = 0;
+                    }
+                    x += cw;
+                }
+                h = rows * cellHeight + getPaddingTop() + getPaddingBottom();
+            } else {
+                int cellW = avail / columns;
+                for (int i = 0; i < getChildCount(); ++i) {
+                    View child = getChildAt(i);
+                    ViewGroup.MarginLayoutParams lp =
+                            (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+                    child.measure(MeasureSpec.makeMeasureSpec(
+                                    Math.max(1, cellW - lp.leftMargin - lp.rightMargin),
+                                    MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(
+                                    Math.max(1, cellHeight - lp.topMargin - lp.bottomMargin),
+                                    MeasureSpec.EXACTLY));
+                }
+                int rows = (getChildCount() + columns - 1) / columns;
+                h = rows * cellHeight + getPaddingTop() + getPaddingBottom();
             }
-            int rows = (getChildCount() + columns - 1) / columns;
-            int h = rows * cellHeight + getPaddingTop() + getPaddingBottom();
             setMeasuredDimension(width, resolveSize(h, heightMeasureSpec));
         }
 
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            if (columns <= 0) {
+                int avail = Math.max(1, getWidth() - getPaddingLeft() - getPaddingRight());
+                int x = getPaddingLeft(), y = getPaddingTop();
+                for (int i = 0; i < getChildCount(); ++i) {
+                    View child = getChildAt(i);
+                    ViewGroup.MarginLayoutParams lp =
+                            (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+                    int cw = child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
+                    if (x > getPaddingLeft() && x + cw > getPaddingLeft() + avail) {
+                        x = getPaddingLeft();
+                        y += cellHeight;
+                    }
+                    child.layout(x + lp.leftMargin, y + lp.topMargin,
+                            x + lp.leftMargin + child.getMeasuredWidth(),
+                            y + lp.topMargin + child.getMeasuredHeight());
+                    x += cw;
+                }
+                return;
+            }
             int cellW = (getWidth() - getPaddingLeft() - getPaddingRight()) / columns;
             for (int i = 0; i < getChildCount(); ++i) {
                 View child = getChildAt(i);
