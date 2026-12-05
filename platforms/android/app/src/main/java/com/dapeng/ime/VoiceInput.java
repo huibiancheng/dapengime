@@ -121,14 +121,25 @@ public final class VoiceInput {
             OnlineModelConfig model = new OnlineModelConfig();
             model.setTransducer(transducer);
             model.setTokens(MODEL_DIR + "tokens.txt");
-            model.setNumThreads(2);
+            int cores = Runtime.getRuntime().availableProcessors();
+            model.setNumThreads(Math.max(2, Math.min(4, cores)));
             model.setModelType("zipformer");
 
             OnlineRecognizerConfig config = new OnlineRecognizerConfig();
             config.setFeatConfig(feat);
             config.setModelConfig(model);
             config.setEnableEndpoint(false);   /* 按住说话，不靠端点检测断句 */
-            config.setDecodingMethod("greedy_search");
+            /* beam search 取代 greedy：同音字区分更准，且热词只在 modified_beam_search 下生效 */
+            config.setDecodingMethod("modified_beam_search");
+            config.setMaxActivePaths(4);
+            /* 热词偏置：只影响语音解码，不碰词库/拼音候选 */
+            try {
+                context.getAssets().open(MODEL_DIR + "hotwords.txt").close();
+                config.setHotwordsFile(MODEL_DIR + "hotwords.txt");
+                config.setHotwordsScore(1.5f);
+            } catch (java.io.IOException ignored) {
+                Log.w("DapengVoice", "没有 hotwords.txt，跳过热词偏置");
+            }
 
             recognizer = new OnlineRecognizer(context.getAssets(), config);
             return recognizer;
