@@ -109,11 +109,7 @@ public class DapengImeService extends InputMethodService
         }
         new Thread(this::initEngine, "ime-init").start();
         voice = new VoiceInput(this);
-        /* 后台预热语音模型，第一次长按空格就能直接说话 */
-        new Thread(() -> {
-            VoiceInput v = voice;
-            if (v != null) v.warmUp();
-        }, "voice-warmup").start();
+        /* 语音模型改为首次长按时才加载：避免模型初始化异常时连累键盘弹出 */
     }
 
     @Override
@@ -365,7 +361,7 @@ public class DapengImeService extends InputMethodService
         lastVoiceStreamMs = 0;
         final int session = ++voiceSession;
         if (keyboard != null) {
-            keyboard.setComposing("正在听…");
+            keyboard.setComposing("正在准备语音…");
             keyboard.setCandidates(Collections.emptyList());
         }
 
