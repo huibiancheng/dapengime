@@ -108,6 +108,29 @@ public class KeyboardLayout extends LinearLayout {
     private final Handler repeatHandler = new Handler(Looper.getMainLooper());
     private Runnable repeatRunnable;
 
+    /** 统一触摸分发用的按键表：view -> 行为 */
+    private static final class KeyAction {
+        final Runnable tap, longPress, longRelease;
+
+        KeyAction(Runnable tap, Runnable longPress, Runnable longRelease) {
+            this.tap = tap;
+            this.longPress = longPress;
+            this.longRelease = longRelease;
+        }
+    }
+
+    private final java.util.LinkedHashMap<View, KeyAction> keyActions = new java.util.LinkedHashMap<>();
+    private View activeKey;
+    private boolean capturing, longFired;
+    private float downRawX, downRawY;
+    private final Runnable longFire = () -> {
+        longFired = true;
+        if (activeKey != null) {
+            KeyAction a = keyActions.get(activeKey);
+            if (a != null && a.longPress != null) a.longPress.run();
+        }
+    };
+
     public KeyboardLayout(Context context, Listener listener) {
         super(context);
         this.listener = listener;
@@ -183,6 +206,7 @@ public class KeyboardLayout extends LinearLayout {
     /** 按当前页重建按键区（字母 / 符号 / 数字） */
     private void buildKeys() {
         keyArea.removeAllViews();
+        keyActions.clear();
         letterViews.clear();
         shiftKey = null;
         if (page == PAGE_SYMBOLS) {
@@ -525,62 +549,109 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     /**
-     * 按键触控：按下立即反馈，抬起触发；手指在 14dp 内滑动不算取消。
-     * longRelease 只在长按已经触发过的情况下、抬起/取消时回调（空格按住说话用）。
+     * 按键行为登记：真正的触摸由键盘统一分发（见 dispatchTouchEvent），
+     * 按“抬起位置/最近键”决定上屏键，而不是按按下位置。
      */
     private void bindKey(View v, Runnable tap, Runnable longPress, Runnable longRelease) {
-        final float slop = px(14);
+        keyActions.put(v, new KeyAction(tap, longPress, longRelease));
         /* 无障碍 / 键盘导航：走 performClick */
         v.setOnClickListener(view -> tap.run());
-        v.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
-            boolean active, longFired;
-            final Runnable fire = () -> {
-                longFired = true;
-                if (longPress != null) longPress.run();
-            };
+        v.setOnTouchListener(null);
+    }
 
-            @Override
-            public boolean onTouch(View view, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = e.getX();
-                        downY = e.getY();
-                        active = true;
-                        longFired = false;
-                        view.setPressed(true);
-                        if (longPress != null) repeatHandler.postDelayed(fire, 380);
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        if (active && (Math.abs(e.getX() - downX) > slop
-                                || Math.abs(e.getY() - downY) > slop)) {
-                            active = false;
-                            view.setPressed(false);
-                            repeatHandler.removeCallbacks(fire);
-                        }
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        repeatHandler.removeCallbacks(fire);
-                        view.setPressed(false);
-                        if (longFired) {
-                            if (longRelease != null) longRelease.run();
-                        } else if (active) {
-                            tap.run();
-                        }
-                        active = false;
-                        longFired = false;
-                        return true;
-                    case MotionEvent.ACTION_CANCEL:
-                        repeatHandler.removeCallbacks(fire);
-                        view.setPressed(false);
-                        if (longFired && longRelease != null) longRelease.run();
-                        active = false;
-                        longFired = false;
-                        return true;
-                }
-                return false;
+    /** 找到触摸点命中（或最近）的已登记按键；margin 用于滑动时的容差 */
+    private View hitTest(float rawX, float rawY, float margin) {
+        View best = null;
+        double bestDist = Double.MAX_VALUE;
+        int[] loc = new int[2];
+        for (View v : keyActions.keySet()) {
+            if (!v.isShown()) continue;
+            v.getLocationOnScreen(loc);
+            int l = loc[0], t = loc[1], r = l + v.getWidth(), b = t + v.getHeight();
+            if (rawX < l - margin || rawX > r + margin
+                    || rawY < t - margin || rawY > b + margin) continue;
+            float cx = l + v.getWidth() / 2f, cy = t + v.getHeight() / 2f;
+            double d = (rawX - cx) * (rawX - cx) + (rawY - cy) * (rawY - cy);
+            if (d < bestDist) {
+                bestDist = d;
+                best = v;
             }
-        });
+        }
+        return best;
+    }
+
+    /**
+     * 键盘级触摸分发：按下/滑动按最近键高亮，抬起按最后所在的键上屏。
+     * 长按（字母标点、空格语音）与长按释放保持原有语义；
+     * 退格、候选等未登记的视图仍走默认分发。
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        final int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            View k = hitTest(ev.getRawX(), ev.getRawY(), 0);
+            if (k == null) {
+                capturing = false;
+                return super.dispatchTouchEvent(ev);
+            }
+            capturing = true;
+            activeKey = k;
+            downRawX = ev.getRawX();
+            downRawY = ev.getRawY();
+            longFired = false;
+            repeatHandler.removeCallbacks(longFire);
+            k.setPressed(true);
+            KeyAction a = keyActions.get(k);
+            if (a != null && a.longPress != null) repeatHandler.postDelayed(longFire, 380);
+            return true;
+        }
+        if (!capturing) return super.dispatchTouchEvent(ev);
+
+        switch (action) {
+            case MotionEvent.ACTION_MOVE: {
+                View k = hitTest(ev.getRawX(), ev.getRawY(), px(5));
+                if (k != null && k != activeKey) {
+                    if (activeKey != null) activeKey.setPressed(false);
+                    activeKey = k;
+                    k.setPressed(true);
+                }
+                double dx = ev.getRawX() - downRawX, dy = ev.getRawY() - downRawY;
+                if (!longFired && dx * dx + dy * dy > (double) px(14) * px(14)) {
+                    repeatHandler.removeCallbacks(longFire);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                repeatHandler.removeCallbacks(longFire);
+                View k = activeKey;
+                KeyAction a = k == null ? null : keyActions.get(k);
+                if (k != null) k.setPressed(false);
+                boolean fired = longFired;
+                activeKey = null;
+                capturing = false;
+                longFired = false;
+                if (fired) {
+                    if (a != null && a.longRelease != null) a.longRelease.run();
+                } else if (a != null && a.tap != null) {
+                    a.tap.run();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL: {
+                repeatHandler.removeCallbacks(longFire);
+                View k = activeKey;
+                KeyAction a = k == null ? null : keyActions.get(k);
+                if (k != null) k.setPressed(false);
+                boolean fired = longFired;
+                activeKey = null;
+                capturing = false;
+                longFired = false;
+                if (fired && a != null && a.longRelease != null) a.longRelease.run();
+                return true;
+            }
+            default:
+                return true;
+        }
     }
 
     /** 给主键套一个带左上角小字的容器（数字 / 符号角标）；热区仍是整格 */
@@ -607,6 +678,7 @@ public class KeyboardLayout extends LinearLayout {
     /** 按住立即触发并连续触发，抬起停止（退格用） */
     private TextView makeRepeatKey(String label, float weight, Runnable action) {
         TextView tv = makeFuncKey(label, weight, action);
+        keyActions.remove(tv);   /* 退格按下即重复，走自己的监听，不参与统一分发 */
         tv.setOnClickListener(null);
         tv.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
