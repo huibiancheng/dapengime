@@ -108,32 +108,52 @@ public final class VoiceInput {
     private OnlineRecognizer recognizer() {
         synchronized (modelLock) {
             if (recognizer != null) return recognizer;
+            writeInitState("start");
 
-            FeatureConfig feat = new FeatureConfig();
-            feat.setSampleRate(SAMPLE_RATE);
-            feat.setFeatureDim(80);
+            try {
+                FeatureConfig feat = new FeatureConfig();
+                feat.setSampleRate(SAMPLE_RATE);
+                feat.setFeatureDim(80);
 
-            OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
-            transducer.setEncoder(MODEL_DIR + "encoder-epoch-99-avg-1.int8.onnx");
-            transducer.setDecoder(MODEL_DIR + "decoder-epoch-99-avg-1.onnx");
-            transducer.setJoiner(MODEL_DIR + "joiner-epoch-99-avg-1.int8.onnx");
+                OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
+                transducer.setEncoder(MODEL_DIR + "encoder-epoch-99-avg-1.int8.onnx");
+                transducer.setDecoder(MODEL_DIR + "decoder-epoch-99-avg-1.onnx");
+                transducer.setJoiner(MODEL_DIR + "joiner-epoch-99-avg-1.int8.onnx");
 
-            OnlineModelConfig model = new OnlineModelConfig();
-            model.setTransducer(transducer);
-            model.setTokens(MODEL_DIR + "tokens.txt");
-            model.setNumThreads(2);
-            model.setModelType("zipformer");
+                OnlineModelConfig model = new OnlineModelConfig();
+                model.setTransducer(transducer);
+                model.setTokens(MODEL_DIR + "tokens.txt");
+                model.setNumThreads(2);
+                model.setModelType("zipformer");
 
-            OnlineRecognizerConfig config = new OnlineRecognizerConfig();
-            config.setFeatConfig(feat);
-            config.setModelConfig(model);
-            config.setEnableEndpoint(false);   /* 按住说话，不靠端点检测断句 */
-            /* 回滚到 greedy：modified_beam_search + 热词在部分机型/newFromAsset 下会让
-               native 直接终止进程，导致键盘反复弹出关闭。先在可用性上兜住。 */
-            config.setDecodingMethod("greedy_search");
+                OnlineRecognizerConfig config = new OnlineRecognizerConfig();
+                config.setFeatConfig(feat);
+                config.setModelConfig(model);
+                config.setEnableEndpoint(false);   /* 按住说话，不靠端点检测断句 */
+                /* 回滚到 greedy：modified_beam_search + 热词在部分机型/newFromAsset 下会让
+                   native 直接终止进程，导致键盘反复弹出关闭。先在可用性上兜住。 */
+                config.setDecodingMethod("greedy_search");
 
-            recognizer = new OnlineRecognizer(context.getAssets(), config);
-            return recognizer;
+                OnlineRecognizer r = new OnlineRecognizer(context.getAssets(), config);
+                recognizer = r;
+                writeInitState(r != null ? "ok" : "null");
+                return r;
+            } catch (Throwable t) {
+                writeInitState("fail:" + t);
+                Log.e("DapengVoice", "语音识别器初始化失败", t);
+                return null;
+            }
+        }
+    }
+
+    /** 初始化面包屑：原生层若直接杀进程，下次启动能看到 start 没收尾 */
+    private void writeInitState(String s) {
+        try {
+            java.io.File f = new java.io.File(context.getFilesDir(), "voice_init.state");
+            java.io.FileOutputStream out = new java.io.FileOutputStream(f, false);
+            out.write(s.getBytes("UTF-8"));
+            out.close();
+        } catch (Throwable ignored) {
         }
     }
 
