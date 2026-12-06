@@ -22,6 +22,11 @@ apps/settings/build/
 apps/settings/.dart_tool/
 
 # Android 构建产物
+# 安装包不进仓库：apk 单个 30-75MB，历史上堆了 20 个共 1.3GB，
+# 每次 fetch 都要重下（已用 git filter-repo 从历史中清除）。
+# 发版请走 GitHub Release 附件，不要 commit 进来。
+*.apk
+*.aab
 platforms/android/.gradle/
 platforms/android/.idea/
 platforms/android/local.properties
