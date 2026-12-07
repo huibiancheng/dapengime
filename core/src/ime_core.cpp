@@ -3029,6 +3029,7 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
     };
 
     std::unordered_map<std::string, float> merged;
+    std::unordered_set<std::string> user_words;
     /* 1) 整串恰好是（混拼的）一个词 */
     {
         std::vector<std::pair<std::string, float>> whole;
@@ -3038,6 +3039,33 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
             if (it == merged.end() || w.second > it->second) merged[w.first] = w.second;
         }
     }
+    /* 用户词库：混拼同样要能命中用户学过的短语。
+       学习时词组按“规范声母键”存（打包上传 存在 dbsc 下），
+       所以除了原串，还要用折出的简拼键去查。 */
+    {
+        std::vector<std::string> ukeys;
+        ukeys.push_back(in);
+        for (const auto& cut : cuts) {
+            std::string uk;
+            uk.reserve(cut.size() + rest.size());
+            for (const auto& s2 : cut) uk.push_back(s2[0]);
+            uk += rest;
+            ukeys.push_back(std::move(uk));
+        }
+        for (const auto& uk : ukeys) {
+            std::vector<ime::UserHit> uh;
+            eng->user.Exact(uk, uh);
+            for (const auto& h : uh) {
+                /* 学习端存的本来就是声母键（dbsc），用 Query 的完整拼音校验会误杀 */
+                if (!WordFitsPinyinLearn(uk, h.word)) continue;
+                float w = user_boost(h.count);
+                user_words.insert(h.word);
+                auto it = merged.find(h.word);
+                if (it == merged.end() || w > it->second) merged[h.word] = w;
+            }
+        }
+    }
+
     /* 2) 多词组合：枚举词边界。前一个词可以用混拼（全拼 + 末尾声母），
        后面按声母解码。dabsc = 打包(da|b) + 上传(s|c)。
        只取首词段长 <=4（即常见两字词），避免把 damoxng 这类错拼拆成
@@ -3078,8 +3106,8 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
         std::memcpy(out[i].word, vec[i].first.data(), len);
         out[i].word[len] = '\0';
         out[i].weight = vec[i].second;
-        out[i].is_user = 0;
-        /* 混拼一次吃掉整个输入：fenghl 选"风火轮"后没有剩余字母可继续拼 */
+        out[i].is_user = user_words.count(vec[i].first) ? 1 : 0;
+        /* 混拼一次吃掉整个输入：fenghl 选“风火轮”后没有剩余字母可继续拼 */
         out[i].pinyin_len = (int)in.size();
     }
     return n;
@@ -3107,6 +3135,19 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         if (!seen.insert(c.word).second) return;
         merged.push_back(c);
     };
+
+    /* 混拼用户词置顶：dbsc→打包上传 这类学过的短语，不能等到第 6 步兜底
+       才出现。混拼只算一次，下面第 6 步复用。 */
+    ImeCandidate mx[32];
+    int mx_n = 0;
+    bool mx_ready = false;
+    if (letters && in_letters >= 3) {
+        mx_n = ime_query_mix(eng, input, 32, mx);
+        mx_ready = true;
+        for (int i = 0; i < mx_n && (int)merged.size() < max_results; ++i) {
+            if (mx[i].is_user) push(mx[i]);
+        }
+    }
 
     /* 单字母预测：只敲一个字母时，用上文 bigram/搭配预测带这个声母的词。
        以前这里所有路径都返回 0（"m" 不是一个完整音节，切不出词）。
@@ -3371,9 +3412,11 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     }
     /* 6) 混拼兜底（前缀全拼 + 后缀声母） */
     if (letters) {
-        ImeCandidate mx[32];
-        const int n = ime_query_mix(eng, input, 32, mx);
-        for (int i = 0; i < n; ++i) push(mx[i]);
+        if (!mx_ready) {
+            mx_n = ime_query_mix(eng, input, 32, mx);
+            mx_ready = true;
+        }
+        for (int i = 0; i < mx_n; ++i) push(mx[i]);
     }
 
     /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1→2→3 的
