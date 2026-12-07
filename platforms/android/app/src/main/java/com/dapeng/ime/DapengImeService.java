@@ -15,6 +15,8 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.widget.Toast;
 
@@ -76,6 +78,10 @@ public class DapengImeService extends InputMethodService
 
     private KeyboardLayout keyboard;
     private final StringBuilder buffer = new StringBuilder();
+    /** 光标在 buffer 里的插入位置（0..length）：退格删光标前、字母插光标处 */
+    private int composingCursor = 0;
+    /** composing 区域在输入框里的绝对起点；-1 表示未知（会重新查询） */
+    private int composingStartAbs = -1;
     /** 当前展示在候选栏里的剪贴板文本（完整内容；显示时会截断） */
     private String pendingClip = "";
     /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
@@ -127,6 +133,7 @@ public class DapengImeService extends InputMethodService
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         buffer.setLength(0);
+        composingCursor = 0;
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
@@ -138,9 +145,47 @@ public class DapengImeService extends InputMethodService
         super.onFinishInput();
         cancelVoice();
         buffer.setLength(0);
+        composingCursor = 0;
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
+    }
+
+    /**
+     * 输入框里 composing 区域的光标位置变化：用户在拼音中间点了一下，
+     * 把光标索引同步到 buffer，后续插入/删除都按这个位置来。
+     */
+    @Override
+    public void onUpdateSelection(int oldSelStart, int oldSelEnd,
+                                  int newSelStart, int newSelEnd,
+                                  int candidatesStart, int candidatesEnd) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
+                candidatesStart, candidatesEnd);
+        if (buffer.length() == 0) {
+            composingCursor = 0;
+            composingStartAbs = -1;
+            return;
+        }
+        int start = candidatesStart;
+        int end = candidatesEnd;
+        if (start < 0 || end < start) {
+            /* 有的宿主不上报 composing 区域：用缓存的绝对起点推算；
+               光标已经跑到拼音外面则说明 composing 被宿主定型了，清空缓冲 */
+            if (composingStartAbs < 0) return;
+            start = composingStartAbs;
+            end = composingStartAbs + buffer.length();
+            if (newSelStart < start || newSelStart > end) {
+                buffer.setLength(0);
+                composingCursor = 0;
+                composingStartAbs = -1;
+                candidates = Collections.emptyList();
+                refresh();
+                return;
+            }
+        }
+        composingStartAbs = start;
+        composingCursor = Math.max(0,
+                Math.min(newSelStart - start, buffer.length()));
     }
 
     @Override
@@ -248,7 +293,10 @@ public class DapengImeService extends InputMethodService
             }
             return;
         }
-        buffer.append(out);
+        if (composingCursor < 0) composingCursor = 0;
+        if (composingCursor > buffer.length()) composingCursor = buffer.length();
+        buffer.insert(composingCursor, out);
+        composingCursor++;
         if (shiftOneShot) {
             shiftOneShot = false;
             updateShiftUi();
@@ -291,7 +339,15 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onBackspace() {
         if (buffer.length() > 0) {
-            buffer.deleteCharAt(buffer.length() - 1);
+            if (composingCursor > 0) {
+                buffer.deleteCharAt(composingCursor - 1);
+                composingCursor--;
+            } else {
+                /* 光标已在拼音最前面：删输入框里 composing 前的一个字符 */
+                InputConnection ic = getCurrentInputConnection();
+                if (ic != null) ic.deleteSurroundingText(1, 0);
+                composingStartAbs = -1;   /* composing 起点左移，旧坐标作废 */
+            }
             refresh();
             return;
         }
@@ -496,6 +552,8 @@ public class DapengImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
 
         if (buffer.length() == 0) {
+            composingCursor = 0;
+            composingStartAbs = -1;
             /* 没开始打字时，候选栏直接给剪贴板内容（粘贴过的同一内容不再出现） */
             pendingClip = currentClipCandidate();
             candidates = pendingClip.isEmpty()
@@ -507,7 +565,14 @@ public class DapengImeService extends InputMethodService
                 ic.finishComposingText();
             }
         } else {
-            if (ic != null) ic.setComposingText(buffer.toString(), 1);
+            if (composingCursor > buffer.length()) composingCursor = buffer.length();
+            if (composingCursor < 0) composingCursor = 0;
+            if (ic != null) {
+                /* setComposingText 只能把光标放到 composing 末尾（newCursorPosition=1），
+                   光标在中间时再单独 setSelection 放回去 */
+                ic.setComposingText(buffer.toString(), 1);
+                restoreComposingCursor(ic);
+            }
             ImeEngine e = engine;
             String query = buffer.toString().toLowerCase(Locale.ROOT);
             candidates = e == null
@@ -529,6 +594,26 @@ public class DapengImeService extends InputMethodService
             keyboard.setCandidates(candidates,
                     buffer.length() == 0 && !pendingClip.isEmpty());
         }
+    }
+
+    /**
+     * 把输入框光标放回 buffer 中间的光标处。
+     * setComposingText 结束时光标已在 composing 末尾，用它减去 buffer 长度即可
+     * 推算 composing 的绝对起点；起点已知时直接算，省一次跨进程查询。
+     */
+    private void restoreComposingCursor(InputConnection ic) {
+        int len = buffer.length();
+        if (composingCursor >= len) return;
+        int start = composingStartAbs;
+        if (start < 0) {
+            ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+            if (et == null || et.selectionStart < 0) return;
+            start = et.startOffset + et.selectionStart - len;
+            composingStartAbs = start;
+        }
+        int pos = start + composingCursor;
+        if (pos < 0) return;
+        ic.setSelection(pos, pos);
     }
 
     /** 统一入口：合并顺序由 core 决定，外壳不再各写一套策略 */
@@ -578,6 +663,8 @@ public class DapengImeService extends InputMethodService
         if (ic != null) ic.commitText(cand.word, 1);
 
         buffer.delete(0, consume);
+        composingCursor = Math.max(0, composingCursor - consume);
+        composingStartAbs = -1;   /* 前缀已上屏，composing 起点右移，旧坐标作废 */
         candidates = Collections.emptyList();
 
         if (buffer.length() > 0) {
@@ -600,6 +687,8 @@ public class DapengImeService extends InputMethodService
             ic.commitText(buffer.toString(), 1);
         }
         buffer.setLength(0);
+        composingCursor = 0;
+        composingStartAbs = -1;
         candidates = Collections.emptyList();
         if (ic != null) {
             ic.setComposingText("", 1);
