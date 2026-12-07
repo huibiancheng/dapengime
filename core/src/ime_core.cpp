@@ -809,9 +809,12 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
         std::vector<ime::UserHit> uh;
         eng->user.Exact(key, uh);
         for (const auto& h : uh) {
-            float w = user_boost(h.count);
             int chars = 0;
             for (unsigned char c : h.word) if ((c & 0xC0) != 0x80) ++chars;
+            /* 单字不是"缩写"（一个音节就是它自己）。老库里的
+               bj→兵 这类误学条目不能在这里被当成 2 字母简拼命中。 */
+            if (chars == 1) continue;
+            float w = user_boost(h.count);
             auto it = merged.find(h.word);
             if (it == merged.end() || w > it->second.weight) {
                 merged[h.word] = Merged{ w, 1, chars };
@@ -1839,7 +1842,11 @@ static bool CjkCharCount(const std::string& word, int* chars) {
 static bool WordFitsPinyinQuery(const std::string& py, const std::string& word) {
     int chars = 0;
     if (!CjkCharCount(word, &chars)) return true;
-    if (chars <= 1) return true;
+    /* 单字条目的键必须是完整性音节：一个字的拼音只有一个音节。
+       老版本/误选会把「bj → 兵」这种跨键位的垃圾写进用户库，
+       放行的话 bj 的整词路径会把「兵」当成吃掉 2 个字母的整词顶到第一，
+       压过真正的 北京。 */
+    if (chars <= 1) return IsWholeSyllable(py);
     const int syl = MaxSyllableCount(py);
     if (syl < 0) return false;
     return chars <= syl;
@@ -1850,7 +1857,9 @@ static bool WordFitsPinyinQuery(const std::string& py, const std::string& word) 
 static bool WordFitsPinyinLearn(const std::string& py, const std::string& word) {
     int chars = 0;
     if (!CjkCharCount(word, &chars)) return true;
-    if (chars <= 1) return true;
+    /* 单字只能按自己的完整拼音学（bing → 兵）；bj 这类缩写键不是兵的拼音，
+       学进去只会变成整词置顶的垃圾条目。多字词的缩写键不受这条限制。 */
+    if (chars <= 1) return IsWholeSyllable(py);
     const int syl = MaxSyllableCount(py);
     if (syl < 0) return py.size() >= (size_t)chars;   /* 缩写键至少要有这么多字母 */
     return chars <= syl;
@@ -2876,7 +2885,8 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                         }
                     }
                 }
-            } else if (chars == 1 && key.size() >= 2) {
+            } else if (chars == 1 && key.size() >= 2 &&
+                       WordFitsPinyinLearn(key, target)) {
                 eng->user.Add(key, target, delta);
             }
 
