@@ -18,6 +18,7 @@ namespace dapeng {
 class State : public fcitx::InputContextProperty {
 public:
     std::string buffer;                   /* 当前拼音串 */
+    int cursor = 0;                       /* 光标在 buffer 中的位置：退格删前、字母插入 */
     std::vector<ImeCandidate> candidates; /* 整串候选（未分页） */
     int page = 0;                         /* 当前页，从 0 开始 */
     bool dqOpen = false;                  /* 双引号交替 */
