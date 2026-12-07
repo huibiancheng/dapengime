@@ -899,6 +899,17 @@ static void TestUserWordNotAbbrev(const std::string& data, const std::string& di
     Check(!v.empty() && First(v) == "理想国",
           "lixg 首位=理想国（用户词 li→里 不干扰）", Dump(v, 3));
     Check(Find(v, "里效果") < 0, "lixg 不含 里效果", Dump(v, 3));
+
+    /* 单字只能按自己的完整拼音学；bj 不是兵的拼音，不能写成整词条目，
+       否则下次打 bj 会把「兵」当成吃掉两个字母的整词顶掉「北京」。 */
+    ime_learn(eng.e, "bj", "兵", 1.0f);
+    auto u = Unified(eng.e, "bj");
+    Check(First(u) == "北京", "误学 bj→兵 不生效，bj 首位=北京", Dump(u, 5));
+    Check(Find(u, "兵") < 0, "bj 不含 兵", Dump(u, 5));
+
+    ime_learn(eng.e, "bing", "兵", 1.0f);
+    auto b = Exact(eng.e, "bing");
+    Check(Find(b, "兵") >= 0, "bing→兵 正常学词", Dump(b, 5));
 }
 
 /* ------------------------------------------------------------------ */
@@ -914,6 +925,8 @@ static void TestLegacyFilter(const std::string& data, const std::string& dir) {
         f << "neng\t能能用\t1\n";
         f << "weishenm\t未什么\t1\n";
         f << "zenm\t怎么\t1\n";
+        /* 误选单字留下的垃圾缩写键：bj 不是兵的拼音 */
+        f << "bj\t兵\t1\n";
     }
     std::remove((dir + "/user_legacy.dat").c_str());
 
@@ -931,6 +944,11 @@ static void TestLegacyFilter(const std::string& data, const std::string& dir) {
     /* 截断键：词典本身有 zenm→怎么，过滤用户库那条不影响功能 */
     auto c = Phrase(eng.e, "zenm");
     Check(Find(c, "怎么") >= 0, "zenm 仍出 怎么（词典自带）", Dump(c));
+
+    /* 单字误学条目（bj→兵）不能冒充整词把「北京」挤出第一 */
+    auto d = Unified(eng.e, "bj");
+    Check(First(d) == "北京", "旧库 bj→兵 被过滤，bj 首位=北京", Dump(d, 5));
+    Check(Find(d, "兵") < 0, "旧库 bj→兵 不出 兵", Dump(d, 5));
 }
 
 /* ------------------------------------------------------------------ */
