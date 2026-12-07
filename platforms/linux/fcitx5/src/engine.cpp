@@ -52,6 +52,7 @@ inline bool hasCtrlOrAlt(const fcitx::Key &key) {
 
 void State::clear() {
     buffer.clear();
+    cursor = 0;
     candidates.clear();
     page = 0;
 }
@@ -133,6 +134,7 @@ bool Engine::handleStart(fcitx::InputContext *ic, State *st,
     /* 拼音打头 */
     if (isLetter(sym)) {
         st->buffer.assign(1, letterOf(sym));
+        st->cursor = 1;
         st->page = 0;
         refresh(ic, st);
         return true;
@@ -154,9 +156,14 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
     const fcitx::KeySym sym = key.sym();
     const int ps = pageSize();
 
-    /* 继续打字母 */
+    /* 继续打字母：插到光标处（←/→ 可以把光标移进拼音中间） */
     if (isLetter(sym)) {
-        st->buffer.push_back(letterOf(sym));
+        if (st->cursor < 0) st->cursor = 0;
+        if (st->cursor > static_cast<int>(st->buffer.size())) {
+            st->cursor = static_cast<int>(st->buffer.size());
+        }
+        st->buffer.insert(st->buffer.begin() + st->cursor, letterOf(sym));
+        ++st->cursor;
         st->page = 0;
         refresh(ic, st);
         return true;
@@ -164,7 +171,13 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
 
     if (sym == FcitxKey_BackSpace) {
         if (!st->buffer.empty()) {
-            st->buffer.pop_back();
+            if (st->cursor > 0) {
+                st->buffer.erase(st->cursor - 1, 1);
+                --st->cursor;
+            } else {
+                /* 光标已在拼音最前面：不再动后面的字母 */
+                return true;
+            }
         }
         st->page = 0;
         if (st->buffer.empty()) {
@@ -218,6 +231,23 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
         neutral && ime_config_has_key(config_.page_prev_keys, neutral);
     const bool nextByCfg =
         neutral && ime_config_has_key(config_.page_next_keys, neutral);
+
+    /* 光标在拼音里左右移动（和 fcitx5-pinyin 一致）：←/→ 没有被配成翻页键时生效 */
+    if (sym == FcitxKey_Left && !prevByCfg) {
+        if (st->cursor > 0) {
+            --st->cursor;
+            refresh(ic, st);
+        }
+        return true;
+    }
+    if (sym == FcitxKey_Right && !nextByCfg) {
+        if (st->cursor < static_cast<int>(st->buffer.size())) {
+            ++st->cursor;
+            refresh(ic, st);
+        }
+        return true;
+    }
+
     if (sym == FcitxKey_Page_Up || prevByCfg) {
         if (st->page > 0) {
             --st->page;
@@ -269,6 +299,14 @@ void Engine::refresh(fcitx::InputContext *ic, State *st) {
 
     fcitx::Text preedit;
     preedit.append(st->buffer);
+    /* 预编辑栏光标跟着 buffer 光标走：用户点/←→ 到中间后插入删除都在那里 */
+    int cur = st->cursor;
+    if (cur < 0) cur = 0;
+    if (cur > static_cast<int>(st->buffer.size())) {
+        cur = static_cast<int>(st->buffer.size());
+    }
+    st->cursor = cur;
+    preedit.setCursor(cur);
     ic->inputPanel().setPreedit(preedit);
     ic->inputPanel().setClientPreedit(preedit);
 
@@ -325,6 +363,11 @@ void Engine::commitCandidate(fcitx::InputContext *ic, State *st, int index) {
     ic->commitString(cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));
+    /* 被吃掉的段在光标前面时，光标跟着往前挪 */
+    st->cursor = st->cursor > consume ? st->cursor - consume : 0;
+    if (st->cursor > static_cast<int>(st->buffer.size())) {
+        st->cursor = static_cast<int>(st->buffer.size());
+    }
     st->page = 0;
     st->candidates.clear();
 

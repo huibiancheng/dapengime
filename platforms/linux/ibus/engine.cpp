@@ -108,6 +108,7 @@ typedef struct _DapengEngineClass {
 
 struct EngineState {
     std::string buffer;
+    int cursor = 0;        /* 光标在 buffer 中的位置：退格删前、字母插光标处 */
     std::vector<ImeCandidate> cands;
     int page = 0;
     bool emoji = false;   /* ":" 触发的表情检索模式 */
@@ -137,10 +138,16 @@ void refresh(DapengEngine *self) {
     EngineState *st = self->state;
 
     if (st->buffer.empty()) {
+        st->cursor = 0;
         st->cands.clear();
         st->page = 0;
         hideAll(engine);
         return;
+    }
+
+    if (st->cursor < 0) st->cursor = 0;
+    if (st->cursor > static_cast<int>(st->buffer.size())) {
+        st->cursor = static_cast<int>(st->buffer.size());
     }
 
     st->cands.resize(kMaxCandidates);
@@ -202,9 +209,12 @@ void refresh(DapengEngine *self) {
     }
 
     const std::string preedit = st->emoji ? "：" + st->buffer : st->buffer;
+    /* 预编辑栏光标：表情模式恒在末尾（"：" 占 1 个字符） */
+    const guint preedit_cursor =
+        st->emoji ? static_cast<guint>(g_utf8_strlen(preedit.c_str(), -1))
+                  : static_cast<guint>(st->cursor);
     ibus_engine_update_preedit_text(
-        engine, ibus_text_new_from_string(preedit.c_str()),
-        static_cast<guint>(g_utf8_strlen(preedit.c_str(), -1)), TRUE);
+        engine, ibus_text_new_from_string(preedit.c_str()), preedit_cursor, TRUE);
 
     IBusLookupTable *table = ibus_lookup_table_new(kPageSize, 0, TRUE, FALSE);
     for (int i = 0; i < n; ++i) {
@@ -258,6 +268,11 @@ void commitCandidate(DapengEngine *self, int index) {
     commitText(engine, cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));
+    /* 被吃掉的段在光标前面时，光标跟着往前挪 */
+    st->cursor = st->cursor > consume ? st->cursor - consume : 0;
+    if (st->cursor > static_cast<int>(st->buffer.size())) {
+        st->cursor = static_cast<int>(st->buffer.size());
+    }
     st->page = 0;
     if (st->buffer.empty()) {
         st->emoji = false;
@@ -273,6 +288,7 @@ void commitRaw(DapengEngine *self) {
     EngineState *st = self->state;
     commitText(engine, st->buffer);
     st->buffer.clear();
+    st->cursor = 0;
     st->cands.clear();
     st->page = 0;
     hideAll(engine);
@@ -410,7 +426,13 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         k = k - 'A' + 'a';
     }
     if (k >= 'a' && k <= 'z') {
-        st->buffer.push_back(static_cast<char>(k));
+        if (st->cursor < 0) st->cursor = 0;
+        if (st->cursor > static_cast<int>(st->buffer.size())) {
+            st->cursor = static_cast<int>(st->buffer.size());
+        }
+        st->buffer.insert(st->buffer.begin() + st->cursor,
+                          static_cast<char>(k));
+        ++st->cursor;
         st->page = 0;
         refresh(self);
         return TRUE;
@@ -422,7 +444,13 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
 
     switch (keyval) {
     case IBUS_KEY_BackSpace:
-        st->buffer.pop_back();
+        if (st->cursor > 0) {
+            st->buffer.erase(st->cursor - 1, 1);
+            --st->cursor;
+        } else {
+            /* 光标已在拼音最前面：不再动后面的字母 */
+            return TRUE;
+        }
         st->page = 0;
         if (st->buffer.empty()) {
             st->cands.clear();
@@ -444,19 +472,18 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         return TRUE;
     case IBUS_KEY_Escape:
         st->buffer.clear();
+        st->cursor = 0;
         st->cands.clear();
         st->page = 0;
         hideAll(engine);
         return TRUE;
     case IBUS_KEY_Page_Up:
-    case IBUS_KEY_Left:
         if (st->page > 0) {
             --st->page;
             refresh(self);
         }
         return TRUE;
-    case IBUS_KEY_Page_Down:
-    case IBUS_KEY_Right: {
+    case IBUS_KEY_Page_Down: {
         const int pages =
             std::max(1, (static_cast<int>(st->cands.size()) + kPageSize - 1) /
                             kPageSize);
@@ -466,6 +493,19 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         }
         return TRUE;
     }
+    /* ←/→ 在拼音里挪光标（和主流 IME 一致），翻页交给 PageUp/PageDown */
+    case IBUS_KEY_Left:
+        if (st->cursor > 0) {
+            --st->cursor;
+            refresh(self);
+        }
+        return TRUE;
+    case IBUS_KEY_Right:
+        if (st->cursor < static_cast<int>(st->buffer.size())) {
+            ++st->cursor;
+            refresh(self);
+        }
+        return TRUE;
     default:
         break;
     }
@@ -510,6 +550,7 @@ void onFocusOut(IBusEngine *engine) {
 void onReset(IBusEngine *engine) {
     DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
     self->state->buffer.clear();
+    self->state->cursor = 0;
     self->state->cands.clear();
     self->state->page = 0;
     self->state->emoji = false;

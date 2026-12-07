@@ -226,13 +226,15 @@ enum EditOp {
     OP_UPDATE,
     OP_COMMIT,
     OP_CANCEL,
-    OP_INSERT      /* 没有组成、直接往光标处插文本（全角标点用） */
+    OP_INSERT,     /* 没有组成、直接往光标处插文本（全角标点用） */
+    OP_SYNC_CURSOR /* 只读：查询光标在 composition 中的字符偏移 */
 };
 
 class CEditSession : public ITfEditSession {
 public:
-    CEditSession(CTsfTextService* svc, EditOp op, const std::wstring& text)
-        : ref_(1), svc_(svc), op_(op), text_(text) {}
+    CEditSession(CTsfTextService* svc, EditOp op, const std::wstring& text,
+                 int caret = -1)
+        : ref_(1), svc_(svc), op_(op), text_(text), caret_(caret) {}
     virtual ~CEditSession() {}
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -259,6 +261,8 @@ private:
     CTsfTextService* svc_;
     EditOp op_;
     std::wstring text_;
+    /** composition 内光标位置（宽字符偏移）；-1 表示放到末尾 */
+    int caret_;
 };
 
 /* ------------------------------------------------------------------ */
@@ -295,7 +299,8 @@ public:
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
 
     /* 供 CEditSession 调用 */
-    HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text);
+    HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text,
+                                  int caret);
 
     /* 供候选窗口绘制/点击（横排分页：页码 + 每页候选数） */
     /* 每页候选数来自配置文件（默认 9，范围 3-9，受数字键 1-9 限制） */
@@ -321,7 +326,7 @@ public:
     void OnPageNavClicked(int delta);
 
 private:
-    HRESULT RequestEdit(EditOp op, const std::wstring& text);
+    HRESULT RequestEdit(EditOp op, const std::wstring& text, int caret = -1);
     void RefreshCandidates();
     void ShowCandidate();
     void HideCandidate();
@@ -338,6 +343,11 @@ private:
     void EnterCharStage();
     void CancelComposition();
     void ResetCompositionState();
+    /* 拼音光标：从输入框当前选区同步，退格删光标前、字母插光标处 */
+    void SyncPinyinCursor();
+    /* 把 committed_prefix_ + pinyin_ 写回 composition，并把光标放回 pinyin_cursor_ */
+    void UpdateCompositionText();
+    int PrefixChars() const;
 
 private:
     volatile LONG ref_;
@@ -363,6 +373,10 @@ private:
 
     ImeEngine* engine_;
     std::string pinyin_;
+    /** 光标在 pinyin_ 中的字节位置（拼音是 ASCII，等同字符数） */
+    int pinyin_cursor_;
+    /** OP_SYNC_CURSOR 的查询结果（composition 内宽字符偏移），-1 未知 */
+    int cursor_query_result_;
     std::vector<ImeCandidate> candidates_;
     int selected_;
     int page_;                 /* 当前页码（0 起） */
@@ -382,7 +396,8 @@ private:
 CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
-      activated_(false), composing_(false), engine_(nullptr), selected_(0), page_(0),
+      activated_(false), composing_(false), engine_(nullptr), pinyin_cursor_(0),
+      cursor_query_result_(-1), selected_(0), page_(0),
       page_size_(IME_PAGE_SIZE_DEFAULT),
       stage_(STAGE_PHRASE), fuzzy_mode_(false),
       dquote_open_(false), squote_open_(false),
@@ -849,18 +864,28 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         ResetCompositionState();
         pinyin_.clear();
         pinyin_.push_back(LetterChar(wp, UpperLetter()));
+        pinyin_cursor_ = 1;
         composing_ = true;
         RequestEdit(OP_START, Utf8ToWide(pinyin_.c_str()));
         RefreshCandidates();
         return S_OK;
     }
 
+    /* 用户可能用鼠标点进了拼音中间：按输入框当前选区同步光标位置 */
+    if (IsLetterKey(wp) || IsApostropheKey(wp) || wp == VK_BACK) {
+        SyncPinyinCursor();
+    }
+
     if (IsLetterKey(wp)) {
         /* 继续输入剩余拼音；composition 文本 = 已选字 + 剩余拼音 */
         if (pinyin_.size() < 32) {
-            pinyin_.push_back(LetterChar(wp, UpperLetter()));
+            if (pinyin_cursor_ < 0) pinyin_cursor_ = 0;
+            if (pinyin_cursor_ > (int)pinyin_.size()) pinyin_cursor_ = (int)pinyin_.size();
+            pinyin_.insert(pinyin_.begin() + pinyin_cursor_,
+                           LetterChar(wp, UpperLetter()));
+            ++pinyin_cursor_;
             stage_ = STAGE_PHRASE;
-            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+            UpdateCompositionText();
             RefreshCandidates();
         }
         return S_OK;
@@ -868,10 +893,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     /* 单引号：显式音节边界。连着两个、或者打头都没意义，直接吃掉不作数 */
     if (IsApostropheKey(wp)) {
-        if (!pinyin_.empty() && pinyin_.back() != '\'' && pinyin_.size() < 32) {
-            pinyin_.push_back('\'');
+        if (pinyin_cursor_ > 0 && pinyin_cursor_ <= (int)pinyin_.size() &&
+            pinyin_[pinyin_cursor_ - 1] != '\'' && pinyin_.size() < 32) {
+            pinyin_.insert(pinyin_.begin() + pinyin_cursor_, '\'');
+            ++pinyin_cursor_;
             stage_ = STAGE_PHRASE;
-            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+            UpdateCompositionText();
             RefreshCandidates();
         }
         return S_OK;
@@ -898,7 +925,19 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     }
 
     switch (wp) {
-    case VK_BACK:
+    case VK_BACK: {
+        const int pyLen = (int)pinyin_.size();
+        /* 光标在拼音中间：只删光标前的字母，不动已选词 */
+        if (pyLen > 0 && pinyin_cursor_ < pyLen) {
+            if (pinyin_cursor_ > 0) {
+                pinyin_.erase(pinyin_cursor_ - 1, 1);
+                --pinyin_cursor_;
+                stage_ = STAGE_PHRASE;
+                UpdateCompositionText();
+                RefreshCandidates();
+            }
+            break;
+        }
         if (!history_.empty()) {
             /* 回退上一次选中的词：把词从前缀去掉，把消耗的拼音还回来 */
             const std::pair<std::string, std::string>& last = history_.back();
@@ -906,25 +945,28 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
                 committed_prefix_.erase(committed_prefix_.size() - last.first.size());
             }
             pinyin_ = last.second + pinyin_;
+            pinyin_cursor_ = (int)pinyin_.size();
             history_.pop_back();
             stage_ = STAGE_PHRASE;
             selected_ = 0;
             page_ = 0;
-            RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+            UpdateCompositionText();
             RefreshCandidates();
         } else if (!pinyin_.empty()) {
             pinyin_.pop_back();
+            pinyin_cursor_ = (int)pinyin_.size();
             stage_ = STAGE_PHRASE;
             if (pinyin_.empty()) {
                 CancelComposition();
             } else {
-                RequestEdit(OP_UPDATE, Utf8ToWide(pinyin_.c_str()));
+                UpdateCompositionText();
                 RefreshCandidates();
             }
         } else {
             CancelComposition();
         }
         break;
+    }
     case VK_UP:
         if (!candidates_.empty()) {
             selected_ = (selected_ - 1 + (int)candidates_.size()) % (int)candidates_.size();
@@ -1004,9 +1046,9 @@ STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfCompositi
     return S_OK;
 }
 
-HRESULT CTsfTextService::RequestEdit(EditOp op, const std::wstring& text) {
+HRESULT CTsfTextService::RequestEdit(EditOp op, const std::wstring& text, int caret) {
     if (!context_) return E_FAIL;
-    CEditSession* session = new (std::nothrow) CEditSession(this, op, text);
+    CEditSession* session = new (std::nothrow) CEditSession(this, op, text, caret);
     if (!session) return E_OUTOFMEMORY;
     AddRef();  /* 会话同步执行，但保底防止异步回调时对象析构 */
     HRESULT hr = context_->RequestEditSession(
@@ -1016,7 +1058,8 @@ HRESULT CTsfTextService::RequestEdit(EditOp op, const std::wstring& text) {
     return hr;
 }
 
-HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text) {
+HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op,
+                                              const std::wstring& text, int caret) {
     if (!context_) return E_FAIL;
 
     switch (op) {
@@ -1046,12 +1089,50 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op, const
         HRESULT hr = composition_->GetRange(&range);
         if (FAILED(hr) || !range) return E_FAIL;
         hr = range->SetText(ec, 0, text.c_str(), (LONG)text.size());
-        if (FAILED(hr)) { range->Release(); return hr; }
-        TF_SELECTION sel = {};
-        sel.range = range;
-        context_->SetSelection(ec, 1, &sel);
         range->Release();
+        if (FAILED(hr)) return hr;
+        /* 把光标放回组成串里：caret < 0 表示末尾，否则按字符偏移定位 */
+        ITfRange* caretRange = nullptr;
+        if (SUCCEEDED(composition_->GetRange(&caretRange)) && caretRange) {
+            LONG pos = caret >= 0 ? caret : (LONG)text.size();
+            if (pos < 0) pos = 0;
+            if (pos > (LONG)text.size()) pos = (LONG)text.size();
+            caretRange->Collapse(ec, TF_ANCHOR_START);
+            LONG moved = 0;
+            caretRange->ShiftEnd(ec, pos, &moved, TF_ANCHOR_START);
+            caretRange->Collapse(ec, TF_ANCHOR_END);
+            TF_SELECTION sel = {};
+            sel.range = caretRange;
+            context_->SetSelection(ec, 1, &sel);
+            caretRange->Release();
+        }
         UpdateCaretRect(ec);
+        return S_OK;
+    }
+    case OP_SYNC_CURSOR: {
+        /* 只读：量出光标在 composition 文本里的字符偏移，供组字区中间编辑用 */
+        cursor_query_result_ = -1;
+        if (!composition_) return S_OK;
+        ITfRange* compRange = nullptr;
+        if (FAILED(composition_->GetRange(&compRange)) || !compRange) return S_OK;
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (SUCCEEDED(context_->GetSelection(ec, 0, 1, &sel, &fetched)) &&
+            fetched != 0 && sel.range) {
+            ITfRange* upto = nullptr;
+            if (SUCCEEDED(compRange->Clone(&upto)) && upto) {
+                if (SUCCEEDED(upto->ShiftEndToRange(ec, sel.range, TF_ANCHOR_START))) {
+                    wchar_t buf[512];
+                    ULONG got = 0;
+                    if (SUCCEEDED(upto->GetText(ec, 0, buf, 511, &got)) && got < 511) {
+                        cursor_query_result_ = (int)got;
+                    }
+                }
+                upto->Release();
+            }
+            sel.range->Release();
+        }
+        compRange->Release();
         return S_OK;
     }
     case OP_COMMIT: {
@@ -1232,7 +1313,10 @@ void CTsfTextService::CommitCurrent() {
     if (learnable && !abbrev_hit) history_.push_back(std::make_pair(word, py_raw));
     else history_.clear();
     committed_prefix_ += word;
+    /* 光标跟着剩余拼音走：落在被吃掉的段里就回到最前 */
+    pinyin_cursor_ = pinyin_cursor_ > (int)cut ? pinyin_cursor_ - (int)cut : 0;
     pinyin_ = rest;
+    if (pinyin_cursor_ > (int)pinyin_.size()) pinyin_cursor_ = (int)pinyin_.size();
     /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
     stage_ = STAGE_PHRASE;
     fuzzy_mode_ = false;      /* 模糊模式只对本次整串输入有效 */
@@ -1242,7 +1326,7 @@ void CTsfTextService::CommitCurrent() {
     if (pinyin_.empty()) {
         RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
     } else {
-        RequestEdit(OP_UPDATE, Utf8ToWide((committed_prefix_ + pinyin_).c_str()));
+        UpdateCompositionText();
         RefreshCandidates();
     }
 }
@@ -1314,9 +1398,33 @@ void CTsfTextService::ResetCompositionState() {
     committed_prefix_.clear();
     history_.clear();
     pinyin_.clear();
+    pinyin_cursor_ = 0;
+    cursor_query_result_ = -1;
     candidates_.clear();
     selected_ = 0;
     page_ = 0;
+}
+
+int CTsfTextService::PrefixChars() const {
+    return (int)Utf8ToWide(committed_prefix_).size();
+}
+
+void CTsfTextService::SyncPinyinCursor() {
+    cursor_query_result_ = -1;
+    RequestEdit(OP_SYNC_CURSOR, std::wstring());
+    int cur = (int)pinyin_.size();
+    if (cursor_query_result_ >= 0) {
+        cur = cursor_query_result_ - PrefixChars();
+        if (cur < 0) cur = 0;
+        if (cur > (int)pinyin_.size()) cur = (int)pinyin_.size();
+    }
+    pinyin_cursor_ = cur;
+}
+
+void CTsfTextService::UpdateCompositionText() {
+    const std::string raw = committed_prefix_ + pinyin_;
+    RequestEdit(OP_UPDATE, Utf8ToWide(raw.c_str()),
+                PrefixChars() + pinyin_cursor_);
 }
 
 /* 横排候选窗尺寸：一行显示当前页最多 page_size 个候选。
@@ -1754,5 +1862,5 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
 /* 供 CEditSession 调用（定义在类之后） */
 HRESULT CEditSession::DoEditSession(TfEditCookie ec) {
     if (!svc_) return E_FAIL;
-    return svc_->DoEditSessionInternal(ec, op_, text_);
+    return svc_->DoEditSessionInternal(ec, op_, text_, caret_);
 }
