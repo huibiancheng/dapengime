@@ -2980,29 +2980,88 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
          fenghl → feng 的首字母 f + 剩余声母 hl = fhl
        直接命中索引里「风火轮/凤凰路」那几十条，再用 py 校验 py 是否真以
        feng 开头，一次查询只剩几十次字符串比较。 */
-    std::unordered_map<std::string, float> merged;
-    for (const auto& cut : cuts) {
-        std::string key;
-        key.reserve(cut.size() + rest.size());
-        for (const auto& s : cut) key.push_back(s[0]);
-        key += rest;
+    /* 词的拼音必须以这段全拼按“完整音节”开头：dai/dan 不能算作 da 的前缀 */
+    auto has_prefix_syllables = [](const char* py, uint16_t pylen,
+                                   const std::string& pre) {
+        if (!py || pylen < pre.size()) return false;
+        if (std::memcmp(py, pre.data(), pre.size()) != 0) return false;
+        if (pylen == pre.size()) return true;
+        for (int len = (int)pre.size() + 1;
+             len <= (int)pre.size() + 6 && len <= (int)pylen; ++len) {
+            if (SyllableIndex::IsSyllable(std::string(py, (size_t)len), 0, len))
+                return false;
+        }
+        return true;
+    };
 
-        uint64_t off = 0;
-        if (!eng->abbrev.find(key, &off)) continue;
-        eng->abbrev.for_each(off, [&](const char* w, uint16_t wlen, float wt,
-                                      const char* py, uint16_t pylen) {
-            /* 没有拼音字段的 v1 索引无法校验，只能放弃混拼 */
-            if (!py || pylen <= pre_len) return;
-            /* 词的拼音必须以这段全拼原样开头，否则它不是"前几个字打全拼"：
-               beij 折成简拼 bj，索引里还有"比较"(bijiao)，靠这一条筛掉。 */
-            if (py[0] != prefix[0] ||
-                std::memcmp(py, prefix.data(), pre_len) != 0) {
-                return;
+    /* 判断一个词能否以“前面全拼、末尾声母”的混拼方式覆盖整段 t：
+       t=dab → 打包(da|b)，t=fenghl → 风火轮。 */
+    auto match_whole = [&](const std::string& t,
+                           std::vector<std::pair<std::string, float>>* out) {
+        if (t.size() < 3) return;
+        size_t p_len = 0;
+        for (size_t i = t.size() - 1; i >= 2; --i) {
+            if (CanSplitAll(t.substr(0, i))) { p_len = i; break; }
+        }
+        if (p_len == 0 || p_len >= t.size()) return;
+        const std::string p = t.substr(0, p_len);
+        const std::string r = t.substr(p_len);
+        if (r.size() > 5) return;
+        std::vector<std::vector<std::string>> cs;
+        {
+            std::vector<std::string> cur;
+            EnumSplits(p, 0, cur, &cs, 8);
+        }
+        for (const auto& cut : cs) {
+            std::string k;
+            k.reserve(cut.size() + r.size());
+            for (const auto& s : cut) k.push_back(s[0]);
+            k += r;
+            uint64_t off = 0;
+            if (!eng->abbrev.find(k, &off)) continue;
+            eng->abbrev.for_each(off, [&](const char* w, uint16_t wl, float wt,
+                                          const char* py, uint16_t pl) {
+                if (!py || pl <= p_len) return;
+                if (!has_prefix_syllables(py, pl, p)) return;
+                out->emplace_back(std::string(w, wl), wt);
+            });
+        }
+    };
+
+    std::unordered_map<std::string, float> merged;
+    /* 1) 整串恰好是（混拼的）一个词 */
+    {
+        std::vector<std::pair<std::string, float>> whole;
+        match_whole(in, &whole);
+        for (const auto& w : whole) {
+            auto it = merged.find(w.first);
+            if (it == merged.end() || w.second > it->second) merged[w.first] = w.second;
+        }
+    }
+    /* 2) 多词组合：枚举词边界。前一个词可以用混拼（全拼 + 末尾声母），
+       后面按声母解码。dabsc = 打包(da|b) + 上传(s|c)。
+       只取首词段长 <=4（即常见两字词），避免把 damoxng 这类错拼拆成
+       "大模型 + 那个/能够" 的噪声组合。 */
+    for (size_t s = 3; s <= 4 && s + 2 <= in.size(); ++s) {
+        std::vector<std::pair<std::string, float>> firsts;
+        match_whole(in.substr(0, s), &firsts);
+        if (firsts.empty()) continue;
+        const std::string right = in.substr(s);
+        if (right.size() < 2 || right.size() > 3) continue;
+        std::vector<DecodedInitials> tails;
+        DecodeInitials(eng, right, 24, &tails, false);
+        for (const auto& f : firsts) {
+            for (const auto& t : tails) {
+                if (t.words.empty()) continue;
+                std::string joined = f.first;
+                for (const auto& w : t.words) joined += w;
+                if (joined.size() >= sizeof(out[0].word)) continue;
+                float sc = std::log10(f.second + 1.0f) + t.score +
+                           ContextBonus(eng, f.first, t.words.front());
+                auto it = merged.find(joined);
+                if (it == merged.end() || sc > it->second) merged[joined] = sc;
             }
-            std::string word(w, wlen);
-            auto it = merged.find(word);
-            if (it == merged.end() || wt > it->second) merged[word] = wt;
-        });
+        }
     }
     if (merged.empty()) return 0;
 
@@ -3312,8 +3371,8 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     }
     /* 6) 混拼兜底（前缀全拼 + 后缀声母） */
     if (letters) {
-        ImeCandidate mx[4];
-        const int n = ime_query_mix(eng, input, 4, mx);
+        ImeCandidate mx[32];
+        const int n = ime_query_mix(eng, input, 32, mx);
         for (int i = 0; i < n; ++i) push(mx[i]);
     }
 
