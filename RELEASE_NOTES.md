@@ -1,14 +1,21 @@
-# 大鹏输入法 v0.1.0
+# 大鹏输入法 v0.1.1
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
 
 ## 本次发布内容
 
-- Linux：IBus 引擎，`dapeng-ime_0.1.0_amd64.deb`（amd64）
-- Android：`DapengIME-0.1.0.apk`（arm64-v8a）
+- Linux：IBus 引擎，`dapeng-ime_0.1.1_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.1.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Linux 与 Android 的版本号为 0.1.0。
+本次统一 Linux 与 Android 的版本号为 0.1.1。
+
+## 0.1.1 更新
+
+- **组字区光标编辑**：拼音还没上屏时，可以点拼音中间修改；退格删光标前一个字母，新字母插在光标处（Android、Windows TSF、Linux IBus/fcitx5）。
+- **混拼更准**：混拼会同时查用户词库，学过的「打包上传」在 `dbsc` 下稳定置顶；支持 `dabsc` 这类「首词全拼+末尾声母、后续声母」的多词组合。
+- **修正 `bj` 排序**：误选单字留下的 `bj → 兵` 这类非法缩写条目会被查询端过滤，学词端也不再写入；`bj` 恢复「北京」第一。
+- **Android 快速输入不丢键**：多指短暂重叠时按 pointerId 逐指跟踪，不再吞掉后按下的键；同时忽略宿主滞后的 selection 回调，避免组字光标被旧长度挪回去导致错位。
 
 ## 功能亮点
 
@@ -24,7 +31,7 @@
 ## 安装（Linux）
 
 ```bash
-sudo apt install ./dapeng-ime_0.1.0_amd64.deb
+sudo apt install ./dapeng-ime_0.1.1_amd64.deb
 ibus-daemon -drx
 ibus engine dapeng
 ```
@@ -33,8 +40,10 @@ ibus engine dapeng
 
 ## 安装（Android）
 
-1. 下载 `DapengIME-0.1.0.apk`，允许「安装未知来源应用」；
+1. 下载 `DapengIME-0.1.1.apk`，允许「安装未知来源应用」；
 2. 安装后到「设置 → 系统 → 语言和输入法」启用「大鹏输入法」并设为默认。
+
+覆盖安装即可，签名与 0.1.0 一致。
 
 ## 已知限制
 
