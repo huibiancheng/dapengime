@@ -423,9 +423,12 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public void onBackspace() {
-        /* 已经选过的词优先整体撤销：删掉上屏的中文，把对应的拼音放回
-           composing 继续编辑。没有可撤销的选中词时才退拼音/输入框字符。 */
-        if (!committedWords.isEmpty()) {
+        /* 组字中途（缓冲区里还有拼音）才整体撤销上一个已选词：删掉上屏的
+           中文，把对应拼音放回 composing 继续编辑。
+           整串都选完、缓冲区已空时不能再这么干——那时 composition 已经结束，
+           回退键就应该是普通的删一个字，否则会出现「删一下又变回拼音、候选栏
+           重新弹出来」这种反直觉的行为。 */
+        if (!committedWords.isEmpty() && buffer.length() > 0) {
             CommittedWord last = committedWords.remove(committedWords.size() - 1);
             final String rest = buffer.toString();
             /* 先更新自己的状态再动 InputConnection：commitText/setComposingText
@@ -461,6 +464,9 @@ public class DapengImeService extends InputMethodService
             refresh();
             return;
         }
+        /* 到这里 composition 已结束（缓冲区空），已选词历史不再可撤销，
+           顺手清掉，避免后面又拿旧状态回退。 */
+        committedWords.clear();
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.deleteSurroundingText(1, 0);
     }
