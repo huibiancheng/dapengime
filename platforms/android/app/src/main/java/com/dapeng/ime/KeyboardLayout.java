@@ -90,6 +90,10 @@ public class KeyboardLayout extends LinearLayout {
     private final CandidateGrid expandGrid;
     private boolean expanded = false;
     private List<ImeEngine.Candidate> lastCandidates = Collections.emptyList();
+    /** 候选栏 TextView 复用池：避免每次按键新建/销毁几十个视图 */
+    private final List<TextView> candidatePool = new ArrayList<>();
+    /** 候选样式 TextView 的标记（用于回收时区分状态行） */
+    private static final String CAND_TAG = "cand";
     /** 超过这个数量才显示展开箭头（一行大约放得下 6~7 个词） */
     private static final int EXPAND_THRESHOLD = 8;
     private final List<TextView> letterViews = new ArrayList<>();
@@ -276,7 +280,7 @@ public class KeyboardLayout extends LinearLayout {
                 ? Collections.<ImeEngine.Candidate>emptyList()
                 : new ArrayList<>(candidates);
         collapse();   /* 换一批候选先回到单行 */
-        candidateRow.removeAllViews();
+        recycleCandidates();
         candidateScroll.scrollTo(0, 0);   /* 选完/换词后回到最左 */
 
         /* 剪贴板整条：用专门占满宽度的 TextView，不走横向滚动列表 */
@@ -300,21 +304,43 @@ public class KeyboardLayout extends LinearLayout {
         }
         for (int i = 0; i < lastCandidates.size(); ++i) {
             final int index = i;
-            ImeEngine.Candidate c = lastCandidates.get(i);
-            TextView tv = new TextView(getContext());
-            tv.setText(c.word);
+            TextView tv = obtainCandidateView();
+            tv.setText(lastCandidates.get(i).word);
+            tv.setOnClickListener(v -> listener.onCandidate(index));
+            candidateRow.addView(tv);
+        }
+    }
+
+    /** 从复用池取一个候选 TextView；池空时新建并套好样式 */
+    private TextView obtainCandidateView() {
+        TextView tv;
+        if (!candidatePool.isEmpty()) {
+            tv = candidatePool.remove(candidatePool.size() - 1);
+        } else {
+            tv = new TextView(getContext());
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
             tv.setTextColor(Color.rgb(28, 30, 36));
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(px(14), 0, px(14), 0);
             tv.setBackground(roundRect(Color.WHITE, px(8)));
-            tv.setOnClickListener(v -> listener.onCandidate(index));
-
+            tv.setTag(CAND_TAG);
             LayoutParams lp = new LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
             lp.setMargins(px(4), px(4), px(4), px(4));
-            candidateRow.addView(tv, lp);
+            tv.setLayoutParams(lp);
         }
+        return tv;
+    }
+
+    /** 把候选栏里的候选 TextView 放回复用池并清空（状态行不回收） */
+    private void recycleCandidates() {
+        for (int i = candidateRow.getChildCount() - 1; i >= 0; --i) {
+            View v = candidateRow.getChildAt(i);
+            if (v instanceof TextView && CAND_TAG.equals(v.getTag())) {
+                candidatePool.add((TextView) v);
+            }
+        }
+        candidateRow.removeAllViews();
     }
 
     /** 展开/收起多行候选：展开时隐藏键盘，用候选占满原键盘高度 */
@@ -744,7 +770,12 @@ public class KeyboardLayout extends LinearLayout {
         /* 抬手瞬间可能已经滑到相邻键，以抬起位置为准（滑动纠正）；
            但退格不是滑动落点，手指滑到退格上仍按原字母上屏 */
         View k = hitTest(rawX(ev, index), rawY(ev, index), 0);
-        if (k != null && !isRepeatKey(k)) st.key = k;
+        if (k != null && !isRepeatKey(k)) {
+            st.key = k;
+        } else if (k == null) {
+            /* 手指滑出了键盘（候选栏/键盘外），当作取消，不再补上原字母 */
+            return;
+        }
         KeyAction a = st.key == null ? null : keyActions.get(st.key);
         if (a != null && a.tap != null) a.tap.run();
     }
