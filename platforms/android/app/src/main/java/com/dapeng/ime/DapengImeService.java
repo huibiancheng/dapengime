@@ -120,6 +120,7 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public View onCreateInputView() {
+        if (keyboard != null) keyboard.cancelTouches();   /* 旧视图上的长按/连发计时作废 */
         keyboard = new KeyboardLayout(this, this);
         /* 视图重建时可能正处于英文模式：标点键要跟着恢复成 ASCII */
         keyboard.setChineseMode(chineseMode);
@@ -132,6 +133,7 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        if (keyboard != null) keyboard.cancelTouches();
         buffer.setLength(0);
         composingCursor = 0;
         candidates = Collections.emptyList();
@@ -143,6 +145,7 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onFinishInput() {
         super.onFinishInput();
+        if (keyboard != null) keyboard.cancelTouches();
         cancelVoice();
         buffer.setLength(0);
         composingCursor = 0;

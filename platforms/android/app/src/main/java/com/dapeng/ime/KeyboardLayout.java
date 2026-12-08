@@ -111,11 +111,18 @@ public class KeyboardLayout extends LinearLayout {
     /** 统一触摸分发用的按键表：view -> 行为 */
     private static final class KeyAction {
         final Runnable tap, longPress, longRelease;
+        /** 按下即触发并连发（退格），不等到抬起 */
+        final boolean repeat;
 
         KeyAction(Runnable tap, Runnable longPress, Runnable longRelease) {
+            this(tap, longPress, longRelease, false);
+        }
+
+        KeyAction(Runnable tap, Runnable longPress, Runnable longRelease, boolean repeat) {
             this.tap = tap;
             this.longPress = longPress;
             this.longRelease = longRelease;
+            this.repeat = repeat;
         }
     }
 
@@ -131,6 +138,8 @@ public class KeyboardLayout extends LinearLayout {
         final float downRawX, downRawY;
         View key;
         boolean longFired;
+        /** 该手指按在连发键（退格）上 */
+        boolean repeating;
         Runnable longFire;
 
         PointerState(int id, float x, float y, View key) {
@@ -145,6 +154,8 @@ public class KeyboardLayout extends LinearLayout {
             new java.util.LinkedHashMap<>();
     /** 本次手势是否由键盘按键接管（DOWN 命中按键才接管） */
     private boolean capturing;
+    /** 正在连发的退格指针 id（-1 表示没有） */
+    private int repeatPointerId = -1;
 
     public KeyboardLayout(Context context, Listener listener) {
         super(context);
@@ -220,6 +231,9 @@ public class KeyboardLayout extends LinearLayout {
 
     /** 按当前页重建按键区（字母 / 符号 / 数字） */
     private void buildKeys() {
+        /* 重建前作废旧手势：否则另一根手指还按着旧键时，
+           抬起会落到重建后的新键上，打出多余的字符 */
+        cancelTouches();
         keyArea.removeAllViews();
         keyActions.clear();
         letterViews.clear();
@@ -629,7 +643,10 @@ public class KeyboardLayout extends LinearLayout {
                     if (st == null) continue;
                     final float x = rawX(ev, i), y = rawY(ev, i);
                     View k = hitTest(x, y, px(5));
-                    if (k != null && k != st.key) {
+                    /* 退格只接受直接按下，不能作为滑动的落点：
+                       否则快速打字时手指从 n/m 往右偏一点就误删一个字 */
+                    if (k != null && k != st.key
+                            && (st.repeating || !isRepeatKey(k))) {
                         if (st.key != null) st.key.setPressed(false);
                         st.key = k;
                         k.setPressed(true);
@@ -662,6 +679,8 @@ public class KeyboardLayout extends LinearLayout {
                     }
                 }
                 pointers.clear();
+                stopRepeat();
+                repeatPointerId = -1;
                 capturing = false;
                 return true;
             }
@@ -678,7 +697,13 @@ public class KeyboardLayout extends LinearLayout {
         PointerState st = new PointerState(ev.getPointerId(index), x, y, k);
         k.setPressed(true);
         KeyAction a = keyActions.get(k);
-        if (a != null && a.longPress != null) {
+        if (a != null && a.repeat) {
+            /* 退格也走统一分发：这样按住退格时另一根手指还能正常打字 */
+            st.repeating = true;
+            repeatPointerId = st.id;
+            a.tap.run();
+            startRepeat(a.tap);
+        } else if (a != null && a.longPress != null) {
             st.longFire = () -> {
                 /* 抬起时已经移除；双保险，避免旧手指的计时打到新状态上 */
                 if (pointers.get(st.id) != st) return;
@@ -700,6 +725,13 @@ public class KeyboardLayout extends LinearLayout {
         if (st == null) return;
         cancelLongPress(st);
         if (st.key != null) st.key.setPressed(false);
+        if (st.repeating) {
+            if (repeatPointerId == st.id) {
+                stopRepeat();
+                repeatPointerId = -1;
+            }
+            return;
+        }
         if (st.longFired) {
             if (st.key != null) {
                 KeyAction a = keyActions.get(st.key);
@@ -708,11 +740,17 @@ public class KeyboardLayout extends LinearLayout {
             return;
         }
         if (!allowTap) return;
-        /* 抬手瞬间可能已经滑到相邻键，以抬起位置为准（滑动纠正） */
+        /* 抬手瞬间可能已经滑到相邻键，以抬起位置为准（滑动纠正）；
+           但退格不是滑动落点，手指滑到退格上仍按原字母上屏 */
         View k = hitTest(rawX(ev, index), rawY(ev, index), 0);
-        if (k != null) st.key = k;
+        if (k != null && !isRepeatKey(k)) st.key = k;
         KeyAction a = st.key == null ? null : keyActions.get(st.key);
         if (a != null && a.tap != null) a.tap.run();
+    }
+
+    private boolean isRepeatKey(View v) {
+        KeyAction a = keyActions.get(v);
+        return a != null && a.repeat;
     }
 
     private void cancelLongPress(PointerState st) {
@@ -720,6 +758,22 @@ public class KeyboardLayout extends LinearLayout {
             repeatHandler.removeCallbacks(st.longFire);
             st.longFire = null;
         }
+    }
+
+    /**
+     * 切换输入框或键盘视图重建时清掉按住的指针和计时。
+     * 否则长按/连发的计时可能在切换后落到新输入框里（比如长按 q
+     * 期间切到别的应用，380ms 后把「1」打进新输入框）。
+     */
+    public void cancelTouches() {
+        for (PointerState st : new ArrayList<>(pointers.values())) {
+            cancelLongPress(st);
+            if (st.key != null) st.key.setPressed(false);
+        }
+        pointers.clear();
+        capturing = false;
+        stopRepeat();
+        repeatPointerId = -1;
     }
 
     /** 多指事件里按 pointer 下标取屏幕坐标（getRawX(int) 要 API 29） */
@@ -752,27 +806,12 @@ public class KeyboardLayout extends LinearLayout {
         return frame;
     }
 
-    /** 按住立即触发并连续触发，抬起停止（退格用） */
+    /** 按住立即触发并连续触发，抬起停止（退格用）；同样走统一触摸分发 */
     private TextView makeRepeatKey(String label, float weight, Runnable action) {
         TextView tv = makeFuncKey(label, weight, action);
-        keyActions.remove(tv);   /* 退格按下即重复，走自己的监听，不参与统一分发 */
-        tv.setOnClickListener(null);
-        tv.setOnTouchListener((v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    v.setPressed(true);
-                    action.run();
-                    startRepeat(action);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    v.setPressed(false);
-                    stopRepeat();
-                    return true;
-                default:
-                    return false;
-            }
-        });
+        keyActions.put(tv, new KeyAction(action, null, null, true));
+        /* 保留 click 回调给无障碍/键盘导航；触摸事件由根视图统一处理 */
+        tv.setOnTouchListener(null);
         return tv;
     }
 
