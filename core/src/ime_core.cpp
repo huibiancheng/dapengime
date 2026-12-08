@@ -3334,7 +3334,14 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     if (do_correct && !sent_credible) {
         ImeCandidate fx[5];
         const int n = ime_query_correct(eng, input, 5, fx);
-        for (int i = 0; i < n; ++i) push(fx[i]);
+        /* 纠正候选只有明显优于原输入整句才排前。否则合法全拼会被相邻键
+           误纠正：dongsitong 想打「东四通」，纠正把 tong→yong 变成「东四用」，
+           分数没更高却盖住了原输入整句。 */
+        for (int i = 0; i < n; ++i) {
+            if (sents.empty() || fx[i].weight > sents[0].score + 0.25f) {
+                push(fx[i]);
+            }
+        }
     }
     /* 3) 声母整句：整串恰好被一个词吃完时由 core 直接置顶
        缩写末尾是"歧义声母"（mihss 的 ss = 搜索/损失/上升…）时，正确的
@@ -3406,7 +3413,12 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                     const float s = paths[0].score - 0.05f * (float)alt.second;
                     if (s > best_score) { best_score = s; best_word = joined; }
                 }
-                if (!best_word.empty() && best_score > exact_score + 0.25f) {
+                /* 纠正后必须是一个"自然句子"（score 转正）才敢替换句尾。
+                   否则「东四同」会被字频更高的「用」顶成「东四用」——两者
+                   都是不自然的单字拼凑，纯字频差 0.6 就触发，用户没打错
+                   却被改了字。 */
+                if (!best_word.empty() && best_score > exact_score + 0.25f &&
+                    best_score > 0.0f) {
                     ImeCandidate c{};
                     std::strncpy(c.word, best_word.c_str(), sizeof(c.word) - 1);
                     c.word[sizeof(c.word) - 1] = '\0';
