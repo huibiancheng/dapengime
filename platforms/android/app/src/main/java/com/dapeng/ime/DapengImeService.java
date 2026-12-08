@@ -84,6 +84,10 @@ public class DapengImeService extends InputMethodService
     private int composingCursor = 0;
     /** composing 区域在输入框里的绝对起点；-1 表示未知（会重新查询） */
     private int composingStartAbs = -1;
+    /** 自动成词：同一 composition 里上一次选中的词（拼组合词用） */
+    private String lastCommitWord = null;
+    /** 自动成词：上一次选中词对应的拼音段 */
+    private String lastCommitPinyin = null;
     /** 当前展示在候选栏里的剪贴板文本（完整内容；显示时会截断） */
     private String pendingClip = "";
     /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
@@ -139,6 +143,8 @@ public class DapengImeService extends InputMethodService
         if (keyboard != null) keyboard.cancelTouches();
         buffer.setLength(0);
         composingCursor = 0;
+        lastCommitWord = null;
+        lastCommitPinyin = null;
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
@@ -152,6 +158,8 @@ public class DapengImeService extends InputMethodService
         cancelVoice();
         buffer.setLength(0);
         composingCursor = 0;
+        lastCommitWord = null;
+        lastCommitPinyin = null;
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
@@ -708,12 +716,32 @@ public class DapengImeService extends InputMethodService
         ImeEngine e = engine;
         if (e != null) {
             /* 整串上屏的字母输入按声母整句学习（会逐词记 bigram，
-               合法全拼时核心内部自动退化为普通学词） */
-            if (consume == buffer.length() && isLetters(pinyin)) {
+               合法全拼时核心内部自动退化为普通学词）。
+               单字除外：选最后一个单字（比如「五」+「开」的「开」）也会
+               consume==整串，但它属于逐字拼词的最后一环，得走普通学词并
+               继续自动成词，不能当整句把组合链断掉。 */
+            boolean abbrevHit = consume == buffer.length() && isLetters(pinyin)
+                    && cand.word.codePointCount(0, cand.word.length()) >= 2;
+            if (abbrevHit) {
                 e.learnAbbrevSentence(pinyin, cand.word);
             } else {
                 e.learn(pinyin, cand.word, 1.0f);
             }
+            /* 自动成词：同一个 composition 里连续选的字/词，把「上一次选的词 +
+               本次选的词」拼成一条组合词一起学。wukai 词库里只有「武凯/吴恺」，
+               用户先选「五」再选「开」，两次落地后 wukai→五开 才成为可整取的词，
+               下次打 wukai 第一位就是它。限制 2~4 字：再长基本是句子，学成词
+               只会污染候选。 */
+            if (!abbrevHit && lastCommitWord != null && !lastCommitWord.isEmpty()) {
+                String comboPy = lastCommitPinyin + pinyin;
+                String comboWord = lastCommitWord + cand.word;
+                if (comboWord.codePointCount(0, comboWord.length()) <= 4
+                        && comboPy.length() <= 32) {
+                    e.learn(comboPy, comboWord, 1.0f);
+                }
+            }
+            lastCommitWord = abbrevHit ? null : cand.word;
+            lastCommitPinyin = abbrevHit ? null : pinyin;
         }
 
         InputConnection ic = getCurrentInputConnection();
@@ -727,6 +755,9 @@ public class DapengImeService extends InputMethodService
         if (buffer.length() > 0) {
             refresh();
         } else {
+            /* 整串选完，composition 结束：自动成词链到此为止 */
+            lastCommitWord = null;
+            lastCommitPinyin = null;
             if (ic != null) {
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
@@ -743,6 +774,9 @@ public class DapengImeService extends InputMethodService
         if (buffer.length() > 0 && ic != null) {
             ic.commitText(buffer.toString(), 1);
         }
+        /* 直接上屏（回车/标点/切换中英），选词链被打断 */
+        lastCommitWord = null;
+        lastCommitPinyin = null;
         buffer.setLength(0);
         composingCursor = 0;
         composingStartAbs = -1;
