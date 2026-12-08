@@ -53,6 +53,8 @@ public class DapengImeService extends InputMethodService
     private volatile ImeEngine engine;
     private volatile boolean destroyed = false;
     private boolean chineseMode = true;
+    /** 当前服务实例，供设置页触发「清空词库后重建引擎」 */
+    private static volatile DapengImeService sInstance;
 
     private VoiceInput voice;
     /** 正在按住空格说话 */
@@ -102,6 +104,7 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onCreate() {
         super.onCreate();
+        sInstance = this;
         /* 上次粘贴过的内容跨服务重建也要记住，否则重新聚焦时又会挂出来 */
         lastPastedClip = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
                 .getString("last_pasted_clip", "");
@@ -227,12 +230,35 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onDestroy() {
         destroyed = true;
+        sInstance = null;
         cancelVoice();
         if (voice != null) voice.release();
         ImeEngine e = engine;
         engine = null;
         if (e != null) e.close();
         super.onDestroy();
+    }
+
+    /**
+     * 设置页清空词库后调用：通知正在运行的输入法服务重建引擎。
+     * 服务此刻不在运行也没关系，词库文件已被删掉，下次启动自然就是空词库。
+     */
+    public static void notifyUserDictCleared() {
+        DapengImeService svc = sInstance;
+        if (svc != null) svc.reloadEngine();
+    }
+
+    /** 关掉旧引擎并重建。词库文件已被设置页删除，重建后就是空词库。 */
+    private void reloadEngine() {
+        cancelVoice();
+        ImeEngine e = engine;
+        engine = null;
+        if (e != null) e.close();
+        buffer.setLength(0);
+        composingCursor = 0;
+        composingStartAbs = -1;
+        candidates = Collections.emptyList();
+        new Thread(this::initEngine, "ime-init").start();
     }
 
     // ------------------------------------------------------------------
