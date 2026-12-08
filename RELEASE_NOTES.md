@@ -1,14 +1,20 @@
-# 大鹏输入法 v0.1.6
+# 大鹏输入法 v0.1.7
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
 
 ## 本次发布内容
 
-- Linux：IBus 引擎，`dapeng-ime_0.1.6_amd64.deb`（amd64）
-- Android：`DapengIME-0.1.6.apk`（arm64-v8a）
+- Linux：IBus 引擎，`dapeng-ime_0.1.7_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.7.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Linux 与 Android 的版本号为 0.1.6。
+本次统一 Linux 与 Android 的版本号为 0.1.7。
+
+## 0.1.7 更新
+
+- **简拼也能命中自己学过的词（`dst` → 董思佟）**：用户词库以前只按全拼键精确匹配，`dongsitong → 董思佟` 学得再好，打 `dst` 也是空的。现在引擎额外维护一份用户词声母索引（每音节首字母，且字数必须与声母数一致，避免错位），学词后自动重建，简拼查询时与既有候选合并排序。
+- **首位拉丁垃圾（`0js` / `7js` / `#js`）已挡掉**：这类串在词典数据与用户词库里都不存在，是运行时读到了「半个汉字 + 紧邻字节」的脏数据，转成 UTF-16 后只剩拉丁尾巴，还带着假的高权重抢第一位。现在统一查询出口加三道闸：非法 UTF-8 丢弃、NaN 权重丢弃、纯字母输入下纯 ASCII 候选必须与输入拼得出关系（`androidjava → android/java` 保留，`0js` 丢弃）。
+- **Android 词典副本强制刷新**：资源版本 `.v3 → .v4`，升级后自动重解压一份干净词典，把早期版本可能留下的截断副本彻底换掉。
 
 ## 0.1.6 更新
 
@@ -40,7 +46,7 @@
 ## 安装（Linux）
 
 ```bash
-sudo apt install ./dapeng-ime_0.1.6_amd64.deb
+sudo apt install ./dapeng-ime_0.1.7_amd64.deb
 ibus-daemon -drx
 ibus engine dapeng
 ```
@@ -49,7 +55,7 @@ ibus engine dapeng
 
 ## 安装（Android）
 
-1. 下载 `DapengIME-0.1.6.apk`，允许「安装未知来源应用」；
+1. 下载 `DapengIME-0.1.7.apk`，允许「安装未知来源应用」；
 2. 安装后到「设置 → 系统 → 语言和输入法」启用「大鹏输入法」并设为默认。
 
 覆盖安装即可，签名与 0.1.1 一致。
