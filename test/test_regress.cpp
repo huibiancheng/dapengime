@@ -1502,6 +1502,10 @@ static void TestCumulativeNameLearn(const std::string& data,
             auto v = Unified(eng.e, "dongsitong", 12);
             Check(!v.empty() && First(v) == "董思佟",
                   "重开引擎后仍记住董思佟", Dump(v, 6));
+            /* 全拼学到的词按声母也要能命中：用户反馈打 dst 出不来董思佟 */
+            auto a = Unified(eng.e, "dst", 10);
+            Check(!a.empty() && First(a) == "董思佟",
+                  "声母 dst 首位也出董思佟", Dump(a, 6));
         } else {
             Check(false, "重开三字名用户库", "");
         }
