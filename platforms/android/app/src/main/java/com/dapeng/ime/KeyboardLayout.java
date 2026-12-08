@@ -644,9 +644,10 @@ public class KeyboardLayout extends LinearLayout {
                     final float x = rawX(ev, i), y = rawY(ev, i);
                     View k = hitTest(x, y, px(5));
                     /* 退格只接受直接按下，不能作为滑动的落点：
-                       否则快速打字时手指从 n/m 往右偏一点就误删一个字 */
-                    if (k != null && k != st.key
-                            && (st.repeating || !isRepeatKey(k))) {
+                       否则快速打字时手指从 n/m 往右偏一点就误删一个字；
+                       按住退格时也不改高亮，避免滑动后看起来像按了别的键 */
+                    if (!st.repeating && k != null && k != st.key
+                            && !isRepeatKey(k)) {
                         if (st.key != null) st.key.setPressed(false);
                         st.key = k;
                         k.setPressed(true);
