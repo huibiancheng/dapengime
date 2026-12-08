@@ -2858,6 +2858,20 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                      免得被当成词组简拼（li → 里 污染 lixg 的老坑）。 */
             const int chars = Utf8CharCount(target);
             if (chars >= 2 && chars <= 12) {
+                /* 完整全拼（nihao 能整段切成音节）时，词频要同时落到全拼键下。
+                   否则这里只记声母键 nh，下次打全拼 nihao 走全拼查询，
+                   查不到用户词，用户词频对全拼输入就整个失效了——表现就是
+                   「全拼选过的词下次还要重新选」。 */
+                if (CanSplitAll(key) && WordFitsPinyinLearn(key, target)) {
+                    eng->user.Add(key, target, delta);
+                    std::vector<ime::UserHit> fsib;
+                    eng->user.Exact(key, fsib);
+                    for (const auto& h : fsib) {
+                        if (h.word != target && h.count > 0.0f) {
+                            eng->user.Add(key, h.word, -h.count);
+                        }
+                    }
+                }
                 std::string learn_key = key;
                 if (key.size() > (size_t)chars) {
                     std::unordered_set<std::string> alt;
