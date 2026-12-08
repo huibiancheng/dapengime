@@ -3204,6 +3204,64 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
     return n;
 }
 
+/* 候选词的字节必须是一整串合法 UTF-8。词典偏移读错位时会把「半个汉字 +
+   相邻的权重字节」当成词，经 UTF-16 转换后剩下的尾巴就成了 0js / #js 这种
+   拉丁垃圾——它还会因为假权重很高抢到候选第一位。 */
+static bool CandUtf8Valid(const char* s) {
+    if (s == nullptr) return false;
+    const unsigned char* p = (const unsigned char*)s;
+    const size_t n = std::strlen(s);
+    size_t i = 0;
+    while (i < n) {
+        const unsigned c = p[i];
+        int len = 0;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else return false;
+        if (i + (size_t)len > n) return false;   /* 尾部缺续字节 */
+        for (int k = 1; k < len; ++k) {
+            if ((p[i + (size_t)k] & 0xC0) != 0x80) return false;
+        }
+        /* 过长编码 / 超范围码点同样算脏数据 */
+        if (len == 2 && c < 0xC2) return false;
+        if (len == 3 && c == 0xE0 && p[i + 1] < 0xA0) return false;
+        if (len == 4 && (c > 0xF4 || (c == 0xF0 && p[i + 1] < 0x90))) return false;
+        i += (size_t)len;
+    }
+    return n > 0;
+}
+
+static bool IsPureAsciiWord(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return false;
+    }
+    return !s.empty();
+}
+
+/* 纯字母输入下，纯 ASCII 候选只留"跟输入拼得出关系"的：
+     androidjava → android/java（字母消掉符号正好是输入）
+     c → C++ / d → %d（符号外只剩输入里的那个字母）
+   0js / #js / 7js 这类跟输入毫无关系的拉丁串一律丢掉。 */
+static bool AsciiCandidateMatches(const std::string& word, const std::string& in) {
+    std::string a;
+    a.reserve(word.size());
+    for (char c : word) {
+        if (c >= 'A' && c <= 'Z') a.push_back((char)(c - 'A' + 'a'));
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) a.push_back(c);
+    }
+    if (a.empty()) return false;
+    auto is_subseq = [](const std::string& x, const std::string& y) {
+        size_t j = 0;
+        for (size_t i = 0; i < y.size() && j < x.size(); ++i) {
+            if (x[j] == y[i]) ++j;
+        }
+        return j == x.size();
+    };
+    return is_subseq(a, in) || is_subseq(in, a);
+}
+
 IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                               int max_results, ImeCandidate* out) {
     if (!eng || !input || !out || max_results <= 0) return 0;
@@ -3223,6 +3281,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     auto push = [&](const ImeCandidate& c) {
         if ((int)merged.size() >= max_results) return;
         if (c.word[0] == '\0') return;
+        /* 脏数据三道闸：非法 UTF-8、NaN 权重、跟输入无关的拉丁串 */
+        if (!CandUtf8Valid(c.word)) return;
+        if (!(c.weight == c.weight)) return;
+        if (letters) {
+            const std::string w(c.word);
+            if (IsPureAsciiWord(w) && !AsciiCandidateMatches(w, in)) return;
+        }
         if (!seen.insert(c.word).second) return;
         merged.push_back(c);
     };

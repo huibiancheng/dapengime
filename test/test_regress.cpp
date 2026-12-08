@@ -1531,6 +1531,49 @@ static void TestCumulativeNameLearn(const std::string& data,
     }
 }
 
+/* 候选脏数据闸门：词典副本被截断/读错位、或者历史脏条目，会产出「0js」
+   「#js」这类跟拼音完全无关的拉丁串，权重还可能很大，直接抢到候选第一位
+   （用户反馈：打 dongsitong 首位是 0js，董思佟被挤到第二）。统一查询出口
+   必须挡住它们，同时不能误伤词典里真实的 ASCII 词条。 */
+static void TestNoiseGate(const std::string& data, const std::string& dir) {
+    Section("候选脏数据闸门（0js 类拉丁垃圾不出现在拼音候选里）");
+
+    const std::string ctx = dir + "/noise_gate";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开脏数据闸门引擎", ""); return; }
+    ime_learn(eng.e, "dongsitong", "董思佟", 1.0f);
+
+    const char* qs[] = {"dongsitong", "dst", "dapeng", "js", "htmljs", "dongsi"};
+    for (const char* q : qs) {
+        auto v = Unified(eng.e, q, 24);
+        bool ascii = false;
+        std::string ascii_txt;
+        for (const auto& c : v) {
+            bool pure = true;
+            for (const unsigned char* p = (const unsigned char*)c.word; *p; ++p) {
+                if (*p >= 0x80) { pure = false; break; }
+            }
+            if (pure) {
+                ascii = true;
+                if (ascii_txt.size() < 24) { ascii_txt += " "; ascii_txt += c.word; }
+            }
+        }
+        Check(!ascii, std::string("纯字母输入不返回纯 ASCII 候选：") + q, ascii_txt);
+    }
+
+    auto v = Unified(eng.e, "dongsitong", 12);
+    Check(!v.empty() && First(v) == "董思佟", "首位仍是董思佟", Dump(v, 6));
+
+    /* 闸门不能误伤词典里真实的 ASCII 词条（androidjava → android/java） */
+    auto a = Exact(eng.e, "androidjava");
+    Check(Find(a, "android/java") >= 0, "词典 ASCII 词条仍可查", Dump(a, 4));
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -1606,6 +1649,7 @@ int main(int argc, char** argv) {
     TestWordBigram(data, user_dir);
     TestAbbrevSentenceLearn(data, user_dir);
     TestCumulativeNameLearn(data, user_dir);
+    TestNoiseGate(data, user_dir);
 
     {
         const std::string api_user = user_dir + "/user_api.txt";
