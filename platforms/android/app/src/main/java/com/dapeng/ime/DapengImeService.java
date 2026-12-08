@@ -168,6 +168,34 @@ public class DapengImeService extends InputMethodService
         }
         int start = candidatesStart;
         int end = candidatesEnd;
+        if (start >= 0 && end >= start) {
+            final int composeLen = end - start;
+            /* 快速输入时宿主对 setComposingText 的回调可能滞后：
+               报上来的 composing 长度还是上一拍的，照它挪光标会让后续
+               字母插到旧位置，看起来就像“按键漏打了”。长度对不上就当
+               过期回调丢掉，只有光标确实离开了当前拼音区域才清空。 */
+            if (composeLen != buffer.length()) {
+                if (composeLen == 0 && composingStartAbs >= 0) {
+                    /* 只有光标确实跑到当前 composing 区域之外，才认为
+                       用户离开了拼音；否则是快速输入时滞后的空回调，
+                       照它清空会把刚按下的字母一起吞掉。 */
+                    int s = composingStartAbs;
+                    int e = s + buffer.length();
+                    if (newSelStart < s || newSelStart > e) {
+                        buffer.setLength(0);
+                        composingCursor = 0;
+                        composingStartAbs = -1;
+                        candidates = Collections.emptyList();
+                        refresh();
+                    }
+                }
+                return;
+            }
+            composingStartAbs = start;
+            composingCursor = Math.max(0,
+                    Math.min(newSelStart - start, buffer.length()));
+            return;
+        }
         if (start < 0 || end < start) {
             /* 有的宿主不上报 composing 区域：用缓存的绝对起点推算；
                光标已经跑到拼音外面则说明 composing 被宿主定型了，清空缓冲 */
