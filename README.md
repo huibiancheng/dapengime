@@ -178,6 +178,8 @@ ime/
 ├── test/
 │   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言
 │   ├── run_tests.bat           # 一键编译并运行回归测试
+│   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java）
+│   ├── android/                # 平台侧用例，目前守住回退键行为
 │   ├── test_core.cpp           # 命令行交互测试
 │   ├── test_learn.cpp          # 学词与 bigram 记录
 │   ├── test_user_trie.cpp      # 用户词库快照/WAL
@@ -673,12 +675,17 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、接口参数契约，共 138 条）：
+声母整句、累积成词、候选脏数据闸门、接口参数契约，共 320 条）：
 
 ```bash
 test/run_tests.bat          # Windows：编译到 build/ 后直接跑
-test/run_tests.sh           # Linux / macOS
+test/run_tests.sh           # Linux / macOS（顺带跑 Android 侧纯 Java 用例）
+test/run_android_tests.sh   # 只跑 Android 侧纯 Java 逻辑（javac + java，不需要模拟器）
 ```
+
+Android 侧的按键行为放在 `BackspacePlanner`（纯 Java，不引用 Android 类型）里决策，
+由 `test/android/BackspacePlannerTest.java` 守住——比如「整串拼音选完、中文已上屏
+后再按回退键，必须只是删一个字，不能把中文变回拼音」。
 
 失败会打印该条的实际候选列表（`词(消耗拼音数)`）并以退出码 1 结束，适合挂到提交前。
 用户词库写到临时目录（Windows `%TEMP%\dapeng_test_regress`），不碰真实词库。

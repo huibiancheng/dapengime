@@ -17,4 +17,9 @@ ${CXX:-g++} -std=c++17 -O2 -I"$ROOT/core/include" \
     "$ROOT/core/src/ime_config.cpp" \
     -o "$OUT/test_regress" -lpthread
 
+# Android 侧纯 Java 逻辑（回退键决策等）也一起过一遍，防止平台侧行为回归
+if [ -f "$ROOT/test/run_android_tests.sh" ]; then
+    sh "$ROOT/test/run_android_tests.sh" || { echo "[FAIL] Android 侧测试未通过" >&2; exit 1; }
+fi
+
 exec "$OUT/test_regress" "$ROOT/data" "$@"

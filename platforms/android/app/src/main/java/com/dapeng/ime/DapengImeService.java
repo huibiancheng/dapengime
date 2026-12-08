@@ -423,52 +423,62 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public void onBackspace() {
-        /* 组字中途（缓冲区里还有拼音）才整体撤销上一个已选词：删掉上屏的
-           中文，把对应拼音放回 composing 继续编辑。
-           整串都选完、缓冲区已空时不能再这么干——那时 composition 已经结束，
-           回退键就应该是普通的删一个字，否则会出现「删一下又变回拼音、候选栏
-           重新弹出来」这种反直觉的行为。 */
-        if (!committedWords.isEmpty() && buffer.length() > 0) {
-            CommittedWord last = committedWords.remove(committedWords.size() - 1);
-            final String rest = buffer.toString();
-            /* 先更新自己的状态再动 InputConnection：commitText/setComposingText
-               会同步回调 onUpdateSelection，晚改状态会被当成“光标离开 composing”
-               而把刚恢复的拼音清掉。 */
-            buffer.setLength(0);
-            buffer.append(last.pinyin).append(rest);
-            composingCursor = buffer.length();
-            composingStartAbs = -1;
-            lastCommitWord = null;
-            lastCommitPinyin = null;   /* 撤销后自动成词链作废 */
+        /* 判断规则全在 BackspacePlanner 里（纯 Java，有 JVM 单测守着）：
+           组字中途（缓冲区还有拼音）才整体撤销上一个已选词；
+           整串选完、缓冲区已空时 composition 已结束，只能是普通删字，
+           否则会出现「删一下又变回拼音、候选栏重新弹出来」。 */
+        CommittedWord last = committedWords.isEmpty()
+                ? null : committedWords.get(committedWords.size() - 1);
+        BackspacePlanner.Plan plan = BackspacePlanner.plan(
+                buffer, composingCursor,
+                last == null ? null : last.word,
+                last == null ? null : last.pinyin);
 
-            InputConnection ic = getCurrentInputConnection();
-            if (ic != null) {
-                /* 先收掉剩余拼音，光标落在已选词后面，再删掉那个词 */
-                ic.setComposingText("", 1);
-                ic.deleteSurroundingText(last.word.length(), 0);
+        switch (plan.kind) {
+            case UNDO_COMMITTED_WORD: {
+                committedWords.remove(committedWords.size() - 1);
+                /* 先更新自己的状态再动 InputConnection：commitText/setComposingText
+                   会同步回调 onUpdateSelection，晚改状态会被当成“光标离开 composing”
+                   而把刚恢复的拼音清掉。 */
+                buffer.setLength(0);
+                buffer.append(plan.restoredPinyin);
+                composingCursor = buffer.length();
+                composingStartAbs = -1;
+                lastCommitWord = null;
+                lastCommitPinyin = null;   /* 撤销后自动成词链作废 */
+
+                InputConnection ic = getCurrentInputConnection();
+                if (ic != null) {
+                    /* 先收掉剩余拼音，光标落在已选词后面，再删掉那个词 */
+                    ic.setComposingText("", 1);
+                    ic.deleteSurroundingText(plan.committedChars, 0);
+                }
+                refresh();
+                return;
             }
-            refresh();
-            return;
-        }
-
-        if (buffer.length() > 0) {
-            if (composingCursor > 0) {
+            case DELETE_PINYIN_CHAR: {
                 buffer.deleteCharAt(composingCursor - 1);
                 composingCursor--;
-            } else {
+                refresh();
+                return;
+            }
+            case DELETE_TEXT_CHAR: {
                 /* 光标已在拼音最前面：删输入框里 composing 前的一个字符 */
                 InputConnection ic = getCurrentInputConnection();
                 if (ic != null) ic.deleteSurroundingText(1, 0);
                 composingStartAbs = -1;   /* composing 起点左移，旧坐标作废 */
+                refresh();
+                return;
             }
-            refresh();
-            return;
+            default: {
+                /* composition 已结束（缓冲区空），已选词历史不再可撤销，
+                   顺手清掉，避免后面又拿旧状态回退。 */
+                committedWords.clear();
+                InputConnection ic = getCurrentInputConnection();
+                if (ic != null) ic.deleteSurroundingText(1, 0);
+                return;
+            }
         }
-        /* 到这里 composition 已结束（缓冲区空），已选词历史不再可撤销，
-           顺手清掉，避免后面又拿旧状态回退。 */
-        committedWords.clear();
-        InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.deleteSurroundingText(1, 0);
     }
 
     @Override
