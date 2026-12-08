@@ -1438,6 +1438,28 @@ static void TestAbbrevSentenceLearn(const std::string& data,
             Check(false, "打开改选降级引擎", "");
         }
     }
+
+    /* 完整全拼选词后，词频要落到全拼键下（不能只记声母键）：
+       nihao → 你好 之前只记 nh，下次全拼 nihao 走全拼查询查不到用户词，
+       用户词频对全拼输入整个失效——「全拼选过的词下次还要重新选」。 */
+    {
+        Eng eng(data, up);
+        if (eng.ok()) {
+            ime_learn_abbrev_sentence(eng.e, "nihao", "你好", 1.0f);
+            ime_learn_abbrev_sentence(eng.e, "nihao", "你好", 1.0f);
+            auto v = Unified(eng.e, "nihao", 6);
+            Check(!v.empty() && std::strcmp(v[0].word, "你好") == 0
+                    && v[0].is_user == 1,
+                  "全拼 nihao 选两次后 你好 置顶（记全拼键）", Dump(v, 5));
+            Check(FileHasLine(up, "nihao\t你好"),
+                  "全拼词以全拼为键写入用户词库");
+            /* 缩写键也照常记：nh 仍能打出 你好，不因这次改动退化 */
+            auto a = AbbrevSentence(eng.e, "nh", 4);
+            Check(Find(a, "你好") >= 0, "nh 缩写键仍出 你好", Dump(a, 4));
+        } else {
+            Check(false, "打开全拼学词引擎", "");
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
