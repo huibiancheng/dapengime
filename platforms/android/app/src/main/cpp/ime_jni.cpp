@@ -53,8 +53,16 @@ std::u16string Utf8ToUtf16(const char* s) {
         else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
         else { ++i; continue; }
         if (i + (size_t)len > n) break;
-        for (int k = 1; k < len; ++k) cp = (cp << 6) | (p[i + k] & 0x3F);
+        bool valid = true;
+        for (int k = 1; k < len; ++k) {
+            const unsigned char cc = p[i + (size_t)k];
+            /* 续字节必须是 10xxxxxx。核心侧 IsCjkWord 已挡脏用户词，
+               这里再兜一层，避免任何漏网的半行 UTF-8 变成「âr」乱码。 */
+            if ((cc & 0xC0) != 0x80) { valid = false; break; }
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
         i += (size_t)len;
+        if (!valid) continue;
         if (cp <= 0xFFFF) {
             out.push_back((char16_t)cp);
         } else {

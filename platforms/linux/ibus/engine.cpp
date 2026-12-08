@@ -115,6 +115,9 @@ struct EngineState {
     /* 声母整句：本次命中的输入与置顶候选，上屏时据此选专用学词接口 */
     std::string abbrev_input;
     std::vector<std::string> abbrev_words;
+    /* 自动成词的累积链：逐字选「董」+「思」+「佟」才能记住三字整词 */
+    std::string learnChainWord;
+    std::string learnChainPinyin;
 };
 
 G_DEFINE_TYPE(DapengEngine, dapeng_engine, IBUS_TYPE_ENGINE)
@@ -124,6 +127,20 @@ namespace {
 void hideAll(IBusEngine *engine) {
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
+}
+
+void clearLearnChain(EngineState *st) {
+    st->learnChainWord.clear();
+    st->learnChainPinyin.clear();
+}
+
+/* UTF-8 字符数：只数首字节，用于自动成词的 2~4 字上限 */
+int utf8Count(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
 }
 
 void commitText(IBusEngine *engine, const std::string &text) {
@@ -245,14 +262,16 @@ void commitCandidate(DapengEngine *self, int index) {
     if (consume <= 0) consume = static_cast<int>(st->buffer.size());
     consume = std::min(consume, static_cast<int>(st->buffer.size()));
 
+    const std::string py = st->buffer.substr(0, static_cast<size_t>(consume));
+    const std::string word(cand.word);
+    bool abbrev_hit = false;
     if (learnable && !emoji_mode) {
         /* 声母整句候选：走专用学词接口，按解出的词序列记 bigram，
            并把整句以声母串为键写进用户词库 */
-        bool abbrev_hit = false;
         if (!st->abbrev_input.empty() && st->abbrev_input == st->buffer) {
             for (const auto &w : st->abbrev_words) {
                 if (w == cand.word) {
-                    ime_learn_abbrev_sentence(g_engine, st->buffer.c_str(),
+                    ime_learn_abbrev_sentence(g_engine, py.c_str(),
                                               cand.word, 1.0f);
                     abbrev_hit = true;
                     break;
@@ -260,11 +279,30 @@ void commitCandidate(DapengEngine *self, int index) {
             }
         }
         if (!abbrev_hit) {
-            ime_learn(g_engine,
-                      st->buffer.substr(0, static_cast<size_t>(consume)).c_str(),
-                      cand.word, 1.0f);
+            ime_learn(g_engine, py.c_str(), cand.word, 1.0f);
         }
     }
+
+    /* 自动成词（累积式）：逐字选「董」+「思」+「佟」，最后整体记住
+       dongsitong→董思佟。旧版没有累积链，三字词永远学不进去。 */
+    if (learnable && !emoji_mode && !abbrev_hit) {
+        const std::string combo_word = st->learnChainWord + word;
+        const std::string combo_py = st->learnChainPinyin + py;
+        const int chars = utf8Count(combo_word);
+        if (chars == 1) {
+            st->learnChainWord = combo_word;
+            st->learnChainPinyin = combo_py;
+        } else if (chars <= 4 && combo_py.size() <= 32) {
+            st->learnChainWord = combo_word;
+            st->learnChainPinyin = combo_py;
+            ime_learn(g_engine, combo_py.c_str(), combo_word.c_str(), 1.0f);
+        } else {
+            clearLearnChain(st);
+        }
+    } else {
+        clearLearnChain(st);
+    }
+
     commitText(engine, cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));
@@ -276,6 +314,7 @@ void commitCandidate(DapengEngine *self, int index) {
     st->page = 0;
     if (st->buffer.empty()) {
         st->emoji = false;
+        clearLearnChain(st);
         st->cands.clear();
         hideAll(engine);
     } else {
@@ -288,6 +327,7 @@ void commitRaw(DapengEngine *self) {
     EngineState *st = self->state;
     commitText(engine, st->buffer);
     st->buffer.clear();
+    clearLearnChain(st);
     st->cursor = 0;
     st->cands.clear();
     st->page = 0;
@@ -316,6 +356,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     case IBUS_KEY_Escape:
         st->emoji = false;
         st->buffer.clear();
+        clearLearnChain(st);
         st->cands.clear();
         st->page = 0;
         hideAll(engine);
@@ -331,6 +372,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
         } else {
             st->emoji = false;
             st->buffer.clear();
+            clearLearnChain(st);
             hideAll(engine);
         }
         return TRUE;
@@ -384,6 +426,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     /* 其它键退出表情模式，按键交给应用 */
     st->emoji = false;
     st->buffer.clear();
+    clearLearnChain(st);
     st->cands.clear();
     st->page = 0;
     hideAll(engine);
@@ -550,6 +593,7 @@ void onFocusOut(IBusEngine *engine) {
 void onReset(IBusEngine *engine) {
     DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
     self->state->buffer.clear();
+    clearLearnChain(self->state);
     self->state->cursor = 0;
     self->state->cands.clear();
     self->state->page = 0;

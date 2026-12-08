@@ -3682,8 +3682,24 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
        把 user.txt 撑大；句子的价值在词与词的搭配上，走下面的 bigram。
        同时校验拼音键装得下这个词：自动成词在边界情况下会拼出
        "neng → 能能用" 这种对不上的条目，学进去就会排在「能」旁边。 */
-    if (Utf8CharCount(w) <= 4 && WordFitsPinyinLearn(py, w))
+    const int wc = Utf8CharCount(w);
+    if (wc <= 4 && WordFitsPinyinLearn(py, w)) {
         eng->user.Add(py_key, w, delta);
+        /* 多字词改选要能翻盘：同键旧词若被选过两次以上（100000+），
+           新词只有一次（10200+），不降级就永远排在后面——用户反馈的
+           dongsitong 先学「董思同」两次、再选「董思佟」一次就是这种情况。
+           与 ime_learn_abbrev_sentence 的缩写键降级保持一致。
+           单字不降级：同一个音本来就允许多个常用字各留各的次数。 */
+        if (wc >= 2 && delta > 0.0f) {
+            std::vector<ime::UserHit> sib;
+            eng->user.Exact(py_key, sib);
+            for (const auto& h : sib) {
+                if (h.word != w && h.count > 0.0f) {
+                    eng->user.Add(py_key, h.word, -h.count);
+                }
+            }
+        }
+    }
 
     /* 学 bigram：上一个上屏词 + 这个词。组句靠它消歧
        （"在/再"、"是/事/时"这类纯靠上下文才能定的同音词）。

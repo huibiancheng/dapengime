@@ -369,7 +369,11 @@ private:
     bool dquote_open_;
     bool squote_open_;
     std::string committed_prefix_;         /* 已选字，保留在 composition 前缀 */
-    std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音) */
+    std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音)，退格撤销用 */
+    /* 自动成词的累积链：与 history_ 分开，退格撤销仍逐词回退，
+       但学词时把「董」+「思」+「佟」整体记成 dongsitong→董思佟。 */
+    std::string learn_chain_word_;
+    std::string learn_chain_py_;
 
     ImeEngine* engine_;
     std::string pinyin_;
@@ -947,6 +951,9 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
             pinyin_ = last.second + pinyin_;
             pinyin_cursor_ = (int)pinyin_.size();
             history_.pop_back();
+            /* 撤销后累积链作废：不能拿已回退的字再拼下一次学词 */
+            learn_chain_word_.clear();
+            learn_chain_py_.clear();
             stage_ = STAGE_PHRASE;
             selected_ = 0;
             page_ = 0;
@@ -1293,17 +1300,28 @@ void CTsfTextService::CommitCurrent() {
         }
     }
 
-    /* 自动成词：本次选的和上一次选的在同一个 composition 里，就把两者拼成
-       一条用户词一起学。wukai 词库里只有「武凯/吴恺」，用户先选「五」再选
-       「开」，这两次落地后 wukai → 五开 才成为可整取的词，下次打 wukai
-       第一位就是它。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
-    if (learnable && !abbrev_hit && !history_.empty()) {
-        const std::pair<std::string, std::string>& prev = history_.back();
-        const std::string combo_py = LowerAscii(prev.second + py_raw);
-        const std::string combo_word = prev.first + word;
-        if (Utf8Count(combo_word) <= 4 && combo_py.size() <= 32) {
+    /* 自动成词（累积式）：同一个 composition 里连续选的字/词，累积拼成整词
+       一起学。逐字选「董」+「思」+「佟」，最后把「董思佟」整体记成
+       dongsitong→董思佟，下次打全拼直接出。旧版只学相邻两字，三字名
+       永远学不进去。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
+    if (learnable && !abbrev_hit) {
+        const std::string combo_word = learn_chain_word_ + word;
+        const std::string combo_py = LowerAscii(learn_chain_py_ + py_raw);
+        const int chars = Utf8Count(combo_word);
+        if (chars == 1) {
+            learn_chain_word_ = combo_word;
+            learn_chain_py_ = combo_py;
+        } else if (chars <= 4 && combo_py.size() <= 32) {
+            learn_chain_word_ = combo_word;
+            learn_chain_py_ = combo_py;
             ime_learn(engine_, combo_py.c_str(), combo_word.c_str(), 1.0f);
+        } else {
+            learn_chain_word_.clear();
+            learn_chain_py_.clear();
         }
+    } else {
+        learn_chain_word_.clear();
+        learn_chain_py_.clear();
     }
 
     /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入。
@@ -1324,6 +1342,9 @@ void CTsfTextService::CommitCurrent() {
     page_ = 0;
 
     if (pinyin_.empty()) {
+        /* composition 结束，累积链到此为止 */
+        learn_chain_word_.clear();
+        learn_chain_py_.clear();
         RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
     } else {
         UpdateCompositionText();
@@ -1371,6 +1392,9 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
         }
     }
     committed_prefix_ += word;
+    /* 标点结束 composition，累积链不再延续 */
+    learn_chain_word_.clear();
+    learn_chain_py_.clear();
 
     /* 剩余拼音一并原样上屏（跟回车的行为一致），再接标点 */
     std::string finals = committed_prefix_ + rest;
@@ -1397,6 +1421,8 @@ void CTsfTextService::ResetCompositionState() {
     fuzzy_mode_ = false;
     committed_prefix_.clear();
     history_.clear();
+    learn_chain_word_.clear();
+    learn_chain_py_.clear();
     pinyin_.clear();
     pinyin_cursor_ = 0;
     cursor_query_result_ = -1;

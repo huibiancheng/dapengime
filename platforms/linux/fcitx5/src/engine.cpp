@@ -48,6 +48,15 @@ inline bool hasCtrlOrAlt(const fcitx::Key &key) {
            key.states().test(fcitx::KeyState::Alt);
 }
 
+/* UTF-8 字符数：只数首字节，用于自动成词的 2~4 字上限 */
+inline int utf8Count(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
 } // namespace
 
 void State::clear() {
@@ -55,6 +64,8 @@ void State::clear() {
     cursor = 0;
     candidates.clear();
     page = 0;
+    learnChainWord.clear();
+    learnChainPinyin.clear();
 }
 
 Engine::Engine(fcitx::Instance *instance) : instance_(instance) {
@@ -343,23 +354,56 @@ void Engine::commitCandidate(fcitx::InputContext *ic, State *st, int index) {
         return;
     }
     const ImeCandidate cand = st->candidates[index];
-    int consume = cand.pinyin_len > 0 ? cand.pinyin_len
-                                      : static_cast<int>(st->buffer.size());
+    /* pinyin_len 为负 = 拼音对不上（Prefix 扩展/拼错纠正/模糊命中）：
+       按绝对值吃掉字母，但不学词，否则选错一次就把错误词钉进用户库。 */
+    const bool learnable = cand.pinyin_len >= 0;
+    int consume = cand.pinyin_len;
+    if (consume < 0) consume = -consume;
+    if (consume <= 0) consume = static_cast<int>(st->buffer.size());
     consume = std::min<int>(consume, static_cast<int>(st->buffer.size()));
 
-    /* 候选吃完整串纯字母输入 → 声母整句结果，按解出的词序列记 bigram */
-    bool all_letters = consume == static_cast<int>(st->buffer.size());
-    for (char c : st->buffer) {
-        if (c < 'a' || c > 'z') {
-            all_letters = false;
-            break;
+    std::string py = st->buffer.substr(0, static_cast<size_t>(consume));
+    const std::string word(cand.word);
+    bool abbrev_hit = false;
+    if (learnable) {
+        /* 候选吃完整串纯字母输入 → 声母整句结果，按解出的词序列记 bigram */
+        bool all_letters = consume == static_cast<int>(st->buffer.size());
+        for (char c : st->buffer) {
+            if (c < 'a' || c > 'z') {
+                all_letters = false;
+                break;
+            }
+        }
+        if (all_letters) {
+            ime_learn_abbrev_sentence(core_, py.c_str(), cand.word, 1.0f);
+            abbrev_hit = true;
+        } else {
+            ime_learn(core_, py.c_str(), cand.word, 1.0f);
         }
     }
-    if (all_letters) {
-        ime_learn_abbrev_sentence(core_, st->buffer.c_str(), cand.word, 1.0f);
+
+    /* 自动成词（累积式）：逐字选「董」+「思」+「佟」，最后把
+       dongsitong→董思佟 整体学进去。旧版只学相邻两字，三字名记不住。 */
+    if (learnable && !abbrev_hit) {
+        const std::string combo_word = st->learnChainWord + word;
+        const std::string combo_py = st->learnChainPinyin + py;
+        const int chars = utf8Count(combo_word);
+        if (chars == 1) {
+            st->learnChainWord = combo_word;
+            st->learnChainPinyin = combo_py;
+        } else if (chars <= 4 && combo_py.size() <= 32) {
+            st->learnChainWord = combo_word;
+            st->learnChainPinyin = combo_py;
+            ime_learn(core_, combo_py.c_str(), combo_word.c_str(), 1.0f);
+        } else {
+            st->learnChainWord.clear();
+            st->learnChainPinyin.clear();
+        }
     } else {
-        ime_learn(core_, st->buffer.substr(0, consume).c_str(), cand.word, 1.0f);
+        st->learnChainWord.clear();
+        st->learnChainPinyin.clear();
     }
+
     ic->commitString(cand.word);
 
     st->buffer.erase(0, static_cast<size_t>(consume));
