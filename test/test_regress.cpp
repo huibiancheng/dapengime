@@ -1468,6 +1468,65 @@ static void TestAbbrevSentenceLearn(const std::string& data,
     }
 }
 
+/* 三字人名的自动成词链：逐字选「董」+「思」+「佟」必须把整词
+   dongsitong→董思佟 记下来。旧版只学相邻两字（dongsi→董思、sitong→思佟），
+   三字名永远学不进去；用户反馈第一次选完下次候选只有「董思」。 */
+static void TestCumulativeNameLearn(const std::string& data,
+                                    const std::string& dir) {
+    Section("自动成词积累链（dongsitong → 董思佟）");
+
+    const std::string ctx = dir + "/name_chain";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+
+    {
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "打开三字名学词引擎", ""); return; }
+        /* 外壳（Android/Windows/Linux）逐次上屏时会同时学单段和累积段 */
+        ime_learn(eng.e, "dong", "董", 1.0f);
+        ime_learn(eng.e, "dongsi", "董思", 1.0f);
+        ime_learn(eng.e, "tong", "佟", 1.0f);
+        ime_learn(eng.e, "dongsitong", "董思佟", 1.0f);
+        auto v = Unified(eng.e, "dongsitong", 12);
+        Check(!v.empty() && First(v) == "董思佟",
+              "累积选字后 dongsitong 首位=董思佟", Dump(v, 6));
+    }
+    Check(FileHasLine(up, "dongsitong\t董思佟"),
+          "整词以完整全拼为键写入用户词库", "");
+
+    {
+        Eng eng(data, up);
+        if (eng.ok()) {
+            auto v = Unified(eng.e, "dongsitong", 12);
+            Check(!v.empty() && First(v) == "董思佟",
+                  "重开引擎后仍记住董思佟", Dump(v, 6));
+        } else {
+            Check(false, "重开三字名用户库", "");
+        }
+    }
+
+    /* 改选要能翻盘：旧同音词被选过两次（100000+）时，
+       新词只选一次（10200+）原本永远排不上，必须把旧词降级。 */
+    const std::string ctx2 = dir + "/name_conflict";
+    MAKE_DIR(ctx2.c_str());
+    const std::string up2 = ctx2 + "/user.txt";
+    std::remove(up2.c_str());
+    std::remove((ctx2 + "/user.dat").c_str());
+    {
+        Eng eng(data, up2);
+        if (!eng.ok()) { Check(false, "打开改选引擎", ""); return; }
+        ime_learn(eng.e, "dongsitong", "董思同", 1.0f);
+        ime_learn(eng.e, "dongsitong", "董思同", 1.0f);
+        ime_learn(eng.e, "dongsitong", "董思佟", 1.0f);
+        auto v = Unified(eng.e, "dongsitong", 12);
+        Check(!v.empty() && First(v) == "董思佟",
+              "改选一次后 dongsitong 首位=董思佟（旧词降级）", Dump(v, 6));
+        Check(Find(v, "董思同") > 0, "旧同音词保留为备选", Dump(v, 6));
+    }
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -1542,6 +1601,7 @@ int main(int argc, char** argv) {
     TestContextRank(data, user_dir);
     TestWordBigram(data, user_dir);
     TestAbbrevSentenceLearn(data, user_dir);
+    TestCumulativeNameLearn(data, user_dir);
 
     {
         const std::string api_user = user_dir + "/user_api.txt";

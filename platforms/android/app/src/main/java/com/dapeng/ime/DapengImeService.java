@@ -25,6 +25,7 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -88,6 +89,16 @@ public class DapengImeService extends InputMethodService
     private String lastCommitWord = null;
     /** 自动成词：上一次选中词对应的拼音段 */
     private String lastCommitPinyin = null;
+    /** 本次 composition 里已经选中的词：回退键按“最后一次选中的词”整体撤销 */
+    private static final class CommittedWord {
+        final String word;
+        final String pinyin;
+        CommittedWord(String word, String pinyin) {
+            this.word = word;
+            this.pinyin = pinyin;
+        }
+    }
+    private final List<CommittedWord> committedWords = new ArrayList<>();
     /** 当前展示在候选栏里的剪贴板文本（完整内容；显示时会截断） */
     private String pendingClip = "";
     /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
@@ -145,6 +156,7 @@ public class DapengImeService extends InputMethodService
         composingCursor = 0;
         lastCommitWord = null;
         lastCommitPinyin = null;
+        committedWords.clear();
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
@@ -160,6 +172,7 @@ public class DapengImeService extends InputMethodService
         composingCursor = 0;
         lastCommitWord = null;
         lastCommitPinyin = null;
+        committedWords.clear();
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
@@ -199,6 +212,7 @@ public class DapengImeService extends InputMethodService
                         buffer.setLength(0);
                         composingCursor = 0;
                         composingStartAbs = -1;
+                        committedWords.clear();
                         candidates = Collections.emptyList();
                         refresh();
                     }
@@ -220,6 +234,7 @@ public class DapengImeService extends InputMethodService
                 buffer.setLength(0);
                 composingCursor = 0;
                 composingStartAbs = -1;
+                committedWords.clear();
                 candidates = Collections.emptyList();
                 refresh();
                 return;
@@ -358,6 +373,8 @@ public class DapengImeService extends InputMethodService
             }
             return;
         }
+        /* 上一串已经上屏完：再敲字母就是新 composition，旧的选中词不再可撤销 */
+        if (buffer.length() == 0) committedWords.clear();
         if (composingCursor < 0) composingCursor = 0;
         if (composingCursor > buffer.length()) composingCursor = buffer.length();
         buffer.insert(composingCursor, out);
@@ -403,6 +420,31 @@ public class DapengImeService extends InputMethodService
 
     @Override
     public void onBackspace() {
+        /* 已经选过的词优先整体撤销：删掉上屏的中文，把对应的拼音放回
+           composing 继续编辑。没有可撤销的选中词时才退拼音/输入框字符。 */
+        if (!committedWords.isEmpty()) {
+            CommittedWord last = committedWords.remove(committedWords.size() - 1);
+            final String rest = buffer.toString();
+            /* 先更新自己的状态再动 InputConnection：commitText/setComposingText
+               会同步回调 onUpdateSelection，晚改状态会被当成“光标离开 composing”
+               而把刚恢复的拼音清掉。 */
+            buffer.setLength(0);
+            buffer.append(last.pinyin).append(rest);
+            composingCursor = buffer.length();
+            composingStartAbs = -1;
+            lastCommitWord = null;
+            lastCommitPinyin = null;   /* 撤销后自动成词链作废 */
+
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) {
+                /* 先收掉剩余拼音，光标落在已选词后面，再删掉那个词 */
+                ic.setComposingText("", 1);
+                ic.deleteSurroundingText(last.word.length(), 0);
+            }
+            refresh();
+            return;
+        }
+
         if (buffer.length() > 0) {
             if (composingCursor > 0) {
                 buffer.deleteCharAt(composingCursor - 1);
@@ -580,6 +622,7 @@ public class DapengImeService extends InputMethodService
         /* 最终结果（带标点）替换掉流式阶段的 composing 文本 */
         ic.commitText(result, 1);
         ic.finishComposingText();
+        committedWords.clear();   /* 语音整段上屏后不再属于拼音选词链 */
         voiceStreaming = false;
         Log.i("DapengVoice", "voice committed len=" + result.length());
         resetVoiceStatus();
@@ -707,12 +750,19 @@ public class DapengImeService extends InputMethodService
             return;
         }
 
-        int consume = cand.pinyinLen > 0
-                ? Math.min(cand.pinyinLen, buffer.length())
-                : buffer.length();
+        /* pinyin_len 为负 = 这段拼音不是该词的真拼音（Prefix 扩展、拼错纠正、
+           模糊命中）。上屏照样按绝对值吃掉字母，但绝不学词——否则选一次
+           「东四用」就把 dongsitong→东四用 钉进用户词库，越错越深。 */
+        final boolean learnable = cand.pinyinLen >= 0;
+        int consume = cand.pinyinLen;
+        if (consume < 0) consume = -consume;
+        if (consume <= 0) consume = buffer.length();
+        consume = Math.min(consume, buffer.length());
         if (consume <= 0) return;
 
         String pinyin = buffer.substring(0, consume).toLowerCase(Locale.ROOT);
+        /* 记录这次选中的词，回退键要按词整体撤销（不是逐字母删拼音） */
+        committedWords.add(new CommittedWord(cand.word, pinyin));
         ImeEngine e = engine;
         if (e != null) {
             /* 整串上屏的字母输入按声母整句学习（会逐词记 bigram，
@@ -720,28 +770,43 @@ public class DapengImeService extends InputMethodService
                单字除外：选最后一个单字（比如「五」+「开」的「开」）也会
                consume==整串，但它属于逐字拼词的最后一环，得走普通学词并
                继续自动成词，不能当整句把组合链断掉。 */
-            boolean abbrevHit = consume == buffer.length() && isLetters(pinyin)
-                    && cand.word.codePointCount(0, cand.word.length()) >= 2;
-            if (abbrevHit) {
-                e.learnAbbrevSentence(pinyin, cand.word);
-            } else {
-                e.learn(pinyin, cand.word, 1.0f);
-            }
-            /* 自动成词：同一个 composition 里连续选的字/词，把「上一次选的词 +
-               本次选的词」拼成一条组合词一起学。wukai 词库里只有「武凯/吴恺」，
-               用户先选「五」再选「开」，两次落地后 wukai→五开 才成为可整取的词，
-               下次打 wukai 第一位就是它。限制 2~4 字：再长基本是句子，学成词
-               只会污染候选。 */
-            if (!abbrevHit && lastCommitWord != null && !lastCommitWord.isEmpty()) {
-                String comboPy = lastCommitPinyin + pinyin;
-                String comboWord = lastCommitWord + cand.word;
-                if (comboWord.codePointCount(0, comboWord.length()) <= 4
-                        && comboPy.length() <= 32) {
-                    e.learn(comboPy, comboWord, 1.0f);
+            boolean abbrevHit = false;
+            if (learnable) {
+                abbrevHit = consume == buffer.length() && isLetters(pinyin)
+                        && cand.word.codePointCount(0, cand.word.length()) >= 2;
+                if (abbrevHit) {
+                    e.learnAbbrevSentence(pinyin, cand.word);
+                } else {
+                    e.learn(pinyin, cand.word, 1.0f);
                 }
             }
-            lastCommitWord = abbrevHit ? null : cand.word;
-            lastCommitPinyin = abbrevHit ? null : pinyin;
+            /* 自动成词（累积式）：同一个 composition 里连续选的字/词，累积拼成
+               整词学习。逐字选「董」+「思」+「佟」，最后把「董思佟」整体学成
+               dongsitong→董思佟，下次直接打出。只学 2~4 字的整词，超过 4 字
+               已经是一句话，学进去只会污染候选。 */
+            if (learnable && !abbrevHit) {
+                String comboWord = (lastCommitWord == null ? "" : lastCommitWord)
+                        + cand.word;
+                String comboPy = (lastCommitPinyin == null ? "" : lastCommitPinyin)
+                        + pinyin;
+                int chars = comboWord.codePointCount(0, comboWord.length());
+                if (chars == 1) {
+                    /* 第一个字：只记链，先不学（单字已由 e.learn 记过） */
+                    lastCommitWord = comboWord;
+                    lastCommitPinyin = comboPy;
+                } else if (chars <= 4 && comboPy.length() <= 32) {
+                    lastCommitWord = comboWord;
+                    lastCommitPinyin = comboPy;
+                    e.learn(comboPy, comboWord, 1.0f);
+                } else {
+                    lastCommitWord = null;
+                    lastCommitPinyin = null;
+                }
+            } else {
+                /* 不学的候选（拼音对不上）/整句上屏：组合链到此为止 */
+                lastCommitWord = null;
+                lastCommitPinyin = null;
+            }
         }
 
         InputConnection ic = getCurrentInputConnection();
@@ -777,6 +842,7 @@ public class DapengImeService extends InputMethodService
         /* 直接上屏（回车/标点/切换中英），选词链被打断 */
         lastCommitWord = null;
         lastCommitPinyin = null;
+        committedWords.clear();
         buffer.setLength(0);
         composingCursor = 0;
         composingStartAbs = -1;

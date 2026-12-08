@@ -23,6 +23,10 @@ public:
     int page = 0;                         /* 当前页，从 0 开始 */
     bool dqOpen = false;                  /* 双引号交替 */
     bool sqOpen = false;                  /* 单引号交替 */
+    /* 自动成词的累积链：同一个 composition 里连续选的字/词拼成整词学，
+       逐字选「董」+「思」+「佟」才能记住 dongsitong→董思佟。 */
+    std::string learnChainWord;
+    std::string learnChainPinyin;
 
     void clear();
 };
