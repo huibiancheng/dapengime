@@ -1,14 +1,22 @@
-# 大鹏输入法 v0.1.5
+# 大鹏输入法 v0.1.6
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
 
 ## 本次发布内容
 
-- Linux：IBus 引擎，`dapeng-ime_0.1.5_amd64.deb`（amd64）
-- Android：`DapengIME-0.1.5.apk`（arm64-v8a）
+- Linux：IBus 引擎，`dapeng-ime_0.1.6_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.6.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Linux 与 Android 的版本号为 0.1.5。
+本次统一 Linux 与 Android 的版本号为 0.1.6。
+
+## 0.1.6 更新
+
+- **选词记忆修好了（`dongsitong` → 董思佟）**：自动成词从「只拼上一个词 + 本次词」的两字链改成**累积式 2~4 字链**。逐字选「董」「思」「佟」时，最后一步会把整个 `dongsitong → 董思佟` 记进用户词库，下次直出第一位；重启引擎后依然在。Windows / Android / Linux（fcitx5、IBus）四端同步。
+- **改选同音词能翻盘**：以前同一拼音下被选过的旧词权重会一路累加（例：董思同），新选的词永远压不过去；现在多字词改选时把同键旧词计数清零降级，用户的选择真正生效。
+- **不再学错词**：`pinyin_len` 为负的候选（模糊纠正、前缀扩展、纠错命中）只上屏、不写用户词库，避免把纠错结果钉成用户词。
+- **Android 回退键撤销已选词**：选中候选后按回退键，会整体删掉最后选中的中文词并把那段拼音放回组字区，连续按可「后选先撤」逐词回退；没有已选词时才删拼音字符，不会再把选过的词留在屏幕上删不掉。
+- **Android 防乱码候选**：JNI 侧补 UTF-8 续字节校验，半行脏数据不再变成乱码候选词。
 
 ## 0.1.5 更新
 
@@ -32,7 +40,7 @@
 ## 安装（Linux）
 
 ```bash
-sudo apt install ./dapeng-ime_0.1.5_amd64.deb
+sudo apt install ./dapeng-ime_0.1.6_amd64.deb
 ibus-daemon -drx
 ibus engine dapeng
 ```
@@ -41,7 +49,7 @@ ibus engine dapeng
 
 ## 安装（Android）
 
-1. 下载 `DapengIME-0.1.5.apk`，允许「安装未知来源应用」；
+1. 下载 `DapengIME-0.1.6.apk`，允许「安装未知来源应用」；
 2. 安装后到「设置 → 系统 → 语言和输入法」启用「大鹏输入法」并设为默认。
 
 覆盖安装即可，签名与 0.1.1 一致。
