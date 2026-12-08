@@ -120,16 +120,31 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     private final java.util.LinkedHashMap<View, KeyAction> keyActions = new java.util.LinkedHashMap<>();
-    private View activeKey;
-    private boolean capturing, longFired;
-    private float downRawX, downRawY;
-    private final Runnable longFire = () -> {
-        longFired = true;
-        if (activeKey != null) {
-            KeyAction a = keyActions.get(activeKey);
-            if (a != null && a.longPress != null) a.longPress.run();
+
+    /**
+     * 每根手指各自的触摸状态。快速输入时两根手指经常短暂重叠
+     * （上一键还没抬起，下一键已经按下），必须按 pointerId 分别跟踪，
+     * 否则后来的 ACTION_POINTER_DOWN 会被整段忽略，表现就是“按键漏打”。
+     */
+    private static final class PointerState {
+        final int id;
+        final float downRawX, downRawY;
+        View key;
+        boolean longFired;
+        Runnable longFire;
+
+        PointerState(int id, float x, float y, View key) {
+            this.id = id;
+            this.downRawX = x;
+            this.downRawY = y;
+            this.key = key;
         }
-    };
+    }
+
+    private final java.util.LinkedHashMap<Integer, PointerState> pointers =
+            new java.util.LinkedHashMap<>();
+    /** 本次手势是否由键盘按键接管（DOWN 命中按键才接管） */
+    private boolean capturing;
 
     public KeyboardLayout(Context context, Listener listener) {
         super(context);
@@ -580,77 +595,140 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     /**
-     * 键盘级触摸分发：按下/滑动按最近键高亮，抬起按最后所在的键上屏。
+     * 键盘级触摸分发：按下/滑动按最近键高亮，抬起按抬起位置所在的键上屏。
      * 长按（字母标点、空格语音）与长按释放保持原有语义；
      * 退格、候选等未登记的视图仍走默认分发。
+     *
+     * 快速输入时多根手指可能重叠：DOWN 之后的第二根手指是
+     * ACTION_POINTER_DOWN、先抬起的那根是 ACTION_POINTER_UP。
+     * 这里按 pointerId 逐个跟踪，每根手指各自判定命中的键和长按，
+     * 不会因为“上一个键还没抬起”而吞掉下一个键。
      */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         final int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            View k = hitTest(ev.getRawX(), ev.getRawY(), 0);
-            if (k == null) {
+            PointerState st = beginPointer(ev, 0);
+            if (st == null) {
                 capturing = false;
                 return super.dispatchTouchEvent(ev);
             }
             capturing = true;
-            activeKey = k;
-            downRawX = ev.getRawX();
-            downRawY = ev.getRawY();
-            longFired = false;
-            repeatHandler.removeCallbacks(longFire);
-            k.setPressed(true);
-            KeyAction a = keyActions.get(k);
-            if (a != null && a.longPress != null) repeatHandler.postDelayed(longFire, 380);
             return true;
         }
         if (!capturing) return super.dispatchTouchEvent(ev);
 
         switch (action) {
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                beginPointer(ev, ev.getActionIndex());
+                return true;
+            }
             case MotionEvent.ACTION_MOVE: {
-                View k = hitTest(ev.getRawX(), ev.getRawY(), px(5));
-                if (k != null && k != activeKey) {
-                    if (activeKey != null) activeKey.setPressed(false);
-                    activeKey = k;
-                    k.setPressed(true);
-                }
-                double dx = ev.getRawX() - downRawX, dy = ev.getRawY() - downRawY;
-                if (!longFired && dx * dx + dy * dy > (double) px(14) * px(14)) {
-                    repeatHandler.removeCallbacks(longFire);
+                for (int i = 0; i < ev.getPointerCount(); ++i) {
+                    PointerState st = pointers.get(ev.getPointerId(i));
+                    if (st == null) continue;
+                    final float x = rawX(ev, i), y = rawY(ev, i);
+                    View k = hitTest(x, y, px(5));
+                    if (k != null && k != st.key) {
+                        if (st.key != null) st.key.setPressed(false);
+                        st.key = k;
+                        k.setPressed(true);
+                    }
+                    if (!st.longFired) {
+                        double dx = x - st.downRawX, dy = y - st.downRawY;
+                        if (dx * dx + dy * dy > (double) px(14) * px(14)) {
+                            cancelLongPress(st);
+                        }
+                    }
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP: {
-                repeatHandler.removeCallbacks(longFire);
-                View k = activeKey;
-                KeyAction a = k == null ? null : keyActions.get(k);
-                if (k != null) k.setPressed(false);
-                boolean fired = longFired;
-                activeKey = null;
+                endPointer(ev, ev.getActionIndex(), true);
                 capturing = false;
-                longFired = false;
-                if (fired) {
-                    if (a != null && a.longRelease != null) a.longRelease.run();
-                } else if (a != null && a.tap != null) {
-                    a.tap.run();
-                }
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                endPointer(ev, ev.getActionIndex(), true);
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
-                repeatHandler.removeCallbacks(longFire);
-                View k = activeKey;
-                KeyAction a = k == null ? null : keyActions.get(k);
-                if (k != null) k.setPressed(false);
-                boolean fired = longFired;
-                activeKey = null;
+                for (PointerState st : new ArrayList<>(pointers.values())) {
+                    cancelLongPress(st);
+                    if (st.key != null) st.key.setPressed(false);
+                    if (st.longFired && st.key != null) {
+                        KeyAction a = keyActions.get(st.key);
+                        if (a != null && a.longRelease != null) a.longRelease.run();
+                    }
+                }
+                pointers.clear();
                 capturing = false;
-                longFired = false;
-                if (fired && a != null && a.longRelease != null) a.longRelease.run();
                 return true;
             }
             default:
                 return true;
         }
+    }
+
+    /** 一根手指按下：命中按键就登记，并起长按计时 */
+    private PointerState beginPointer(MotionEvent ev, int index) {
+        final float x = rawX(ev, index), y = rawY(ev, index);
+        View k = hitTest(x, y, 0);
+        if (k == null) return null;
+        PointerState st = new PointerState(ev.getPointerId(index), x, y, k);
+        k.setPressed(true);
+        KeyAction a = keyActions.get(k);
+        if (a != null && a.longPress != null) {
+            st.longFire = () -> {
+                /* 抬起时已经移除；双保险，避免旧手指的计时打到新状态上 */
+                if (pointers.get(st.id) != st) return;
+                st.longFired = true;
+                if (st.key != null) {
+                    KeyAction ka = keyActions.get(st.key);
+                    if (ka != null && ka.longPress != null) ka.longPress.run();
+                }
+            };
+            repeatHandler.postDelayed(st.longFire, 380);
+        }
+        pointers.put(st.id, st);
+        return st;
+    }
+
+    /** 一根手指抬起：按抬起位置最终确认键位；长按过则只走 longRelease */
+    private void endPointer(MotionEvent ev, int index, boolean allowTap) {
+        PointerState st = pointers.remove(ev.getPointerId(index));
+        if (st == null) return;
+        cancelLongPress(st);
+        if (st.key != null) st.key.setPressed(false);
+        if (st.longFired) {
+            if (st.key != null) {
+                KeyAction a = keyActions.get(st.key);
+                if (a != null && a.longRelease != null) a.longRelease.run();
+            }
+            return;
+        }
+        if (!allowTap) return;
+        /* 抬手瞬间可能已经滑到相邻键，以抬起位置为准（滑动纠正） */
+        View k = hitTest(rawX(ev, index), rawY(ev, index), 0);
+        if (k != null) st.key = k;
+        KeyAction a = st.key == null ? null : keyActions.get(st.key);
+        if (a != null && a.tap != null) a.tap.run();
+    }
+
+    private void cancelLongPress(PointerState st) {
+        if (st.longFire != null) {
+            repeatHandler.removeCallbacks(st.longFire);
+            st.longFire = null;
+        }
+    }
+
+    /** 多指事件里按 pointer 下标取屏幕坐标（getRawX(int) 要 API 29） */
+    private float rawX(MotionEvent ev, int index) {
+        return ev.getX(index) + (ev.getRawX() - ev.getX());
+    }
+
+    private float rawY(MotionEvent ev, int index) {
+        return ev.getY(index) + (ev.getRawY() - ev.getY());
     }
 
     /** 给主键套一个带左上角小字的容器（数字 / 符号角标）；热区仍是整格 */
