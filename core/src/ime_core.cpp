@@ -642,6 +642,13 @@ struct ImeEngine {
        每个字母只算一次，之后只做上下文重排。 */
     std::unordered_map<std::string,
         std::vector<std::pair<std::string, float>>> letter_cache;
+
+    /* 用户词的声母索引：键是「每音节首字母」（dongsitong → dst），值是词。
+       用户词库小（几百到几千条），learn 后置为失效，下次简拼查询时整体重建。
+       没有它，全拼学过的「董思佟」在打 dst 时永远不出现。 */
+    std::unordered_map<std::string,
+        std::vector<std::pair<std::string, float>>> user_initials;
+    bool user_initials_valid = false;
 };
 
 namespace {
@@ -734,6 +741,12 @@ void LoadBigram(const std::string& path,
 
 extern "C" {
 
+/* 用户词声母索引：pinyin → 每音节首字母串；实现放在 IsWholeSyllable 之后。
+   声明与定义必须同处 extern "C" 之内（本文件内部辅助函数都在这个块里）。 */
+static std::string UserInitialsKey(const std::string& pinyin);
+static const std::unordered_map<std::string,
+    std::vector<std::pair<std::string, float>>>& UserInitials(ImeEngine* eng);
+
 IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
                             const char* cand_path, const char* user_path) {
     g_last_error.clear();
@@ -818,6 +831,22 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
             auto it = merged.find(h.word);
             if (it == merged.end() || w > it->second.weight) {
                 merged[h.word] = Merged{ w, 1, chars };
+            }
+        }
+    }
+
+    /* 全拼学过的词也要能被声母命中：dongsitong → 董思佟 学完，打 dst
+       就要出「董思佟」。用户词库里的键是全拼，靠声母索引再折一次。 */
+    {
+        const auto& initials = UserInitials(eng);
+        auto it = initials.find(key);
+        if (it != initials.end()) {
+            for (const auto& h : it->second) {
+                float w = user_boost(h.second);
+                auto mi = merged.find(h.first);
+                if (mi == merged.end() || w > mi->second.weight) {
+                    merged[h.first] = Merged{ w, 1, (int)key.size() };
+                }
             }
         }
     }
@@ -1059,6 +1088,43 @@ static bool IsWholeSyllable(const std::string& u) {
         return s;
     }();
     return kSet.find(u) != kSet.end();
+}
+
+/* 拼音键 → 声母串：只在能整段切成完整音节时成立（dongsitong → dst）。
+   混拼/半音节的用户键（fenghl、nh）本身不是全拼，转声母没有意义，返回空。 */
+static std::string UserInitialsKey(const std::string& pinyin) {
+    std::vector<std::string> units;
+    if (!SplitUnits(pinyin, units)) return std::string();
+    if (units.size() < 2 || units.size() > 20) return std::string();
+    std::string key;
+    key.reserve(units.size());
+    for (const auto& u : units) {
+        if (!IsWholeSyllable(u)) return std::string();
+        key.push_back(u[0]);
+    }
+    return key;
+}
+
+static const std::unordered_map<std::string,
+    std::vector<std::pair<std::string, float>>>& UserInitials(ImeEngine* eng) {
+    if (!eng->user_initials_valid) {
+        eng->user_initials.clear();
+        std::vector<ime::UserHit> all;
+        eng->user.Prefix("", all);
+        for (const auto& h : all) {
+            const std::string key = UserInitialsKey(h.pinyin);
+            if (key.empty()) continue;
+            int chars = 0;
+            for (unsigned char c : h.word) {
+                if ((c & 0xC0) != 0x80) ++chars;
+            }
+            /* 一个声母对应一个字：打 dst 只能吃掉 3 个字母，字数对不上会错位 */
+            if (chars != (int)key.size()) continue;
+            eng->user_initials[key].emplace_back(h.word, h.count);
+        }
+        eng->user_initials_valid = true;
+    }
+    return eng->user_initials;
 }
 
 /* 把所有以 partial 开头的完整音节列出来：t → ta/tai/tan/tang/tao/te/ti/... */
@@ -2841,6 +2907,7 @@ IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
     const std::string key(initials);
     const std::string target(sentence);
     if (target.empty()) return;
+    eng->user_initials_valid = false;   /* 用户词变了，声母索引下次重建 */
 
     std::vector<DecodedInitials> cands;
     /* 学词时要拿到"按词拆开"的路径来记 bigram，所以关闭整词置顶 */
@@ -3668,6 +3735,7 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
+    eng->user_initials_valid = false;   /* 用户词变了，声母索引下次重建 */
 
     /* 最近上屏：同层候选里给刚用过的词一点加分（最多记 20 个） */
     eng->recent_words.push_front(w);
