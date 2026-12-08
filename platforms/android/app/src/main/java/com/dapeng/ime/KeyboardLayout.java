@@ -96,6 +96,8 @@ public class KeyboardLayout extends LinearLayout {
     private static final String CAND_TAG = "cand";
     /** 超过这个数量才显示展开箭头（一行大约放得下 6~7 个词） */
     private static final int EXPAND_THRESHOLD = 8;
+    /** 展开面板按几列平分宽度：单字候选也占满一格，不再是细长条不好按 */
+    private static final int EXPAND_COLUMNS = 6;
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
     private String composing = "";
@@ -221,7 +223,7 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
 
         /* 展开的多行候选：占住键盘原来的高度，选中后收起 */
-        expandGrid = new CandidateGrid(context, px(46), 0);
+        expandGrid = new CandidateGrid(context, px(54), 0);
         expandScroll = new ScrollView(context);
         expandScroll.setFillViewport(true);
         expandScroll.setBackgroundColor(Color.rgb(232, 235, 241));
@@ -354,6 +356,12 @@ public class KeyboardLayout extends LinearLayout {
 
         expandGrid.removeAllViews();
         int inset = px(3);
+        /* 单字候选原来只有文字那么宽（约 30dp），手指很难点中。给每个候选
+           兜一个最小宽度：面板宽度按 EXPAND_COLUMNS 列平分，字数少的词也
+           占满整格，触摸面积不小于 48dp 的系统标准。 */
+        int avail = getWidth() - getPaddingLeft() - getPaddingRight();
+        int minW = avail > 0 ? avail / EXPAND_COLUMNS - inset * 2 : px(60);
+        if (minW < px(48)) minW = px(48);
         for (int i = 0; i < lastCandidates.size(); ++i) {
             final int index = i;
             TextView tv = new TextView(getContext());
@@ -362,6 +370,7 @@ public class KeyboardLayout extends LinearLayout {
             tv.setTextColor(Color.rgb(28, 30, 36));
             tv.setGravity(Gravity.CENTER);
             tv.setSingleLine(true);
+            tv.setMinWidth(minW);
             tv.setPadding(px(6), 0, px(6), 0);
             tv.setBackground(roundRect(Color.WHITE, px(8)));
             tv.setOnClickListener(v -> {
