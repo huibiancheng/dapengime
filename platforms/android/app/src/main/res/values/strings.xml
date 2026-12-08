@@ -3,4 +3,5 @@
     <string name="app_name">大鹏输入法</string>
     <string name="ime_name">大鹏拼音</string>
     <string name="subtype_pinyin">拼音</string>
+    <string name="settings_title">大鹏拼音设置</string>
 </resources>
