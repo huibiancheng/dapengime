@@ -793,6 +793,12 @@ static void TestSentence(ImeEngine* e) {
         auto r = Unified(e, "woyaochifanle", 16);
         Check(!r.empty() && First(r) == "我要吃饭了",
               "句尾纠错不影响正确输入 woyaochifanle", Dump(r, 6));
+        /* 相邻键纠正不能把实义词顶掉：dongsitong 想打「东四通/东四同」，
+           「用」字频更高，但纠正后仍是单字拼凑（score 不转正），
+           不能把 tong 纠成 yong 顶成「东四用」。 */
+        auto dt = Unified(e, "dongsitong", 16);
+        Check(!dt.empty() && First(dt) == "东四同",
+              "句尾纠错不误纠 dongsitong（首位=东四同，不是 东四用）", Dump(dt, 6));
     }
 }
 
