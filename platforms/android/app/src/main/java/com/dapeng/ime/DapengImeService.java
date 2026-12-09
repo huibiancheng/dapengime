@@ -535,6 +535,12 @@ public class DapengImeService extends InputMethodService
             return;
         }
 
+        /* 语音模型不随 APK 走：没装就先下载，装好后再长按就能直接说话 */
+        if (!VoicePack.isReady(this)) {
+            startVoicePackDownload();
+            return;
+        }
+
         commitRaw();   /* 先把正在拼的拼音上屏，语音结果接在后面 */
         voiceListening = true;
         lastVoicePartial = "";
@@ -617,6 +623,51 @@ public class DapengImeService extends InputMethodService
             mainHandler.removeCallbacks(voiceWatchdog);
             mainHandler.postDelayed(voiceWatchdog, 1500);
         }
+    }
+
+    /**
+     * 首次使用语音输入：模型没在包里，就地下载。
+     * 下载完不会自动开始录音（长按可能早就松手了），提示用户再长按一次。
+     */
+    private void startVoicePackDownload() {
+        if (VoicePack.isDownloading()) {
+            Toast.makeText(this, "语音包正在下载，请稍等", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        commitRaw();
+        Toast.makeText(this, "首次使用语音输入，需要下载语音包（约 30MB）",
+                Toast.LENGTH_LONG).show();
+        if (keyboard != null) {
+            keyboard.setComposing("正在下载语音包…");
+            keyboard.setCandidates(Collections.emptyList());
+        }
+        VoicePack.download(this, new VoicePack.Listener() {
+            @Override
+            public void onProgress(long done, long total) {
+                if (destroyed || keyboard == null) return;
+                String pct = total > 0 ? String.format(Locale.US, "%d%%", done * 100 / total) : "";
+                String size = String.format(Locale.US, "%.1fMB", done / 1048576.0);
+                String all = total > 0 ? String.format(Locale.US, " / %.1fMB", total / 1048576.0) : "";
+                keyboard.setComposing("正在下载语音包 " + pct + "  " + size + all);
+            }
+
+            @Override
+            public void onReady() {
+                if (destroyed) return;
+                resetVoiceStatus();
+                Toast.makeText(DapengImeService.this,
+                        "语音包已就绪，再长按空格说话", Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(String message) {
+                if (destroyed) return;
+                resetVoiceStatus();
+                Log.w("DapengVoice", "语音包下载失败：" + message);
+                Toast.makeText(DapengImeService.this,
+                        "语音包下载失败：" + message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void finishVoice(String text) {

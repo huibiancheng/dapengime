@@ -14,11 +14,14 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerResult;
 import com.k2fsa.sherpa.onnx.OnlineStream;
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig;
 
+import java.io.File;
+
 /**
  * 端侧流式语音识别（sherpa-onnx）。
  *
- * 模型直接放在 assets/sherpa，首次使用时加载一次并常驻。
- * 录音线程边录边解码，partial 回调给上层做实时字幕，松手后回调最终文本。
+ * 模型不随 APK 分发，由 {@link VoicePack} 在首次使用时下载到 filesDir/voice/，
+ * 这里按绝对路径加载（{@code new OnlineRecognizer(null, config)} 走 newFromFile），
+ * 加载一次后常驻。录音线程边录边解码，partial 回调给上层做实时字幕，松手后回调最终文本。
  */
 public final class VoiceInput {
 
@@ -33,7 +36,10 @@ public final class VoiceInput {
     }
 
     private static final int SAMPLE_RATE = 16000;
-    private static final String MODEL_DIR = "sherpa/";
+    private static final String ENCODER = "encoder-epoch-99-avg-1.int8.onnx";
+    private static final String DECODER = "decoder-epoch-99-avg-1.onnx";
+    private static final String JOINER = "joiner-epoch-99-avg-1.int8.onnx";
+    private static final String TOKENS = "tokens.txt";
 
     private final Context context;
     /** 保护录音线程状态，不能和模型加载共用，否则主线程 start 会被加载卡住 */
@@ -97,6 +103,7 @@ public final class VoiceInput {
 
     /** 在输入法启动时后台预热模型，避免第一次长按要等加载 */
     public void warmUp() {
+        if (!VoicePack.isReady(context)) return;   /* 还没下载，别在这儿触发下载 */
         try {
             recognizer();
         } catch (Throwable ignored) {
@@ -108,21 +115,28 @@ public final class VoiceInput {
     private OnlineRecognizer recognizer() {
         synchronized (modelLock) {
             if (recognizer != null) return recognizer;
+            if (!VoicePack.isReady(context)) {
+                writeInitState("no-pack");
+                return null;
+            }
             writeInitState("start");
 
             try {
+                /* 模型放在 filesDir/voice，用绝对路径加载；AssetManager 传 null
+                   时 sherpa 走 newFromFile，不再要求模型在 APK assets 里。 */
+                File dir = VoicePack.dir(context);
                 FeatureConfig feat = new FeatureConfig();
                 feat.setSampleRate(SAMPLE_RATE);
                 feat.setFeatureDim(80);
 
                 OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
-                transducer.setEncoder(MODEL_DIR + "encoder-epoch-99-avg-1.int8.onnx");
-                transducer.setDecoder(MODEL_DIR + "decoder-epoch-99-avg-1.onnx");
-                transducer.setJoiner(MODEL_DIR + "joiner-epoch-99-avg-1.int8.onnx");
+                transducer.setEncoder(new File(dir, ENCODER).getAbsolutePath());
+                transducer.setDecoder(new File(dir, DECODER).getAbsolutePath());
+                transducer.setJoiner(new File(dir, JOINER).getAbsolutePath());
 
                 OnlineModelConfig model = new OnlineModelConfig();
                 model.setTransducer(transducer);
-                model.setTokens(MODEL_DIR + "tokens.txt");
+                model.setTokens(new File(dir, TOKENS).getAbsolutePath());
                 model.setNumThreads(2);
                 model.setModelType("zipformer");
 
@@ -134,7 +148,7 @@ public final class VoiceInput {
                    native 直接终止进程，导致键盘反复弹出关闭。先在可用性上兜住。 */
                 config.setDecodingMethod("greedy_search");
 
-                OnlineRecognizer r = new OnlineRecognizer(context.getAssets(), config);
+                OnlineRecognizer r = new OnlineRecognizer(null, config);
                 recognizer = r;
                 writeInitState(r != null ? "ok" : "null");
                 return r;
@@ -220,6 +234,10 @@ public final class VoiceInput {
         OnlineStream stream = null;
         try {
             OnlineRecognizer rec = recognizer();
+            if (rec == null) {
+                callback.onError(VoicePack.isReady(context) ? "语音识别器初始化失败" : "语音包还没下载");
+                return;
+            }
 
             int minBuf = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,

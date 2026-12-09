@@ -1,7 +1,7 @@
 #!/bin/sh
 # 下载 Android 语音输入依赖（体积大，不进 git）：
 #   platforms/android/app/libs/sherpa-onnx-2.0.3.aar
-#   platforms/android/app/src/main/assets/sherpa/ 下的 int8 流式中文模型
+#   platforms/android/voice/ 下的 int8 流式中文模型（不进 APK，按需打包下载）
 #
 # 默认走国内镜像，可用环境变量覆盖：
 #   SHERPA_GH_MIRROR=https://gh-proxy.com/
@@ -10,7 +10,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 AAR_DIR="$ROOT/platforms/android/app/libs"
-MODEL_DIR="$ROOT/platforms/android/app/src/main/assets/sherpa"
+MODEL_DIR="$ROOT/platforms/android/voice"
 GH="${SHERPA_GH_MIRROR-https://gh-proxy.com/}"
 HF="${SHERPA_HF_MIRROR-https://hf-mirror.com}"
 MODEL_REPO="$HF/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23/resolve/main"
