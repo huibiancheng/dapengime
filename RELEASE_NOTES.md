@@ -1,14 +1,26 @@
-# 大鹏输入法 v0.1.8
+# 大鹏输入法 v0.1.9
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
 
 ## 本次发布内容
 
-- Linux：IBus 引擎，`dapeng-ime_0.1.8_amd64.deb`（amd64）
-- Android：`DapengIME-0.1.8.apk`（arm64-v8a）
+- Linux：IBus 引擎，`dapeng-ime_0.1.9_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.9.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Linux 与 Android 的版本号为 0.1.8。
+本次统一 Linux 与 Android 的版本号为 0.1.9。
+
+## 0.1.9 更新
+
+- **安装包瘦身 31MB，语音模型改成按需下载**：语音识别模型（zipformer int8，约 27MB）以前直接打进 APK，不做语音输入的人也得背着这份体积。现在拆成独立语音包，APK 从 75MB 降到 **44MB**；第一次长按空格说话时才下载，之后常驻本地、完全离线可用。
+- **不用再手动找模型了**：长按空格若还没装语音包，候选栏直接显示「正在下载语音包 42% 13.2MB / 26.7MB」，装好后提示再长按一次即开始录音。设置页新增「语音输入」一栏，能看到是否已安装、占多少体积，也可随时删除重下。
+- **语音包有完整性校验**：包内带 `manifest.txt`，逐文件 sha256 + 大小比对，校验不过整包作废，绝不留半截模型导致语音 native 崩进程；解压前挡 `../` 路径（zip-slip），不会写到目录外。
+- **国内网络能下得动**：直连 GitHub 超时自动换 gh-proxy / ghfast / ghproxy 镜像，仍失败则原样报错，不留下损坏文件。
+- **权限只用一次**：Manifest 只加了 `INTERNET`，唯一用途是下载模型；输入内容一个字节都不出本机。
+- **构建工具收口**：新增 `platforms/android/tools/build-apk.sh`，把 arena 限制、文件系统兼容层、堆参数三件事封在一起，一条命令从干净状态出包，不再依赖手工往中间目录拷文件。
+
+语音包地址（App 内置，固定不变）：
+`https://github.com/huibiancheng/dapengime/releases/download/voice/dapeng-voice-zh.zip`
 
 ## 0.1.8 更新
 
@@ -53,7 +65,7 @@
 ## 安装（Linux）
 
 ```bash
-sudo apt install ./dapeng-ime_0.1.7_amd64.deb
+sudo apt install ./dapeng-ime_0.1.9_amd64.deb
 ibus-daemon -drx
 ibus engine dapeng
 ```
@@ -62,7 +74,7 @@ ibus engine dapeng
 
 ## 安装（Android）
 
-1. 下载 `DapengIME-0.1.7.apk`，允许「安装未知来源应用」；
+1. 下载 `DapengIME-0.1.9.apk`，允许「安装未知来源应用」；
 2. 安装后到「设置 → 系统 → 语言和输入法」启用「大鹏输入法」并设为默认。
 
 覆盖安装即可，签名与 0.1.1 一致。
