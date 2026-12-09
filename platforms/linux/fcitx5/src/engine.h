@@ -10,6 +10,7 @@
 
 #include "ime_config.h"
 #include "ime_core.h"
+#include "ime_session.h"
 
 namespace dapeng {
 
@@ -17,16 +18,17 @@ namespace dapeng {
  * 因为 fcitx5 同时可能有多个 IC 处于焦点（多座位、远程桌面）。 */
 class State : public fcitx::InputContextProperty {
 public:
+    /* 输入法逻辑全在 core 会话；下面几个字段只是显示镜像 */
+    ImeSession *session = nullptr;
     std::string buffer;                   /* 当前拼音串 */
     int cursor = 0;                       /* 光标在 buffer 中的位置：退格删前、字母插入 */
     std::vector<ImeCandidate> candidates; /* 整串候选（未分页） */
     int page = 0;                         /* 当前页，从 0 开始 */
     bool dqOpen = false;                  /* 双引号交替 */
     bool sqOpen = false;                  /* 单引号交替 */
-    /* 自动成词的累积链：同一个 composition 里连续选的字/词拼成整词学，
-       逐字选「董」+「思」+「佟」才能记住 dongsitong→董思佟。 */
-    std::string learnChainWord;
-    std::string learnChainPinyin;
+    ~State() override {
+        if (session) { ime_session_close(session); session = nullptr; }
+    }
 
     void clear();
 };

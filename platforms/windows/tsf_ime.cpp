@@ -18,6 +18,8 @@
 #include <objbase.h>
 #include <shlwapi.h>
 
+#include "ime_session.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -189,6 +191,17 @@ static std::wstring Utf8ToWide(const char* s) {
     return out;
 }
 
+static std::string WideToUtf8(const std::wstring& s) {
+    if (s.empty()) return std::string();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(),
+                                      nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), &out[0], n,
+                        nullptr, nullptr);
+    return out;
+}
+
 static void GetModuleDir(std::wstring* dir) {
     wchar_t path[MAX_PATH] = {0};
     GetModuleFileNameW(g_hinst, path, MAX_PATH);
@@ -227,6 +240,7 @@ enum EditOp {
     OP_COMMIT,
     OP_CANCEL,
     OP_INSERT,     /* 没有组成、直接往光标处插文本（全角标点用） */
+    OP_UNDO_CHARS, /* 撤销已上屏中文：caret = 要删的 UTF-16 字符数 */
     OP_SYNC_CURSOR /* 只读：查询光标在 composition 中的字符偏移 */
 };
 
@@ -343,6 +357,8 @@ private:
     void EnterCharStage();
     void CancelComposition();
     void ResetCompositionState();
+    /* 把 core 会话里的缓冲/光标/模式镜像回外壳显示字段（判断仍全在 core） */
+    void SyncFromCore();
     /* 拼音光标：从输入框当前选区同步，退格删光标前、字母插光标处 */
     void SyncPinyinCursor();
     /* 把 committed_prefix_ + pinyin_ 写回 composition，并把光标放回 pinyin_cursor_ */
@@ -368,14 +384,11 @@ private:
     /* 引号成对交替：true = 下一次出左引号 */
     bool dquote_open_;
     bool squote_open_;
-    std::string committed_prefix_;         /* 已选字，保留在 composition 前缀 */
-    std::vector<std::pair<std::string, std::string>> history_;  /* (已选词, 消耗的拼音)，退格撤销用 */
-    /* 自动成词的累积链：与 history_ 分开，退格撤销仍逐词回退，
-       但学词时把「董」+「思」+「佟」整体记成 dongsitong→董思佟。 */
-    std::string learn_chain_word_;
-    std::string learn_chain_py_;
+    std::string committed_prefix_;         /* 已选字，core 会话的镜像，仅供显示 */
 
     ImeEngine* engine_;
+    /* 唯一持有输入法逻辑的对象：缓冲、排序、学词、成词链、回退决策 */
+    ImeSession* session_;
     std::string pinyin_;
     /** 光标在 pinyin_ 中的字节位置（拼音是 ASCII，等同字符数） */
     int pinyin_cursor_;
@@ -400,7 +413,8 @@ private:
 CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
-      activated_(false), composing_(false), engine_(nullptr), pinyin_cursor_(0),
+      activated_(false), composing_(false), engine_(nullptr), session_(nullptr),
+      pinyin_cursor_(0),
       cursor_query_result_(-1), selected_(0), page_(0),
       page_size_(IME_PAGE_SIZE_DEFAULT),
       stage_(STAGE_PHRASE), fuzzy_mode_(false),
@@ -412,6 +426,7 @@ CTsfTextService::CTsfTextService()
 
 CTsfTextService::~CTsfTextService() {
     if (langbar_) { LangBar_Destroy(langbar_); langbar_ = nullptr; }
+    if (session_) { ime_session_close(session_); session_ = nullptr; }
     if (engine_) { ime_close(engine_); engine_ = nullptr; }
     InterlockedDecrement(&g_lock_count);
 }
@@ -498,6 +513,8 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         OutputDebugStringA("\n");
         return E_FAIL;
     }
+    if (session_) { ime_session_close(session_); session_ = nullptr; }
+    session_ = ime_session_create(engine_);
 
     /* 读用户配置：每页候选数 + 翻页键。文件不存在就用默认值（9 个 / - =） */
     ReloadConfig();
@@ -548,6 +565,7 @@ STDMETHODIMP CTsfTextService::Deactivate() {
     if (composition_) { composition_->Release(); composition_ = nullptr; }
     if (context_) { context_->Release(); context_ = nullptr; }
     if (thread_mgr_) { thread_mgr_->Release(); thread_mgr_ = nullptr; }
+    if (session_) { ime_session_close(session_); session_ = nullptr; }
     if (engine_) { ime_close(engine_); engine_ = nullptr; }
 
     activated_ = false;
@@ -866,9 +884,11 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
             return S_OK;
         }
         ResetCompositionState();
-        pinyin_.clear();
-        pinyin_.push_back(LetterChar(wp, UpperLetter()));
-        pinyin_cursor_ = 1;
+        {
+            const char c = LetterChar(wp, UpperLetter());
+            ime_session_insert(session_, std::string(1, c).c_str());
+            SyncFromCore();
+        }
         composing_ = true;
         RequestEdit(OP_START, Utf8ToWide(pinyin_.c_str()));
         RefreshCandidates();
@@ -883,12 +903,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     if (IsLetterKey(wp)) {
         /* 继续输入剩余拼音；composition 文本 = 已选字 + 剩余拼音 */
         if (pinyin_.size() < 32) {
-            if (pinyin_cursor_ < 0) pinyin_cursor_ = 0;
-            if (pinyin_cursor_ > (int)pinyin_.size()) pinyin_cursor_ = (int)pinyin_.size();
-            pinyin_.insert(pinyin_.begin() + pinyin_cursor_,
-                           LetterChar(wp, UpperLetter()));
-            ++pinyin_cursor_;
-            stage_ = STAGE_PHRASE;
+            ime_session_set_cursor(session_, pinyin_cursor_);
+            {
+                const char c = LetterChar(wp, UpperLetter());
+                ime_session_insert(session_, std::string(1, c).c_str());
+            }
+            SyncFromCore();
             UpdateCompositionText();
             RefreshCandidates();
         }
@@ -899,9 +919,9 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     if (IsApostropheKey(wp)) {
         if (pinyin_cursor_ > 0 && pinyin_cursor_ <= (int)pinyin_.size() &&
             pinyin_[pinyin_cursor_ - 1] != '\'' && pinyin_.size() < 32) {
-            pinyin_.insert(pinyin_.begin() + pinyin_cursor_, '\'');
-            ++pinyin_cursor_;
-            stage_ = STAGE_PHRASE;
+            ime_session_set_cursor(session_, pinyin_cursor_);
+            ime_session_insert(session_, "'");
+            SyncFromCore();
             UpdateCompositionText();
             RefreshCandidates();
         }
@@ -930,44 +950,26 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     switch (wp) {
     case VK_BACK: {
-        const int pyLen = (int)pinyin_.size();
-        /* 光标在拼音中间：只删光标前的字母，不动已选词 */
-        if (pyLen > 0 && pinyin_cursor_ < pyLen) {
-            if (pinyin_cursor_ > 0) {
-                pinyin_.erase(pinyin_cursor_ - 1, 1);
-                --pinyin_cursor_;
-                stage_ = STAGE_PHRASE;
-                UpdateCompositionText();
-                RefreshCandidates();
-            }
-            break;
-        }
-        if (!history_.empty()) {
-            /* 回退上一次选中的词：把词从前缀去掉，把消耗的拼音还回来 */
-            const std::pair<std::string, std::string>& last = history_.back();
-            if (committed_prefix_.size() >= last.first.size()) {
-                committed_prefix_.erase(committed_prefix_.size() - last.first.size());
-            }
-            pinyin_ = last.second + pinyin_;
-            pinyin_cursor_ = (int)pinyin_.size();
-            history_.pop_back();
-            /* 撤销后累积链作废：不能拿已回退的字再拼下一次学词 */
-            learn_chain_word_.clear();
-            learn_chain_py_.clear();
-            stage_ = STAGE_PHRASE;
+        /* 回退决策全在 core：删拼音 / 撤销已选词 / composition 结束后删字 */
+        ime_session_set_cursor(session_, pinyin_cursor_);
+        ImeBackspaceResult b;
+        const int kind = ime_session_backspace(session_, &b);
+        if (kind == IME_BACK_UNDO_WORD) {
+            /* TSF 里已选词一直在 composition 中，core 还原拼音后
+               直接刷新 preedit 即可，不能再去删应用文本 */
+            (void)b;
+            SyncFromCore();
             selected_ = 0;
             page_ = 0;
             UpdateCompositionText();
             RefreshCandidates();
-        } else if (!pinyin_.empty()) {
-            pinyin_.pop_back();
-            pinyin_cursor_ = (int)pinyin_.size();
-            stage_ = STAGE_PHRASE;
-            if (pinyin_.empty()) {
-                CancelComposition();
-            } else {
+        } else if (kind == IME_BACK_DELETE_PINYIN) {
+            SyncFromCore();
+            if (b.composition_active) {
                 UpdateCompositionText();
                 RefreshCandidates();
+            } else {
+                CancelComposition();
             }
         } else {
             CancelComposition();
@@ -994,7 +996,11 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
         break;
     case VK_OEM_3:              /* ` 切换模糊搜索（编辑距离 <= 3） */
         if (!pinyin_.empty()) {
-            fuzzy_mode_ = !fuzzy_mode_;
+            if (session_) {
+                ime_session_set_mode(session_, fuzzy_mode_ ? IME_SESSION_NORMAL
+                                                         : IME_SESSION_FUZZY);
+                SyncFromCore();
+            }
             selected_ = 0;
             page_ = 0;
             RefreshCandidates();
@@ -1010,8 +1016,12 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
     case VK_RETURN: {
         /* 回车：把"已选中文 + 剩余拼音"原样上屏。
            例：选中"有"后输入 wenti，回车输出"有wenti"，方便直接打英文。 */
-        std::string raw = committed_prefix_ + pinyin_;
-        if (!raw.empty()) RequestEdit(OP_COMMIT, Utf8ToWide(raw.c_str()));
+        {
+            ImeSessionResult r;
+            if (ime_session_commit_raw(session_, &r) && r.text[0]) {
+                RequestEdit(OP_COMMIT, Utf8ToWide(r.text));
+            }
+        }
         break;
     }
     case VK_ESCAPE:
@@ -1162,6 +1172,23 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op,
         HideCandidate();
         return S_OK;
     }
+    case OP_UNDO_CHARS: {
+        /* 删除已上屏的中文（core 已把拼音还原到缓冲，这里只动系统文本） */
+        if (caret <= 0) return S_OK;
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (FAILED(context_->GetSelection(ec, 0, 1, &sel, &fetched)) ||
+            fetched == 0 || !sel.range) return E_FAIL;
+        sel.range->Collapse(ec, TF_ANCHOR_END);
+        LONG moved = 0;
+        sel.range->ShiftStart(ec, -caret, &moved, nullptr);
+        sel.range->SetText(ec, 0, L"", 0);
+        TF_SELECTION after = {};
+        after.range = sel.range;
+        context_->SetSelection(ec, 1, &after);
+        sel.range->Release();
+        return S_OK;
+    }
     case OP_CANCEL: {
         if (!composition_) return S_OK;
         ITfRange* range = nullptr;
@@ -1222,130 +1249,30 @@ void CTsfTextService::RefreshCandidates() {
     candidates_.clear();
     selected_ = 0;
     page_ = 0;
-    if (!engine_ || pinyin_.empty()) { HideCandidate(); return; }
+    if (!session_ || ime_session_empty(session_)) { HideCandidate(); return; }
 
-    /* 引擎只认小写；pinyin_ 保留原样大小写用于显示和原样上屏 */
-    const std::string q = LowerAscii(pinyin_);
-
-    int n = 0;
+    /* 查询、排序、过滤、去重全在 core；外壳只把结果画出来 */
     ImeCandidate buf[256];
-    if (fuzzy_mode_) {
-        /* ` 触发的模糊搜索：整串按编辑距离 <=3 匹配，命中词消耗全部拼音 */
-        n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-        /* 模糊命中不是"这个词的拼音"：负数标记，上屏吃掉整串但不学词 */
-        for (int i = 0; i < n; ++i) buf[i].pinyin_len = -(int)NoApostrophe(q).size();
-    } else if (stage_ == STAGE_CHAR) {
-        /* Tab 强制首音节单字列表 */
-        char syl[32][32];
-        int sn = ime_split_syllables(q.c_str(), syl, 32);
-        const char* first = sn > 0 ? syl[0] : q.c_str();
-        n = ime_query(engine_, first, IME_QUERY_EXACT, 0, 256, buf);
-        int m = 0;
-        for (int i = 0; i < n; ++i) {
-            if (!IsSingleCharUtf8(buf[i].word)) continue;
-            buf[i].pinyin_len = (int)std::strlen(first);
-            buf[m++] = buf[i];
-        }
-        n = m;
-    } else {
-        /* 默认：统一入口。声母整句 → 整句 → 整词 → 混拼的优先级写在 core，
-           各平台外壳不再各写一套合并策略。 */
-        n = ime_query_unified(engine_, q.c_str(), 256, buf);
-        if (n < 0) n = 0;
-        /* 拼错纠正放在 ime_query_unified 里做（它知道"整串有没有被词吃干净"），
-           这里不再重复判断。 */
-        /* 整串一个字都匹配不上（拼音打错到没有合法音节），用模糊搜索兜底，
-           免得候选窗空着什么都不给。正常输入不会走到这里。 */
-        if (n == 0 && q.size() >= 3) {
-            n = ime_query(engine_, q.c_str(), IME_QUERY_FUZZY, 3, 256, buf);
-            for (int i = 0; i < n; ++i) buf[i].pinyin_len = -(int)NoApostrophe(q).size();
-        }
-    }
+    const int n = ime_session_query(session_, buf, 256);
     if (n > 0) candidates_.assign(buf, buf + n);
+    SyncFromCore();
 
     if (candidates_.empty()) { HideCandidate(); return; }
     ShowCandidate();
 }
 
 void CTsfTextService::CommitCurrent() {
-    if (candidates_.empty()) return;
-    if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
-    ImeCandidate pick = candidates_[selected_];
-    std::string word = pick.word;
+    if (!session_ || candidates_.empty()) return;
+    ime_session_set_cursor(session_, pinyin_cursor_);
 
-    /* 候选自带"应消耗多少拼音"：词=完美匹配前缀长度，单字=首音节长度。
-       负数表示"这段拼音不是这个词的完整拼音"（词典前缀扩展出来的开放/kaifang
-       被打成 kaifa、拼错纠正、模糊命中），上屏照样吃掉这么多字母，
-       但不能学——学进去就成了 kaifa → 开放，下次打 kaifa 把「开放」顶第一。 */
-    int consumed = pick.pinyin_len;
-    const bool learnable = consumed >= 0;
-    if (!learnable) consumed = -consumed;
-    if (consumed <= 0) consumed = (int)pinyin_.size();
-    /* consumed 数的是字母，pinyin_ 可能带 '，按字母定位再切 */
-    const size_t cut = CutAfterLetters(pinyin_, consumed);
-    std::string py_raw = pinyin_.substr(0, cut);
-    std::string py = NoApostrophe(LowerAscii(py_raw));
-    std::string rest = pinyin_.substr(cut);
-
-    /* 整串字母上屏走整句学习（记词级 bigram + 用户词）；
-       其它情况走普通学词。合法全拼由核心内部自动退化为普通学词。 */
-    bool abbrev_hit = false;
-    if (learnable) {
-        const std::string all_letters = NoApostrophe(LowerAscii(pinyin_));
-        if (IsAbbrevInput(py) && consumed == (int)all_letters.size()) {
-            ime_learn_abbrev_sentence(engine_, py.c_str(), word.c_str(), 1.0f);
-            abbrev_hit = true;
-        } else {
-            ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
-        }
-    }
-
-    /* 自动成词（累积式）：同一个 composition 里连续选的字/词，累积拼成整词
-       一起学。逐字选「董」+「思」+「佟」，最后把「董思佟」整体记成
-       dongsitong→董思佟，下次打全拼直接出。旧版只学相邻两字，三字名
-       永远学不进去。限制 2~4 字：再长基本是句子，学成词只会污染候选。 */
-    if (learnable && !abbrev_hit) {
-        const std::string combo_word = learn_chain_word_ + word;
-        const std::string combo_py = LowerAscii(learn_chain_py_ + py_raw);
-        const int chars = Utf8Count(combo_word);
-        if (chars == 1) {
-            learn_chain_word_ = combo_word;
-            learn_chain_py_ = combo_py;
-        } else if (chars <= 4 && combo_py.size() <= 32) {
-            learn_chain_word_ = combo_word;
-            learn_chain_py_ = combo_py;
-            ime_learn(engine_, combo_py.c_str(), combo_word.c_str(), 1.0f);
-        } else {
-            learn_chain_word_.clear();
-            learn_chain_py_.clear();
-        }
-    } else {
-        learn_chain_word_.clear();
-        learn_chain_py_.clear();
-    }
-
-    /* history_ 存原样大小写，退格撤销时能恢复用户当初的输入。
-       拼不回去的那次（pinyin_len 为负）断掉链条：它的键不是词的真拼音，
-       留在链里会让下一次组合学习拼出对不上的键。整句也是一样——
-       它已经吃掉整串，后面没有可拼的段。 */
-    if (learnable && !abbrev_hit) history_.push_back(std::make_pair(word, py_raw));
-    else history_.clear();
-    committed_prefix_ += word;
-    /* 光标跟着剩余拼音走：落在被吃掉的段里就回到最前 */
-    pinyin_cursor_ = pinyin_cursor_ > (int)cut ? pinyin_cursor_ - (int)cut : 0;
-    pinyin_ = rest;
-    if (pinyin_cursor_ > (int)pinyin_.size()) pinyin_cursor_ = (int)pinyin_.size();
-    /* 无论上一个字/词怎么选，剩余拼音都重新走"词组优先" */
-    stage_ = STAGE_PHRASE;
-    fuzzy_mode_ = false;      /* 模糊模式只对本次整串输入有效 */
+    ImeSessionResult r;
+    if (!ime_session_select(session_, selected_, &r)) return;
+    SyncFromCore();
     selected_ = 0;
     page_ = 0;
 
-    if (pinyin_.empty()) {
-        /* composition 结束，累积链到此为止 */
-        learn_chain_word_.clear();
-        learn_chain_py_.clear();
-        RequestEdit(OP_COMMIT, Utf8ToWide(committed_prefix_.c_str()));
+    if (r.kind == IME_SEL_COMMITTED) {
+        RequestEdit(OP_COMMIT, Utf8ToWide(r.text));
     } else {
         UpdateCompositionText();
         RefreshCandidates();
@@ -1357,48 +1284,17 @@ void CTsfTextService::CommitCurrentWithTail(const std::wstring& tail) {
         if (!tail.empty()) RequestEdit(OP_INSERT, tail);
         return;
     }
-    /* 没有候选（拼音还没匹配上）：把已选前缀 + 剩余拼音原样上屏，再接标点 */
+    ImeSessionResult r;
     if (candidates_.empty()) {
-        std::string raw = committed_prefix_ + pinyin_;
-        RequestEdit(OP_COMMIT, Utf8ToWide(raw.c_str()) + tail);
-        return;
+        /* 没候选：已选前缀 + 剩余拼音原样上屏，再接标点 */
+        if (!ime_session_commit_raw(session_, &r)) return;
+    } else {
+        ime_session_set_cursor(session_, pinyin_cursor_);
+        if (!ime_session_select_with_tail(session_, selected_,
+                                          WideToUtf8(tail).c_str(), &r)) return;
     }
-
-    if (selected_ < 0 || selected_ >= (int)candidates_.size()) selected_ = 0;
-    ImeCandidate pick = candidates_[selected_];
-    std::string word = pick.word;
-
-    int consumed = pick.pinyin_len;
-    const bool learnable = consumed >= 0;
-    if (!learnable) consumed = -consumed;
-    if (consumed <= 0) consumed = (int)pinyin_.size();
-    const size_t cut = CutAfterLetters(pinyin_, consumed);
-    std::string py_raw = pinyin_.substr(0, cut);
-    std::string py = NoApostrophe(LowerAscii(py_raw));
-    std::string rest = pinyin_.substr(cut);
-
-    /* 同 CommitCurrent：拼音对不上的候选只上屏、不学词；
-       整串字母候选走专用学词接口 */
-    if (learnable) {
-        const std::string all_letters = NoApostrophe(LowerAscii(pinyin_));
-        const bool abbrev_hit =
-            IsAbbrevInput(py) && consumed == (int)all_letters.size();
-        if (abbrev_hit) {
-            ime_learn_abbrev_sentence(engine_, py.c_str(), word.c_str(), 1.0f);
-            history_.clear();
-        } else {
-            ime_learn(engine_, py.c_str(), word.c_str(), 1.0f);
-            history_.push_back(std::make_pair(word, py_raw));
-        }
-    }
-    committed_prefix_ += word;
-    /* 标点结束 composition，累积链不再延续 */
-    learn_chain_word_.clear();
-    learn_chain_py_.clear();
-
-    /* 剩余拼音一并原样上屏（跟回车的行为一致），再接标点 */
-    std::string finals = committed_prefix_ + rest;
-    RequestEdit(OP_COMMIT, Utf8ToWide(finals.c_str()) + tail);
+    SyncFromCore();
+    RequestEdit(OP_COMMIT, Utf8ToWide(r.text));
 }
 
 void CTsfTextService::EnterCharStage() {
@@ -1406,6 +1302,7 @@ void CTsfTextService::EnterCharStage() {
     char syl[32][32];
     int n = ime_split_syllables(LowerAscii(pinyin_).c_str(), syl, 32);
     if (n <= 0) return;
+    if (session_) ime_session_set_mode(session_, IME_SESSION_CHAR);
     stage_ = STAGE_CHAR;
     selected_ = 0;
     page_ = 0;
@@ -1417,18 +1314,26 @@ void CTsfTextService::CancelComposition() {
 }
 
 void CTsfTextService::ResetCompositionState() {
+    if (session_) ime_session_reset(session_);
     stage_ = STAGE_PHRASE;
     fuzzy_mode_ = false;
     committed_prefix_.clear();
-    history_.clear();
-    learn_chain_word_.clear();
-    learn_chain_py_.clear();
     pinyin_.clear();
     pinyin_cursor_ = 0;
     cursor_query_result_ = -1;
     candidates_.clear();
     selected_ = 0;
     page_ = 0;
+}
+
+void CTsfTextService::SyncFromCore() {
+    if (!session_) return;
+    pinyin_ = ime_session_pinyin(session_);
+    committed_prefix_ = ime_session_committed(session_);
+    pinyin_cursor_ = ime_session_cursor(session_);
+    const int m = ime_session_mode(session_);
+    stage_ = (m == IME_SESSION_CHAR) ? STAGE_CHAR : STAGE_PHRASE;
+    fuzzy_mode_ = (m == IME_SESSION_FUZZY);
 }
 
 int CTsfTextService::PrefixChars() const {

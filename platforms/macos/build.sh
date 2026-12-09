@@ -24,6 +24,7 @@ clang++ -std=c++17 -O2 -fobjc-arc \
     "$HERE/src/main.mm" \
     "$HERE/src/DapengInputController.mm" \
     "$ROOT/core/src/ime_core.cpp" \
+    "$ROOT/core/src/ime_session.cpp" \
     "$ROOT/core/src/ime_fst.cpp" \
     "$ROOT/core/src/ime_emoji.cpp" \
     "$ROOT/core/src/ime_user_trie.cpp" \

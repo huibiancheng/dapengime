@@ -49,6 +49,11 @@ public final class ImeEngine implements AutoCloseable {
         return ptr != 0L;
     }
 
+    /** 供 ImeSession 创建 native 会话；不参与外部 API */
+    synchronized long nativeHandle() {
+        return ptr;
+    }
+
     public synchronized List<Candidate> query(String input, int mode, int max) {
         if (ptr == 0L || input == null || input.isEmpty() || max <= 0) {
             return Collections.emptyList();

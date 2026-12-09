@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ime_core.h"
+#include "ime_session.h"
 
 namespace {
 
@@ -107,17 +108,16 @@ typedef struct _DapengEngineClass {
 } DapengEngineClass;
 
 struct EngineState {
+    /* 输入法逻辑全在 core 会话；下面字段只做显示镜像 */
+    ImeSession *session = nullptr;
+    ~EngineState() {
+        if (session) { ime_session_close(session); session = nullptr; }
+    }
     std::string buffer;
     int cursor = 0;        /* 光标在 buffer 中的位置：退格删前、字母插光标处 */
     std::vector<ImeCandidate> cands;
     int page = 0;
     bool emoji = false;   /* ":" 触发的表情检索模式 */
-    /* 声母整句：本次命中的输入与置顶候选，上屏时据此选专用学词接口 */
-    std::string abbrev_input;
-    std::vector<std::string> abbrev_words;
-    /* 自动成词的累积链：逐字选「董」+「思」+「佟」才能记住三字整词 */
-    std::string learnChainWord;
-    std::string learnChainPinyin;
 };
 
 G_DEFINE_TYPE(DapengEngine, dapeng_engine, IBUS_TYPE_ENGINE)
@@ -129,18 +129,17 @@ void hideAll(IBusEngine *engine) {
     ibus_engine_hide_lookup_table(engine);
 }
 
-void clearLearnChain(EngineState *st) {
-    st->learnChainWord.clear();
-    st->learnChainPinyin.clear();
+ImeSession *EnsureSession(EngineState *st) {
+    if (st && !st->session && g_engine != nullptr) {
+        st->session = ime_session_create(g_engine);
+    }
+    return st ? st->session : nullptr;
 }
 
-/* UTF-8 字符数：只数首字节，用于自动成词的 2~4 字上限 */
-int utf8Count(const std::string &s) {
-    int n = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xC0) != 0x80) ++n;
-    }
-    return n;
+void SyncFromCore(EngineState *st) {
+    if (!st || !st->session) return;
+    st->buffer = ime_session_pinyin(st->session);
+    st->cursor = ime_session_cursor(st->session);
 }
 
 void commitText(IBusEngine *engine, const std::string &text) {
@@ -168,42 +167,16 @@ void refresh(DapengEngine *self) {
     }
 
     st->cands.resize(kMaxCandidates);
-    int n;
-    if (st->emoji) {
-        n = ime_query_emoji(g_engine, st->buffer.c_str(), kMaxCandidates,
-                            st->cands.data());
-    } else {
-        /* 统一入口：声母整句 → 整句 → 整词 → 混拼，顺序写死在 core。
-           各平台外壳只调这一个函数，不再各自拼装候选。 */
-        n = ime_query_unified(g_engine, st->buffer.c_str(), kMaxCandidates,
-                              st->cands.data());
+    ImeSession *s = EnsureSession(st);
+    if (s) {
+        ime_session_set_mode(s, st->emoji ? IME_SESSION_EMOJI : IME_SESSION_NORMAL);
+        ime_session_set_cursor(s, st->cursor);
     }
+    const int n = s ? ime_session_query(s, st->cands.data(), kMaxCandidates) : 0;
     if (n < 0) {
-        n = 0;
-    }
-    st->cands.resize(static_cast<size_t>(n));
-
-    /* 整串字母被一条候选吃完的，学词时走整句学习（记词级 bigram） */
-    st->abbrev_input.clear();
-    st->abbrev_words.clear();
-    if (!st->emoji && st->buffer.size() >= 2 && st->buffer.size() <= 24) {
-        bool letters = true;
-        for (char c : st->buffer) {
-            if (c < 'a' || c > 'z') {
-                letters = false;
-                break;
-            }
-        }
-        if (letters) {
-            for (const auto &c : st->cands) {
-                if (c.pinyin_len == static_cast<int>(st->buffer.size())) {
-                    st->abbrev_words.push_back(c.word);
-                }
-            }
-            if (!st->abbrev_words.empty()) {
-                st->abbrev_input = st->buffer;
-            }
-        }
+        st->cands.clear();
+    } else {
+        st->cands.resize(static_cast<size_t>(n));
     }
 
     if (std::getenv("DAPENGIME_DEBUG")) {
@@ -251,84 +224,42 @@ void commitCandidate(DapengEngine *self, int index) {
         return;
     }
 
-    const ImeCandidate cand = st->cands[index];
-    const bool emoji_mode = st->emoji;
-    /* pinyin_len 为负 = 这段拼音不是这个词的完整拼音（词典前缀扩展、拼错纠正、
-       模糊命中），上屏照样按绝对值吃掉字母，但不学词——否则 kaifa 选「开放」
-       会写成 kaifa → 开放。 */
-    int consume = cand.pinyin_len;
-    const bool learnable = consume >= 0;
-    if (consume < 0) consume = -consume;
-    if (consume <= 0) consume = static_cast<int>(st->buffer.size());
-    consume = std::min(consume, static_cast<int>(st->buffer.size()));
+    ImeSession *s = EnsureSession(st);
+    if (!s) return;
+    const std::string word = st->cands[(size_t)index].word;
+    ime_session_set_cursor(s, st->cursor);
 
-    const std::string py = st->buffer.substr(0, static_cast<size_t>(consume));
-    const std::string word(cand.word);
-    bool abbrev_hit = false;
-    if (learnable && !emoji_mode) {
-        /* 声母整句候选：走专用学词接口，按解出的词序列记 bigram，
-           并把整句以声母串为键写进用户词库 */
-        if (!st->abbrev_input.empty() && st->abbrev_input == st->buffer) {
-            for (const auto &w : st->abbrev_words) {
-                if (w == cand.word) {
-                    ime_learn_abbrev_sentence(g_engine, py.c_str(),
-                                              cand.word, 1.0f);
-                    abbrev_hit = true;
-                    break;
-                }
-            }
-        }
-        if (!abbrev_hit) {
-            ime_learn(g_engine, py.c_str(), cand.word, 1.0f);
-        }
-    }
-
-    /* 自动成词（累积式）：逐字选「董」+「思」+「佟」，最后整体记住
-       dongsitong→董思佟。旧版没有累积链，三字词永远学不进去。 */
-    if (learnable && !emoji_mode && !abbrev_hit) {
-        const std::string combo_word = st->learnChainWord + word;
-        const std::string combo_py = st->learnChainPinyin + py;
-        const int chars = utf8Count(combo_word);
-        if (chars == 1) {
-            st->learnChainWord = combo_word;
-            st->learnChainPinyin = combo_py;
-        } else if (chars <= 4 && combo_py.size() <= 32) {
-            st->learnChainWord = combo_word;
-            st->learnChainPinyin = combo_py;
-            ime_learn(g_engine, combo_py.c_str(), combo_word.c_str(), 1.0f);
-        } else {
-            clearLearnChain(st);
-        }
-    } else {
-        clearLearnChain(st);
-    }
-
-    commitText(engine, cand.word);
-
-    st->buffer.erase(0, static_cast<size_t>(consume));
-    /* 被吃掉的段在光标前面时，光标跟着往前挪 */
-    st->cursor = st->cursor > consume ? st->cursor - consume : 0;
-    if (st->cursor > static_cast<int>(st->buffer.size())) {
-        st->cursor = static_cast<int>(st->buffer.size());
-    }
+    /* 学词判定、成词链、缓冲推进全在 core；外壳只写上屏文本 */
+    ImeSessionResult r;
+    if (!ime_session_select(s, index, &r)) return;
+    SyncFromCore(st);
     st->page = 0;
-    if (st->buffer.empty()) {
+
+    if (r.kind == IME_SEL_COMMITTED) {
+        commitText(engine, r.text);
         st->emoji = false;
-        clearLearnChain(st);
         st->cands.clear();
         hideAll(engine);
     } else {
+        commitText(engine, word);
         refresh(self);
     }
+    return;
 }
 
 void commitRaw(DapengEngine *self) {
     IBusEngine *engine = IBUS_ENGINE(self);
     EngineState *st = self->state;
-    commitText(engine, st->buffer);
-    st->buffer.clear();
-    clearLearnChain(st);
-    st->cursor = 0;
+    ImeSession *s = EnsureSession(st);
+    ImeSessionResult r;
+    if (s && ime_session_commit_raw(s, &r)) {
+        commitText(engine, r.text);
+        SyncFromCore(st);
+    } else {
+        commitText(engine, st->buffer);
+        st->buffer.clear();
+        st->cursor = 0;
+    }
     st->cands.clear();
     st->page = 0;
     hideAll(engine);
@@ -341,8 +272,10 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
 
     switch (keyval) {
     case IBUS_KEY_BackSpace:
-        if (!st->buffer.empty()) {
-            st->buffer.pop_back();
+        if (ImeSession *s = EnsureSession(st)) {
+            ImeBackspaceResult b;
+            (void)ime_session_backspace(s, &b);
+            SyncFromCore(st);
         }
         st->page = 0;
         if (st->buffer.empty()) {
@@ -356,7 +289,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     case IBUS_KEY_Escape:
         st->emoji = false;
         st->buffer.clear();
-        clearLearnChain(st);
+        if (st->session) ime_session_reset(st->session);
         st->cands.clear();
         st->page = 0;
         hideAll(engine);
@@ -372,7 +305,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
         } else {
             st->emoji = false;
             st->buffer.clear();
-            clearLearnChain(st);
+            if (st->session) ime_session_reset(st->session);
             hideAll(engine);
         }
         return TRUE;
@@ -426,7 +359,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     /* 其它键退出表情模式，按键交给应用 */
     st->emoji = false;
     st->buffer.clear();
-    clearLearnChain(st);
+    if (st->session) ime_session_reset(st->session);
     st->cands.clear();
     st->page = 0;
     hideAll(engine);
@@ -469,13 +402,11 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         k = k - 'A' + 'a';
     }
     if (k >= 'a' && k <= 'z') {
-        if (st->cursor < 0) st->cursor = 0;
-        if (st->cursor > static_cast<int>(st->buffer.size())) {
-            st->cursor = static_cast<int>(st->buffer.size());
+        if (ImeSession *s = EnsureSession(st)) {
+            ime_session_set_cursor(s, st->cursor);
+            ime_session_insert(s, std::string(1, static_cast<char>(k)).c_str());
+            SyncFromCore(st);
         }
-        st->buffer.insert(st->buffer.begin() + st->cursor,
-                          static_cast<char>(k));
-        ++st->cursor;
         st->page = 0;
         refresh(self);
         return TRUE;
@@ -486,14 +417,13 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
     }
 
     switch (keyval) {
-    case IBUS_KEY_BackSpace:
-        if (st->cursor > 0) {
-            st->buffer.erase(st->cursor - 1, 1);
-            --st->cursor;
-        } else {
-            /* 光标已在拼音最前面：不再动后面的字母 */
-            return TRUE;
-        }
+    case IBUS_KEY_BackSpace: {
+        ImeSession *s = EnsureSession(st);
+        if (!s) return TRUE;
+        ime_session_set_cursor(s, st->cursor);
+        ImeBackspaceResult b;
+        (void)ime_session_backspace(s, &b);
+        SyncFromCore(st);
         st->page = 0;
         if (st->buffer.empty()) {
             st->cands.clear();
@@ -502,6 +432,7 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
             refresh(self);
         }
         return TRUE;
+    }
     case IBUS_KEY_space:
         if (!st->cands.empty()) {
             commitCandidate(self, st->page * kPageSize);
@@ -593,7 +524,7 @@ void onFocusOut(IBusEngine *engine) {
 void onReset(IBusEngine *engine) {
     DapengEngine *self = reinterpret_cast<DapengEngine *>(engine);
     self->state->buffer.clear();
-    clearLearnChain(self->state);
+    if (self->state->session) ime_session_reset(self->state->session);
     self->state->cursor = 0;
     self->state->cands.clear();
     self->state->page = 0;
