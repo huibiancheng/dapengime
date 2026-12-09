@@ -4,11 +4,12 @@
 
 ## 本次发布内容
 
+- Windows：`dapeng-ime-windows-0.1.9.zip`（图形安装向导 + TSF 引擎 + 托盘）
 - Linux：IBus 引擎，`dapeng-ime_0.1.9_amd64.deb`（amd64）
 - Android：`DapengIME-0.1.9.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Linux 与 Android 的版本号为 0.1.9。
+本次统一 Windows / Linux / Android 的版本号为 0.1.9。
 
 ## 0.1.9 更新
 
@@ -61,6 +62,15 @@
 - 用户词频本地学习、自动成词、分层排序 + bigram 上下文
 - 语音输入（Android）：按住空格说话，流式上屏、停顿断句
 - 完全离线：无账号、无云同步、无遥测
+
+## 安装（Windows）
+
+1. 下载 `dapeng-ime-windows-0.1.9.zip`，把全部文件解压到**同一个目录**；
+2. 双击 `ime_setup.exe` 走图形向导安装（默认装到 `%ProgramFiles%\DapengIme\`），
+   或命令行 `ime_setup.exe /install` 静默安装；
+3. 注销重新登录后，到「设置 → 时间和语言 → 语言和区域 → 键盘」添加「大鹏输入法 / dapeng」。
+
+卸载：运行同目录下的 `ime_setup.exe /uninstall` 或 `uninstall.bat`。
 
 ## 安装（Linux）
 

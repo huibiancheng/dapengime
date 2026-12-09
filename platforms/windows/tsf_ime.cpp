@@ -1106,7 +1106,7 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op,
             if (pos > (LONG)text.size()) pos = (LONG)text.size();
             caretRange->Collapse(ec, TF_ANCHOR_START);
             LONG moved = 0;
-            caretRange->ShiftEnd(ec, pos, &moved, TF_ANCHOR_START);
+            caretRange->ShiftEnd(ec, pos, &moved, nullptr);
             caretRange->Collapse(ec, TF_ANCHOR_END);
             TF_SELECTION sel = {};
             sel.range = caretRange;
@@ -1432,7 +1432,7 @@ void CTsfTextService::ResetCompositionState() {
 }
 
 int CTsfTextService::PrefixChars() const {
-    return (int)Utf8ToWide(committed_prefix_).size();
+    return (int)Utf8ToWide(committed_prefix_.c_str()).size();
 }
 
 void CTsfTextService::SyncPinyinCursor() {
