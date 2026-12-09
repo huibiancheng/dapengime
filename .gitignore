@@ -36,12 +36,17 @@ platforms/android/app/build/
 platforms/android/app/.cxx/
 # 语音识别依赖（约 80MB，由 tools/fetch_sherpa.sh 现场下载）
 platforms/android/app/libs/*.aar
-platforms/android/app/src/main/assets/sherpa/*
+# 语音模型单独打包成 zip 按需下载，不进 APK、也不进仓库
+platforms/android/voice/*
+!platforms/android/voice/README.md
 # 热词表是手写/生成的小文本，需要入库
 !platforms/android/app/src/main/assets/sherpa/hotwords.txt
 
 # Python 缓存
 __pycache__/
+
+# Android 语音包产物（zip 走 GitHub Release 附件，不入库）
+packaging/android/dist/
 
 # Linux 打包产物
 packaging/linux/*/build/

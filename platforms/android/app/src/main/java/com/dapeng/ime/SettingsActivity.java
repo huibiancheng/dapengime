@@ -11,13 +11,17 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.util.Locale;
 
 /**
- * 大鹏拼音的设置页：目前只提供「清空用户词库」。
- * 只删 user.txt（学习日志）与 user.dat（快照），不动词典和语音模型。
- * 删完通知正在运行的输入法服务重建引擎，使清空立即生效。
+ * 大鹏拼音的设置页：
+ *   - 清空用户词库（只删 user.txt / user.dat，不动词典和语音模型）
+ *   - 语音包管理：查看是否已装、按需下载、删除（模型不随 APK 分发）
  */
 public class SettingsActivity extends Activity {
+
+    private TextView voiceStatus;
+    private Button voiceButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -30,7 +34,7 @@ public class SettingsActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView hint = new TextView(this);
-        hint.setText("清空后，已学习到的词频和自定义词都会删除，\n词典本身与语音不受影响。");
+        hint.setText("清空后，已学习到的词频和自定义词都会删除，\n词典本身与语音包不受影响。");
         hint.setTextSize(14);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(0, 0, 0, dp(20));
@@ -39,13 +43,51 @@ public class SettingsActivity extends Activity {
         clear.setText("清空用户词库");
         clear.setOnClickListener(v -> confirmClear());
 
-        root.addView(hint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(clear, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(hint, matchWrap());
+        root.addView(clear, matchWrap());
+
+        TextView voiceTitle = new TextView(this);
+        voiceTitle.setText("语音输入");
+        voiceTitle.setTextSize(16);
+        voiceTitle.setGravity(Gravity.CENTER);
+        voiceTitle.setPadding(0, dp(28), 0, dp(6));
+
+        voiceStatus = new TextView(this);
+        voiceStatus.setTextSize(14);
+        voiceStatus.setGravity(Gravity.CENTER);
+        voiceStatus.setPadding(0, 0, 0, dp(10));
+
+        voiceButton = new Button(this);
+        voiceButton.setOnClickListener(v -> onVoiceButton());
+
+        TextView voiceHint = new TextView(this);
+        voiceHint.setText("语音模型约 30MB，不随安装包分发，用到时才从 GitHub 下载\n（直连不通会自动换镜像）；只下载模型，不上传任何输入内容。");
+        voiceHint.setTextSize(12);
+        voiceHint.setGravity(Gravity.CENTER);
+        voiceHint.setPadding(0, dp(8), 0, 0);
+
+        root.addView(voiceTitle, matchWrap());
+        root.addView(voiceStatus, matchWrap());
+        root.addView(voiceButton, matchWrap());
+        root.addView(voiceHint, matchWrap());
 
         setContentView(root);
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshVoice();
+    }
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    // ------------------------------------------------------------------
+    // 词库
+    // ------------------------------------------------------------------
 
     private void confirmClear() {
         new AlertDialog.Builder(this)
@@ -62,6 +104,74 @@ public class SettingsActivity extends Activity {
         new File(getFilesDir(), "user.dat").delete();
         DapengImeService.notifyUserDictCleared();
         Toast.makeText(this, "已清空用户词库", Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------
+    // 语音包
+    // ------------------------------------------------------------------
+
+    private void refreshVoice() {
+        if (VoicePack.isDownloading()) {
+            voiceStatus.setText("语音包：下载中…");
+            voiceButton.setText("正在下载");
+            voiceButton.setEnabled(false);
+            return;
+        }
+        voiceButton.setEnabled(true);
+        if (VoicePack.isReady(this)) {
+            voiceStatus.setText(String.format(Locale.US, "语音包：已安装（%.1fMB）",
+                    VoicePack.installedBytes(this) / 1048576.0));
+            voiceButton.setText("删除语音包");
+        } else {
+            voiceStatus.setText("语音包：未安装");
+            voiceButton.setText("下载语音包（约 30MB）");
+        }
+    }
+
+    private void onVoiceButton() {
+        if (VoicePack.isReady(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("删除语音包")
+                    .setMessage("删除后语音输入暂时不可用，下次长按空格会重新下载。")
+                    .setPositiveButton("删除", (d, w) -> {
+                        VoicePack.remove(this);
+                        Toast.makeText(this, "已删除语音包", Toast.LENGTH_SHORT).show();
+                        refreshVoice();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        downloadVoice();
+    }
+
+    private void downloadVoice() {
+        voiceStatus.setText("语音包：下载中…");
+        voiceButton.setText("正在下载");
+        voiceButton.setEnabled(false);
+        VoicePack.download(this, new VoicePack.Listener() {
+            @Override
+            public void onProgress(long done, long total) {
+                String pct = total > 0
+                        ? String.format(Locale.US, " %d%%", done * 100 / total) : "";
+                voiceStatus.setText(String.format(Locale.US, "语音包：下载中%s（%.1fMB）",
+                        pct, done / 1048576.0));
+            }
+
+            @Override
+            public void onReady() {
+                refreshVoice();
+                Toast.makeText(SettingsActivity.this,
+                        "语音包已安装，可以长按空格说话", Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(String message) {
+                refreshVoice();
+                Toast.makeText(SettingsActivity.this,
+                        "下载失败：" + message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private int dp(int v) {

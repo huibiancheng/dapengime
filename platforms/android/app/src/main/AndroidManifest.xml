@@ -3,6 +3,8 @@
 
     <!-- 长按空格语音输入 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 语音模型不随 APK 分发，首次使用时从 GitHub Release 下载（只下载，不上传） -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".App"
