@@ -35,6 +35,12 @@ private:
     std::function<void()> cb_;
 };
 
+void SyncFromCore(State *st) {
+    if (!st || !st->session) return;
+    st->buffer = ime_session_pinyin(st->session);
+    st->cursor = ime_session_cursor(st->session);
+}
+
 inline bool isLetter(fcitx::KeySym sym) {
     return sym >= FcitxKey_a && sym <= FcitxKey_z;
 }
@@ -60,12 +66,11 @@ inline int utf8Count(const std::string &s) {
 } // namespace
 
 void State::clear() {
+    if (session) ime_session_reset(session);
     buffer.clear();
     cursor = 0;
     candidates.clear();
     page = 0;
-    learnChainWord.clear();
-    learnChainPinyin.clear();
 }
 
 Engine::Engine(fcitx::Instance *instance) : instance_(instance) {
@@ -109,7 +114,9 @@ void Engine::reloadConfig() {
 }
 
 State *Engine::state(fcitx::InputContext *ic) {
-    return ic->propertyFor(&factory_);
+    State *st = ic->propertyFor(&factory_);
+    if (st && !st->session && core_) st->session = ime_session_create(core_);
+    return st;
 }
 
 int Engine::pageSize() const {
@@ -144,8 +151,10 @@ bool Engine::handleStart(fcitx::InputContext *ic, State *st,
 
     /* 拼音打头 */
     if (isLetter(sym)) {
-        st->buffer.assign(1, letterOf(sym));
-        st->cursor = 1;
+        if (st->session) {
+            ime_session_insert(st->session, std::string(1, letterOf(sym)).c_str());
+            SyncFromCore(st);
+        }
         st->page = 0;
         refresh(ic, st);
         return true;
@@ -169,27 +178,23 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
 
     /* 继续打字母：插到光标处（←/→ 可以把光标移进拼音中间） */
     if (isLetter(sym)) {
-        if (st->cursor < 0) st->cursor = 0;
-        if (st->cursor > static_cast<int>(st->buffer.size())) {
-            st->cursor = static_cast<int>(st->buffer.size());
+        if (st->session) {
+            ime_session_set_cursor(st->session, st->cursor);
+            ime_session_insert(st->session, std::string(1, letterOf(sym)).c_str());
+            SyncFromCore(st);
         }
-        st->buffer.insert(st->buffer.begin() + st->cursor, letterOf(sym));
-        ++st->cursor;
         st->page = 0;
         refresh(ic, st);
         return true;
     }
 
     if (sym == FcitxKey_BackSpace) {
-        if (!st->buffer.empty()) {
-            if (st->cursor > 0) {
-                st->buffer.erase(st->cursor - 1, 1);
-                --st->cursor;
-            } else {
-                /* 光标已在拼音最前面：不再动后面的字母 */
-                return true;
-            }
-        }
+        if (!st->session) return true;
+        ime_session_set_cursor(st->session, st->cursor);
+        ImeBackspaceResult b;
+        const int kind = ime_session_backspace(st->session, &b);
+        (void)b;  /* 动作类型由 core 决定；外壳只需恢复镜像并刷新 preedit */
+        SyncFromCore(st);
         st->page = 0;
         if (st->buffer.empty()) {
             clearComposition(ic, st);
@@ -294,9 +299,10 @@ bool Engine::handleComposing(fcitx::InputContext *ic, State *st,
 void Engine::refresh(fcitx::InputContext *ic, State *st) {
     const int kMaxCandidates = 64;
     st->candidates.resize(kMaxCandidates);
-    /* 统一入口：声母整句 → 整句 → 整词 → 混拼，策略在 core 内固定 */
-    int n = ime_query_unified(core_, st->buffer.c_str(), kMaxCandidates,
-                              st->candidates.data());
+    /* 查询、排序、过滤全在 core 会话里 */
+    int n = st->session
+                ? ime_session_query(st->session, st->candidates.data(), kMaxCandidates)
+                : 0;
     if (n < 0) {
         n = 0;
     }
@@ -353,79 +359,32 @@ void Engine::commitCandidate(fcitx::InputContext *ic, State *st, int index) {
     if (index < 0 || index >= static_cast<int>(st->candidates.size())) {
         return;
     }
-    const ImeCandidate cand = st->candidates[index];
-    /* pinyin_len 为负 = 拼音对不上（Prefix 扩展/拼错纠正/模糊命中）：
-       按绝对值吃掉字母，但不学词，否则选错一次就把错误词钉进用户库。 */
-    const bool learnable = cand.pinyin_len >= 0;
-    int consume = cand.pinyin_len;
-    if (consume < 0) consume = -consume;
-    if (consume <= 0) consume = static_cast<int>(st->buffer.size());
-    consume = std::min<int>(consume, static_cast<int>(st->buffer.size()));
+    if (!st->session) return;
+    const std::string word = st->candidates[(size_t)index].word;
+    ime_session_set_cursor(st->session, st->cursor);
 
-    std::string py = st->buffer.substr(0, static_cast<size_t>(consume));
-    const std::string word(cand.word);
-    bool abbrev_hit = false;
-    if (learnable) {
-        /* 候选吃完整串纯字母输入 → 声母整句结果，按解出的词序列记 bigram */
-        bool all_letters = consume == static_cast<int>(st->buffer.size());
-        for (char c : st->buffer) {
-            if (c < 'a' || c > 'z') {
-                all_letters = false;
-                break;
-            }
-        }
-        if (all_letters) {
-            ime_learn_abbrev_sentence(core_, py.c_str(), cand.word, 1.0f);
-            abbrev_hit = true;
-        } else {
-            ime_learn(core_, py.c_str(), cand.word, 1.0f);
-        }
-    }
-
-    /* 自动成词（累积式）：逐字选「董」+「思」+「佟」，最后把
-       dongsitong→董思佟 整体学进去。旧版只学相邻两字，三字名记不住。 */
-    if (learnable && !abbrev_hit) {
-        const std::string combo_word = st->learnChainWord + word;
-        const std::string combo_py = st->learnChainPinyin + py;
-        const int chars = utf8Count(combo_word);
-        if (chars == 1) {
-            st->learnChainWord = combo_word;
-            st->learnChainPinyin = combo_py;
-        } else if (chars <= 4 && combo_py.size() <= 32) {
-            st->learnChainWord = combo_word;
-            st->learnChainPinyin = combo_py;
-            ime_learn(core_, combo_py.c_str(), combo_word.c_str(), 1.0f);
-        } else {
-            st->learnChainWord.clear();
-            st->learnChainPinyin.clear();
-        }
-    } else {
-        st->learnChainWord.clear();
-        st->learnChainPinyin.clear();
-    }
-
-    ic->commitString(cand.word);
-
-    st->buffer.erase(0, static_cast<size_t>(consume));
-    /* 被吃掉的段在光标前面时，光标跟着往前挪 */
-    st->cursor = st->cursor > consume ? st->cursor - consume : 0;
-    if (st->cursor > static_cast<int>(st->buffer.size())) {
-        st->cursor = static_cast<int>(st->buffer.size());
-    }
+    /* 学词判定、成词链、缓冲推进全部在 core，外壳只管把文本写上屏 */
+    ImeSessionResult r;
+    if (!ime_session_select(st->session, index, &r)) return;
+    SyncFromCore(st);
     st->page = 0;
     st->candidates.clear();
 
-    if (st->buffer.empty()) {
+    if (r.kind == IME_SEL_COMMITTED) {
+        ic->commitString(r.text);   /* core 给出完整上屏文本 */
         clearComposition(ic, st);
     } else {
+        ic->commitString(word);     /* 只上屏本次选中的词，剩余拼音留在 preedit */
         refresh(ic, st);
     }
 }
 
 void Engine::commitRaw(fcitx::InputContext *ic, State *st) {
-    if (!st->buffer.empty()) {
-        ic->commitString(st->buffer);
-    }
+    if (!st->session) return;
+    ImeSessionResult r;
+    if (!ime_session_commit_raw(st->session, &r)) return;
+    SyncFromCore(st);
+    if (r.text[0]) ic->commitString(r.text);
     clearComposition(ic, st);
 }
 

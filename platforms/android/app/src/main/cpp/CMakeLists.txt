@@ -13,6 +13,7 @@ endif()
 # 与 Windows / Linux 宿主共用同一份核心源码
 add_library(dapengime_core STATIC
     ${DAPENGIME_REPO_ROOT}/core/src/ime_core.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_session.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_emoji.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_fst.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_user_trie.cpp

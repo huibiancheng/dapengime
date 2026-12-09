@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ime_core.h"
+#include "ime_session.h"
 
 namespace {
 
@@ -182,6 +183,174 @@ JNIEXPORT void JNICALL
 Java_com_dapeng_ime_ImeEngine_nativeClose(JNIEnv*, jclass, jlong handle) {
     ImeEngine* eng = reinterpret_cast<ImeEngine*>((intptr_t)handle);
     if (eng != nullptr) ime_close(eng);
+}
+
+/* ------------------------------------------------------------------ */
+/* ImeSession：输入法逻辑全在 core，JNI 只做数据搬运                   */
+/* ------------------------------------------------------------------ */
+
+namespace {
+ImeSession* SessionOf(jlong h) {
+    return reinterpret_cast<ImeSession*>((intptr_t)h);
+}
+
+void PutString(JNIEnv* env, jobjectArray arr, int i, const char* s) {
+    if (s == nullptr) return;
+    const std::u16string u = Utf8ToUtf16(s);
+    jstring js = env->NewString(u.data(), (jsize)u.size());
+    env->SetObjectArrayElement(arr, i, js);
+    env->DeleteLocalRef(js);
+}
+
+void PutInt(JNIEnv* env, jintArray arr, int i, int v) {
+    jint x = (jint)v;
+    env->SetIntArrayRegion(arr, i, 1, &x);
+}
+}  // namespace
+
+JNIEXPORT jlong JNICALL
+Java_com_dapeng_ime_ImeSession_nativeCreate(JNIEnv*, jclass, jlong eng) {
+    return (jlong)(intptr_t)ime_session_create(
+        reinterpret_cast<ImeEngine*>((intptr_t)eng));
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeClose(JNIEnv*, jclass, jlong h) {
+    ime_session_close(SessionOf(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeReset(JNIEnv*, jclass, jlong h) {
+    ime_session_reset(SessionOf(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeSetMode(JNIEnv*, jclass, jlong h, jint m) {
+    ime_session_set_mode(SessionOf(h), (int)m);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeMode(JNIEnv*, jclass, jlong h) {
+    return ime_session_mode(SessionOf(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeInsert(JNIEnv* env, jclass, jlong h, jstring s) {
+    UtfChars a(env, s);
+    if (a.get() != nullptr) ime_session_insert(SessionOf(h), a.get());
+}
+
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeSetCursor(JNIEnv*, jclass, jlong h, jint c) {
+    ime_session_set_cursor(SessionOf(h), (int)c);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeCursor(JNIEnv*, jclass, jlong h) {
+    return ime_session_cursor(SessionOf(h));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dapeng_ime_ImeSession_nativePinyin(JNIEnv* env, jclass, jlong h) {
+    const std::u16string u = Utf8ToUtf16(ime_session_pinyin(SessionOf(h)));
+    return env->NewString(u.data(), (jsize)u.size());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dapeng_ime_ImeSession_nativeCommitted(JNIEnv* env, jclass, jlong h) {
+    const std::u16string u = Utf8ToUtf16(ime_session_committed(SessionOf(h)));
+    return env->NewString(u.data(), (jsize)u.size());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dapeng_ime_ImeSession_nativeEmpty(JNIEnv*, jclass, jlong h) {
+    return ime_session_empty(SessionOf(h)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dapeng_ime_ImeSession_nativeHasUndo(JNIEnv*, jclass, jlong h) {
+    return ime_session_has_undo(SessionOf(h)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeQuery(JNIEnv* env, jclass, jlong h,
+                                           jobjectArray words, jfloatArray weights,
+                                           jintArray lens) {
+    const jsize max = env->GetArrayLength(words);
+    if (max <= 0) return 0;
+    std::vector<ImeCandidate> buf((size_t)max);
+    const int n = ime_session_query(SessionOf(h), buf.data(), (int)max);
+    for (int i = 0; i < n; ++i) {
+        PutString(env, words, i, buf[(size_t)i].word);
+        jfloat w = buf[(size_t)i].weight;
+        env->SetFloatArrayRegion(weights, i, 1, &w);
+        PutInt(env, lens, i, buf[(size_t)i].pinyin_len);
+    }
+    return n;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeSelect(JNIEnv* env, jclass, jlong h,
+                                            jint index, jobjectArray texts,
+                                            jintArray ints) {
+    ImeSessionResult r;
+    if (!ime_session_select(SessionOf(h), (int)index, &r)) return 0;
+    PutString(env, texts, 0, r.text);
+    PutString(env, texts, 1, r.pinyin);
+    PutInt(env, ints, 0, r.cursor);
+    PutInt(env, ints, 1, r.consumed);
+    PutInt(env, ints, 2, r.sentence_learn);
+    return r.kind;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeSelectWithTail(
+        JNIEnv* env, jclass, jlong h, jint index, jstring tail,
+        jobjectArray texts, jintArray ints) {
+    UtfChars t(env, tail);
+    ImeSessionResult r;
+    if (!ime_session_select_with_tail(SessionOf(h), (int)index,
+                                      t.get() ? t.get() : "", &r)) return 0;
+    PutString(env, texts, 0, r.text);
+    PutString(env, texts, 1, r.pinyin);
+    PutInt(env, ints, 0, r.cursor);
+    PutInt(env, ints, 1, r.consumed);
+    PutInt(env, ints, 2, r.sentence_learn);
+    return r.kind;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeCommitRaw(JNIEnv* env, jclass, jlong h,
+                                               jobjectArray texts, jintArray ints) {
+    ImeSessionResult r;
+    if (!ime_session_commit_raw(SessionOf(h), &r)) return 0;
+    PutString(env, texts, 0, r.text);
+    PutString(env, texts, 1, r.pinyin);
+    PutInt(env, ints, 0, r.cursor);
+    PutInt(env, ints, 1, r.consumed);
+    PutInt(env, ints, 2, r.sentence_learn);
+    return r.kind;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeBackspace(JNIEnv* env, jclass, jlong h,
+                                               jobjectArray texts, jintArray ints) {
+    ImeBackspaceResult r;
+    const int kind = ime_session_backspace(SessionOf(h), &r);
+    PutString(env, texts, 0, r.text);
+    PutInt(env, ints, 0, r.text_chars);
+    PutInt(env, ints, 1, r.cursor);
+    PutInt(env, ints, 2, r.composition_active);
+    return kind;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dapeng_ime_ImeSession_nativeIsSentenceCommit(
+        JNIEnv* env, jclass, jstring word, jint consumed, jint total) {
+    UtfChars w(env, word);
+    if (w.get() == nullptr) return JNI_FALSE;
+    return ime_is_sentence_commit(w.get(), (int)consumed, (int)total)
+               ? JNI_TRUE : JNI_FALSE;
 }
 
 }  // extern "C"

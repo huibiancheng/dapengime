@@ -26,7 +26,7 @@ echo [1/5] Compiling TSF DLL...
 "%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE ^
     -I"%ROOT%\core\include" ^
     tsf_ime.cpp langbar_item.cpp ^
-    "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" ^
+    "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" "%ROOT%\core\src\ime_session.cpp" ^
     "%ROOT%\core\src\ime_emoji.cpp" ^
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
     tsf_ime.def ^

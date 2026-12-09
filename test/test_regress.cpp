@@ -14,6 +14,7 @@
  * 退出码: 0 = 全部通过, 1 = 有失败
  */
 #include "ime_core.h"
+#include "ime_session.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -1531,6 +1532,78 @@ static void TestCumulativeNameLearn(const std::string& data,
     }
 }
 
+/* 统一会话：外壳只喂键，选词判据/学词/成词链全在 core。
+ * 这条直接覆盖 Windows 曾经的 bug：「佟」吃完最后 4 个字母被误判成
+ * 整句简拼，abbrev_hit=true 把累积链清掉，结果只记住「董思」。 */
+static void TestSessionDecision(const std::string& data,
+                                const std::string& dir) {
+    Section("统一会话判据（core 集中，外壳零判断）");
+
+    Check(ime_is_sentence_commit("佟", 4, 4) == 0,
+          "最后一个单字不算整句提交（守卫）", "");
+    Check(ime_is_sentence_commit("董思", 4, 10) == 0,
+          "没吃完整串不算整句提交", "");
+    Check(ime_is_sentence_commit("董思佟", 10, 10) == 1,
+          "多字候选吃完整串算整句提交", "");
+    Check(ime_is_sentence_commit("五", 1, 1) == 0,
+          "wukai 的最后一个单字不算整句提交", "");
+    Check(ime_is_sentence_commit("五开", 2, 2) == 1,
+          "两字候选吃完整串算整句提交", "");
+
+    const std::string ctx = dir + "/session_chain";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开统一会话引擎", ""); return; }
+
+    ImeSession* s = ime_session_create(eng.e);
+    auto pick = [&](const char* wanted) -> bool {
+        ImeCandidate buf[256];
+        const int n = ime_session_query(s, buf, 256);
+        for (int i = 0; i < n; ++i) {
+            if (std::string(buf[i].word) == wanted) {
+                ImeSessionResult r;
+                /* 最后一个字吃完拼音后 kind 会是 IME_SEL_COMMITTED，也算选中 */
+                return ime_session_select(s, i, &r) != 0;
+            }
+        }
+        return false;
+    };
+
+    ime_session_insert(s, "dongsitong");
+    Check(pick("董"), "会话里能选到「董」", "");
+    Check(std::string(ime_session_learn_chain_word(s)) == "董",
+          "选完第一个字：成词链=董", ime_session_learn_chain_word(s));
+    Check(pick("思"), "会话里能选到「思」", "");
+    Check(std::string(ime_session_learn_chain_word(s)) == "董思",
+          "选完第二个字：成词链=董思", ime_session_learn_chain_word(s));
+    Check(pick("佟"), "会话里能选到「佟」", "");
+    Check(FileHasLine(up, "dongsitong\t董思佟"),
+          "逐字选完三字名：整词写进用户库", "");
+
+    {
+        auto v = Unified(eng.e, "dongsitong", 12);
+        Check(!v.empty() && First(v) == "董思佟",
+              "会话逐字学到的词首屏直出", Dump(v, 6));
+    }
+
+    /* 退格决策也归 core：组字中途撤销已选词，composition 结束后只删字 */
+    ime_session_reset(s);
+    ime_session_insert(s, "dongsi");
+    Check(pick("董"), "退格用例：选到「董」", "");
+    ImeBackspaceResult b;
+    ime_session_backspace(s, &b);
+    Check(b.kind == IME_BACK_UNDO_WORD && std::string(b.text) == "dongsi",
+          "组字中途回退：撤销已选词并还原拼音", b.text);
+    ime_session_backspace(s, &b);
+    Check(b.kind == IME_BACK_DELETE_PINYIN,
+          "再回退：普通删拼音字符", "");
+    ime_session_close(s);
+}
+
 /* 候选脏数据闸门：词典副本被截断/读错位、或者历史脏条目，会产出「0js」
    「#js」这类跟拼音完全无关的拉丁串，权重还可能很大，直接抢到候选第一位
    （用户反馈：打 dongsitong 首位是 0js，董思佟被挤到第二）。统一查询出口
@@ -1649,6 +1722,7 @@ int main(int argc, char** argv) {
     TestWordBigram(data, user_dir);
     TestAbbrevSentenceLearn(data, user_dir);
     TestCumulativeNameLearn(data, user_dir);
+    TestSessionDecision(data, user_dir);
     TestNoiseGate(data, user_dir);
 
     {
