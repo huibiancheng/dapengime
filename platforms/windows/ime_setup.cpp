@@ -30,7 +30,7 @@
 
 static const wchar_t* kAppName     = L"大鹏输入法";
 static const wchar_t* kAppNameEn   = L"dapeng";
-static const wchar_t* kAppVersion  = L"1.0.0";
+static const wchar_t* kAppVersion  = L"0.1.9";
 static const wchar_t* kPublisher   = L"Dapeng IME Project";
 static const wchar_t* kDirName     = L"DapengIme";
 static const wchar_t* kUninstKey   =
