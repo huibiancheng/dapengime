@@ -197,7 +197,7 @@ ImeSession* SessionOf(jlong h) {
 void PutString(JNIEnv* env, jobjectArray arr, int i, const char* s) {
     if (s == nullptr) return;
     const std::u16string u = Utf8ToUtf16(s);
-    jstring js = env->NewString(u.data(), (jsize)u.size());
+    jstring js = env->NewString(reinterpret_cast<const jchar*>(u.data()), (jsize)u.size());
     env->SetObjectArrayElement(arr, i, js);
     env->DeleteLocalRef(js);
 }
@@ -253,13 +253,13 @@ Java_com_dapeng_ime_ImeSession_nativeCursor(JNIEnv*, jclass, jlong h) {
 JNIEXPORT jstring JNICALL
 Java_com_dapeng_ime_ImeSession_nativePinyin(JNIEnv* env, jclass, jlong h) {
     const std::u16string u = Utf8ToUtf16(ime_session_pinyin(SessionOf(h)));
-    return env->NewString(u.data(), (jsize)u.size());
+    return env->NewString(reinterpret_cast<const jchar*>(u.data()), (jsize)u.size());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_dapeng_ime_ImeSession_nativeCommitted(JNIEnv* env, jclass, jlong h) {
     const std::u16string u = Utf8ToUtf16(ime_session_committed(SessionOf(h)));
-    return env->NewString(u.data(), (jsize)u.size());
+    return env->NewString(reinterpret_cast<const jchar*>(u.data()), (jsize)u.size());
 }
 
 JNIEXPORT jboolean JNICALL
