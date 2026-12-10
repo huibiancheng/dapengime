@@ -1257,6 +1257,75 @@ static void TestContextRank(const std::string& data, const std::string& dir) {
     }
 }
 
+/* 单字母预测不许被学过的长词劫持。
+
+   用户反馈：学完 dongsitong→董思佟 之后，只打一个 d，首位变成「董」和
+   「董思佟」，把「的/地/得」全压到后面；而且重选多少次「的」都翻不了身。
+   原因是单字母预测直接拿 ime_query(PREFIX) 的结果，里面混进了用户词——
+   用户词权重按完整拼音键累计（选两次就 10 万+），放到一字母上就是绝对霸权。
+
+   现在的规矩：单字母池只取词典（单字按音节逐个取，多字词取前缀里非用户的
+   高频词），单字整体排在词前面。这条用例把这套行为钉住。 */
+static void TestLetterPredictNoUserWord(const std::string& data, const std::string& dir) {
+    Section("单字母预测：学过的长词 / 单字不许霸榜");
+
+    const std::string c = dir + "/letter_user";
+    MAKE_DIR(c.c_str());
+    const std::string up = c + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((c + "/user.dat").c_str());
+    std::remove((c + "/bigram.txt").c_str());
+
+    {
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "打开单字母测试引擎", ""); return; }
+        /* 累积成词链会同时学「董」和整词，与用户的实际积累一致 */
+        ime_learn(eng.e, "dong", "董", 2.0f);
+        ime_learn(eng.e, "sitong", "思佟", 2.0f);
+        ime_learn(eng.e, "dongsitong", "董思佟", 2.0f);
+        auto learned = Unified(eng.e, "dongsitong", 4);
+        Check(First(learned) == "董思佟", "整词学习本身仍置顶", Dump(learned));
+    }
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "重开单字母测试引擎", ""); return; }
+
+    auto d = Unified(eng.e, "d", 12);
+    Check(!d.empty(), "单字母 d 有候选", Dump(d));
+    Check(First(d) != "董", "学词后 d 首位不能是「董」", Dump(d));
+    Check(Find(d, "董思佟") < 0, "单字母 d 不出现多字用户词「董思佟」", Dump(d));
+    const int ide = Find(d, "的");
+    Check(ide >= 0, "d 的候选里有常用字「的」", Dump(d));
+    Check(ide >= 0 && ide < 3, "「的」排在 d 的前三", Dump(d));
+
+    /* 多字词不该整批消失：字后面还要有词可选 */
+    bool has_word = false;
+    for (const auto& c2 : d) {
+        if (CountChars(c2.word) > 1) { has_word = true; break; }
+    }
+    Check(has_word || (int)d.size() >= 9, "d 的下翻仍能看到多字词", Dump(d));
+
+    /* 用户把这个音节的常用字选了很多遍，单字母排序也不能被它带偏 */
+    ime_learn(eng.e, "de", "的", 2.0f);
+    ime_learn(eng.e, "de", "的", 1.0f);
+    auto d2 = Unified(eng.e, "d", 12);
+    Check(First(d2) != "董" && Find(d2, "董思佟") < 0,
+          "重选「的」多次后 d 仍不出「董」", Dump(d2));
+    auto de = Phrase(eng.e, "de", 6);
+    Check(First(de) == "的", "de 本身仍按学习结果置顶「的」", Dump(de));
+
+    {
+        Eng eng2(data, up);
+        if (eng2.ok()) {
+            auto d3 = Unified(eng2.e, "d", 12);
+            Check(First(d3) != "董" && Find(d3, "董思佟") < 0,
+                  "重启后单字母 d 依旧不受用户词影响", Dump(d3));
+        } else {
+            Check(false, "再次重开单字母测试引擎", "");
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* 12. 声母整句学词                                                     */
 /* ------------------------------------------------------------------ */
@@ -1719,6 +1788,7 @@ int main(int argc, char** argv) {
     }
     TestLearnBoost(data, user_dir);
     TestContextRank(data, user_dir);
+    TestLetterPredictNoUserWord(data, user_dir);
     TestWordBigram(data, user_dir);
     TestAbbrevSentenceLearn(data, user_dir);
     TestCumulativeNameLearn(data, user_dir);
