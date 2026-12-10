@@ -67,6 +67,14 @@ android {
         // 语音识别 so 很大：压缩进 APK，安装时解压，下载体积小一半
         jniLibs {
             useLegacyPackaging = true
+            /* 只留 Java 真正用的那一支。dex 里唯一一次 loadLibrary 是
+               "sherpa-onnx-jni"（该 so 有 139 个 Java_ 入口），c-api / cxx-api
+               是给 C/C++ 宿主的纯 C 接口，Java 侧 0 引用，且 jni 的 NEEDED
+               里也没有 c-api —— 删掉省 2.17 MB 压缩体积，不影响语音功能。 */
+            excludes.addAll([
+                    '**/libsherpa-onnx-c-api.so',
+                    '**/libsherpa-onnx-cxx-api.so',
+            ])
         }
     }
 
