@@ -3308,21 +3308,70 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     /* 单字母预测：只敲一个字母时，用上文 bigram/搭配预测带这个声母的词。
        以前这里所有路径都返回 0（"m" 不是一个完整音节，切不出词）。
        取该字母打头的候选（滤掉 M3/3D 这类纯 ASCII 噪音），
-       按 词频 + 上下文 + 最近用词 排序。 */
+       按 词频 + 上下文 + 最近用词 排序。
+
+       两条硬规矩，都是为了「一个字母定不了音节」这件事：
+       1) 不收用户词。用户词权重是按完整拼音键累计的（选过两次就 10 万+），
+          挪到单字母上就成了绝对霸权：学过 dongsitong→董思佟，打 d 就永远
+          先出「董」「董思佟」，把「的/地/得」全压下去，怎么重选都翻不了身。
+          所以单字直接取自词典候选块，不经过会合并用户词的 ime_query——
+          否则用户学过 de→的 之后，「的」反而会被当成用户词从池子里剔掉。
+       2) 单字排在词前面。一字母时用户要的多半是常用字（d→的、m→们），
+          而词典里多字词的权重普遍比单字高（董事长 605 > 的 535），纯按词频
+          会变成词霸榜。单字加 0.5 的量级（约 3 倍）压过词频差，
+          字内部仍严格按词频，所以不会把「董」这种中频字顶上来。 */
     if (letters && in_letters == 1) {
         auto cit = eng->letter_cache.find(in);
         if (cit == eng->letter_cache.end()) {
-            /* 首次：向前缀展开要该字母的全部候选（缓存起来，别每次遍历子树） */
-            ImeCandidate raw[256];
-            const int rn = ime_query(eng, input, IME_QUERY_PREFIX, 0, 256, raw);
             std::vector<std::pair<std::string, float>> list;
-            for (int i = 0; i < rn; ++i) {
+            std::unordered_map<std::string, float> best;   /* 多音字只留最高权重 */
+            auto keep = [&best](const char* w, uint16_t len, float wt) {
                 bool has_han = false;
-                for (const char* p = raw[i].word; *p; ++p) {
-                    if ((unsigned char)*p >= 0xE0) { has_han = true; break; }
+                for (uint16_t i = 0; i < len; ++i) {
+                    if ((unsigned char)w[i] >= 0xE0) { has_han = true; break; }
                 }
-                if (has_han) list.emplace_back(raw[i].word, raw[i].weight);
+                if (!has_han) return;
+                std::string word(w, len);
+                auto it = best.find(word);
+                if (it == best.end() || wt > it->second) best[word] = wt;
+            };
+
+            /* 单字：把该字母能开的所有音节逐个从词典里取一遍。
+               d 的单字权重最低只剩 271，靠「前缀前 N 条」截断会漏掉一半。 */
+            std::vector<std::string> syls;
+            ExpandPartialSyllable(in, syls);
+            for (const auto& s : syls) {
+                uint64_t off = 0;
+                if (!eng->fst.exact(s, &off)) continue;
+                eng->cand.for_each(off, [&](const char* w, uint16_t len, float wt) {
+                    int wc = 0;
+                    for (uint16_t i = 0; i < len; ++i) {
+                        if (((unsigned char)w[i] & 0xC0) != 0x80) ++wc;
+                    }
+                    if (wc == 1) keep(w, len, wt);
+                });
             }
+
+            /* 多字词：前缀里词频最高的一批，同样排除用户词（董思佟 这类
+               长键补全靠它自己的全拼，不该在单字母里抢位置）。 */
+            std::vector<ImeCandidate> raw(1024);
+            const int rn = ime_query(eng, input, IME_QUERY_PREFIX, 0,
+                                     (int)raw.size(), raw.data());
+            int words = 0;
+            for (int i = 0; i < rn && words < 200; ++i) {
+                if (raw[(size_t)i].is_user) continue;
+                int wc = 0;
+                for (const char* p = raw[(size_t)i].word; *p; ++p) {
+                    if (((unsigned char)*p & 0xC0) != 0x80) ++wc;
+                }
+                if (wc < 2) continue;
+                keep(raw[(size_t)i].word, (uint16_t)std::strlen(raw[(size_t)i].word),
+                     raw[(size_t)i].weight);
+                ++words;
+            }
+
+            list.reserve(best.size());
+            for (auto& kv : best) list.emplace_back(kv.first, kv.second);
             cit = eng->letter_cache.emplace(in, std::move(list)).first;
         }
         struct SR { const std::string* w; float weight; float score; };
@@ -3331,6 +3380,11 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (const auto& it : cit->second) {
             const float w = it.second > 1.0f ? it.second : 1.0f;
             float score = std::log10(w + 1.0f);
+            int wc = 0;
+            for (char c : it.first) {
+                if (((unsigned char)c & 0xC0) != 0x80) ++wc;
+            }
+            if (wc == 1) score += 0.5f;   /* 单字母先给字，见上面第 2 条 */
             if (!eng->last_word.empty()) {
                 score += ContextBonus(eng, eng->last_word, it.first);
             }
