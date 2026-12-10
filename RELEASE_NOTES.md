@@ -1,15 +1,21 @@
-# 大鹏输入法 v0.1.9
+# 大鹏输入法 v0.1.10
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
 
 ## 本次发布内容
 
-- Windows：`dapeng-ime-windows-0.1.9.zip`（图形安装向导 + TSF 引擎 + 托盘）
-- Linux：IBus 引擎，`dapeng-ime_0.1.9_amd64.deb`（amd64）
-- Android：`DapengIME-0.1.9.apk`（arm64-v8a）
+- Linux：IBus 引擎，`dapeng-ime_0.1.10_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.10.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
-本次统一 Windows / Linux / Android 的版本号为 0.1.9。
+Windows 安装包仍是 0.1.9：TSF 壳这次没有改动，需要 MSVC 编译，本机出不了包，下次发 Windows 时再对齐版本号。
+
+## 0.1.10 更新
+
+- **单个字母不再被你学过的长词霸榜**：学会 `dongsitong` → 董思佟 之后，打一个 `d` 就再也出不来「的」——用户词权重按整串累计，压到一个字母上就是十万级的绝对霸权，重选多少遍 `de → 的` 都翻不了身。现在单字母预测改为从词典的字块里直接取候选，多字词走前缀且排除用户词，单字另加半个数量级压住词频差；`d` 首位稳定回到「的」，「董思佟」退到多字词位置。
+- **APK 再瘦 2.2MB（44.1MB → 41.8MB）**：语音识别的 so 里带着 `libsherpa-onnx-c-api` 和 `-cxx-api` 两个纯 C/C++ 接口库，Java 侧一次都没加载过。核对后确认 dex 里唯一的 `loadLibrary` 是 `sherpa-onnx-jni`（含 139 个 `Java_` 入口），且 jni 的未定义符号里 0 个 `SherpaOnnx*`——sherpa 核心已经静态链进 jni，这两个库是死重量，直接剔除，语音功能不受影响。
+- **组合与学词判定收口到 ImeSession**：整句上屏、逐字选词、用户 bigram 落盘这套决策以前各宿主各写一遍，现在统一由核心的 `ImeSession` 决定，不再多端漂移。
+- **回归测试扩到 345 条**：新增单字母排序 10 条、累积学词、`dst → 董思佟`、噪声闸等用例；单字加成一旦被拿掉就会报红。
 
 ## 0.1.9 更新
 
@@ -75,7 +81,7 @@
 ## 安装（Linux）
 
 ```bash
-sudo apt install ./dapeng-ime_0.1.9_amd64.deb
+sudo apt install ./dapeng-ime_0.1.10_amd64.deb
 ibus-daemon -drx
 ibus engine dapeng
 ```
@@ -84,7 +90,7 @@ ibus engine dapeng
 
 ## 安装（Android）
 
-1. 下载 `DapengIME-0.1.9.apk`，允许「安装未知来源应用」；
+1. 下载 `DapengIME-0.1.10.apk`，允许「安装未知来源应用」；
 2. 安装后到「设置 → 系统 → 语言和输入法」启用「大鹏输入法」并设为默认。
 
 覆盖安装即可，签名与 0.1.1 一致。
