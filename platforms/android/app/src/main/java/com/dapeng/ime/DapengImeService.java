@@ -366,7 +366,7 @@ public class DapengImeService extends InputMethodService
         /* 缓冲/光标/模式全由 core 会话持有；这里只把字符喂进去 */
         if (session == null) return;
         session.setCursor(composingCursor);
-        session.insert(out);
+        session.insert(String.valueOf(out));
         SyncFromCore();
         if (shiftOneShot) {
             shiftOneShot = false;
