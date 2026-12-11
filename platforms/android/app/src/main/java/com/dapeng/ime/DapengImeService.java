@@ -404,6 +404,27 @@ public class DapengImeService extends InputMethodService
     }
 
     @Override
+    public void onLayoutPicked(boolean t9) {
+        if (t9Mode == t9) return;
+        t9Mode = t9;
+        /* 和设置页共用同一个 key，两边状态不会打架 */
+        getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
+                .putBoolean("t9_layout", t9).apply();
+        /* 未上屏的内容跨布局没法续用：九宫格那边是数字串、这边是拼音，留着只会
+           变成一批查不到候选的死键。直接丢掉，已上屏的字不受影响。 */
+        buffer.setLength(0);
+        composingCursor = 0;
+        candidates = Collections.emptyList();
+        if (session != null) session.reset();
+        if (keyboard != null) {
+            keyboard.setT9Mode(t9);
+            keyboard.setComposing("");
+            keyboard.setCandidates(candidates);
+        }
+        refresh();
+    }
+
+    @Override
     public void onShift() {
         if (capsLock) {
             capsLock = false;

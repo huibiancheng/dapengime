@@ -41,6 +41,11 @@ public class KeyboardLayout extends LinearLayout {
         void onShift();
         void onShiftLong();
         void onToggleLang();
+        /**
+         * 长按中/英弹出的布局菜单里选了某个布局（true=九宫格）。
+         * 外壳负责持久化并重建键位——键盘自己不写偏好，免得两处状态打架。
+         */
+        void onLayoutPicked(boolean t9Mode);
         /** 长按空格：开始语音输入（松手时回调 onSpaceLongEnd） */
         void onSpaceLongStart();
         void onSpaceLongEnd();
@@ -86,6 +91,11 @@ public class KeyboardLayout extends LinearLayout {
     private final TextView expandKey;
     /** 剪贴板整条候选：占满整行，左右留白 */
     private final TextView clipChip;
+    /** 长按中/英弹出的布局菜单（占候选栏那一行，不用 PopupWindow：IME 窗口里更稳） */
+    private final LinearLayout layoutPicker;
+    private TextView picker26Key;
+    private TextView picker9Key;
+    private boolean pickerShown = false;
     private final ScrollView expandScroll;
     private final CandidateGrid expandGrid;
     private boolean expanded = false;
@@ -221,6 +231,13 @@ public class KeyboardLayout extends LinearLayout {
         chipLp.setMargins(px(4), px(4), px(4), px(4));
         bar.addView(clipChip, chipLp);
 
+        /* 布局菜单也占这一行：长按中/英时顶掉候选显示，点选项立刻换布局。
+           不用 PopupWindow —— 输入法窗口里弹窗的 window token 各机型表现不一，
+           塞进候选栏最稳，也不挡键盘。 */
+        layoutPicker = buildLayoutPicker();
+        bar.addView(layoutPicker, new LinearLayout.LayoutParams(0,
+                LayoutParams.MATCH_PARENT, 1f));
+
         addView(bar, new LayoutParams(LayoutParams.MATCH_PARENT, px(50)));
 
         keyArea = new LinearLayout(context);
@@ -304,6 +321,12 @@ public class KeyboardLayout extends LinearLayout {
 
     /** fillRow=true 时把唯一的候选（剪贴板）拉满整行，左右留白 */
     public void setCandidates(List<ImeEngine.Candidate> candidates, boolean fillRow) {
+        /* 刷新候选时把布局菜单收掉：否则剪贴板变化之类的后台刷新
+           会把候选塞回菜单底下，出现两层叠在一起。 */
+        if (pickerShown) {
+            pickerShown = false;
+            layoutPicker.setVisibility(GONE);
+        }
         lastCandidates = candidates == null
                 ? Collections.<ImeEngine.Candidate>emptyList()
                 : new ArrayList<>(candidates);
@@ -518,6 +541,8 @@ public class KeyboardLayout extends LinearLayout {
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
         TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
         lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);   /* 三个字符比单字挤，字号单独调小 */
+        /* 长按中/英 = 布局菜单（26 键 ⇄ 9 键），参照百度输入法的入口习惯 */
+        bindKey(lang, listener::onToggleLang, this::showLayoutPicker);
         row.addView(lang);
         row.addView(makeAccentKey("↵", 2f, listener::onEnter));
         return row;
@@ -528,6 +553,89 @@ public class KeyboardLayout extends LinearLayout {
         if (this.chinese == chinese) return;
         this.chinese = chinese;
         buildKeys();
+    }
+
+    /* ---------------- 布局菜单（长按中/英） ---------------- */
+
+    /**
+     * 布局菜单：占候选栏那一行，左「26 键」右「9 键」，当前布局高亮。
+     * 按钮不登记进 keyActions —— buildKeys() 会清空那张表，而菜单属于
+     * 候选栏、不随键区重建；不登记就由 View 自己的 click 分发，反而更稳。
+     */
+    private LinearLayout buildLayoutPicker() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(6), px(4), px(6), px(4));
+        row.setVisibility(GONE);
+
+        picker26Key = pickerButton("26 键全键盘", 1.35f);
+        picker9Key = pickerButton("9 键九宫格", 1.35f);
+        TextView close = pickerButton("✕", 0.45f);
+
+        picker26Key.setOnClickListener(v -> pickLayout(false));
+        picker9Key.setOnClickListener(v -> pickLayout(true));
+        close.setOnClickListener(v -> hideLayoutPicker());
+
+        row.addView(picker26Key);
+        row.addView(picker9Key);
+        row.addView(close);
+        return row;
+    }
+
+    private TextView pickerButton(String label, float weight) {
+        TextView tv = new TextView(getContext());
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setTextColor(Color.rgb(28, 30, 36));
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(keyBg(Color.WHITE, Color.rgb(226, 231, 240), 8));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LayoutParams.MATCH_PARENT, weight);
+        lp.setMargins(px(3), 0, px(3), 0);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    /** 长按中/英时调用：把候选栏换成布局菜单 */
+    private void showLayoutPicker() {
+        if (pickerShown) return;
+        collapse();                 /* 候选展开时先收回单行 */
+        cancelTouches();            /* 旧手指还按着中/英，别让抬起的 tap 反向切语言 */
+        pickerShown = true;
+        candidateScroll.setVisibility(GONE);
+        clipChip.setVisibility(GONE);
+        expandKey.setVisibility(GONE);
+        layoutPicker.setVisibility(VISIBLE);
+        paintPicker();
+    }
+
+    private void hideLayoutPicker() {
+        if (!pickerShown) return;
+        pickerShown = false;
+        layoutPicker.setVisibility(GONE);
+        /* 交还给 setCandidates：它会按候选数量决定 clipChip / 展开箭头该不该露 */
+        setCandidates(lastCandidates);
+    }
+
+    /** 当前布局的按钮描蓝，另一个白底 —— 一眼能看出现在在哪一档 */
+    private void paintPicker() {
+        paintPickerKey(picker26Key, !t9Mode);
+        paintPickerKey(picker9Key, t9Mode);
+    }
+
+    private void paintPickerKey(TextView tv, boolean current) {
+        tv.setTextColor(current ? Color.WHITE : Color.rgb(28, 30, 36));
+        tv.setBackground(keyBg(current ? Color.rgb(74, 124, 255) : Color.WHITE,
+                current ? Color.rgb(54, 104, 235) : Color.rgb(226, 231, 240), 8));
+    }
+
+    private void pickLayout(boolean t9) {
+        hideLayoutPicker();
+        if (t9 == t9Mode) return;   /* 选的就是当前布局，菜单关掉即可 */
+        listener.onLayoutPicked(t9);
     }
 
     /* ---------------- 九宫格（T9） ---------------- */
@@ -593,6 +701,7 @@ public class KeyboardLayout extends LinearLayout {
 
         TextView lang = makeFuncKey("中/英", 1.2f, listener::onToggleLang);
         lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        bindKey(lang, listener::onToggleLang, this::showLayoutPicker);
         row.addView(lang);
         row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
 
@@ -838,6 +947,9 @@ public class KeyboardLayout extends LinearLayout {
         final float x = rawX(ev, index), y = rawY(ev, index);
         View k = hitTest(x, y, 0);
         if (k == null) return null;
+        /* 菜单开着时按到键区：先收起菜单，这一下照常上屏。
+           点在菜单按钮上时 hitTest 为空（没登记进 keyActions），不会误收。 */
+        if (pickerShown) hideLayoutPicker();
         PointerState st = new PointerState(ev.getPointerId(index), x, y, k);
         k.setPressed(true);
         KeyAction a = keyActions.get(k);
