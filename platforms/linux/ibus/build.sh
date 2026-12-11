@@ -40,6 +40,7 @@ echo "[build] 编译 ibus-engine-dapeng ..."
     -I"$CORE/include" \
     "$HERE/engine.cpp" \
     "$CORE/src/ime_core.cpp" \
+    "$CORE/src/ime_t9.cpp" \
     "$CORE/src/ime_session.cpp" \
     "$CORE/src/ime_emoji.cpp" \
     "$CORE/src/ime_fst.cpp" \

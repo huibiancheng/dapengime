@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -45,6 +46,31 @@ public class SettingsActivity extends Activity {
 
         root.addView(hint, matchWrap());
         root.addView(clear, matchWrap());
+
+        /* 键盘布局：全键盘 / 九宫格。九宫格是移动端专属——
+           一个键压四个字母，靠引擎把数字串展开成所有可能拼音再出候选。 */
+        TextView layoutTitle = new TextView(this);
+        layoutTitle.setText("键盘布局");
+        layoutTitle.setTextSize(16);
+        layoutTitle.setPadding(0, dp(28), 0, dp(6));
+        root.addView(layoutTitle, matchWrap());
+
+        Switch t9 = new Switch(this);
+        t9.setText("九宫格（拼音九键）");
+        t9.setTextSize(15);
+        t9.setChecked(getSharedPreferences("dapeng_ime", MODE_PRIVATE)
+                .getBoolean("t9_layout", false));
+        t9.setOnCheckedChangeListener((b, checked) ->
+                getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
+                        .putBoolean("t9_layout", checked).apply());
+        root.addView(t9, matchWrap());
+
+        TextView layoutHint = new TextView(this);
+        layoutHint.setText("重新打开键盘后生效。2~9 是字母键（键上标着 ABC/DEF），"
+                + "1 是标点，空格长按说话；要打数字用「符」→「123」。");
+        layoutHint.setTextSize(13);
+        layoutHint.setPadding(0, 0, 0, dp(20));
+        root.addView(layoutHint, matchWrap());
 
         TextView voiceTitle = new TextView(this);
         voiceTitle.setText("语音输入");

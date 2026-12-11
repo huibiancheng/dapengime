@@ -101,11 +101,19 @@ public class KeyboardLayout extends LinearLayout {
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
     private String composing = "";
-    /** 当前页：0 字母 / 1 符号 / 2 数字 */
+    /** 当前页：0 字母 / 1 符号 / 2 数字 / 3 九宫格 */
     private static final int PAGE_LETTERS = 0;
     private static final int PAGE_SYMBOLS = 1;
     private static final int PAGE_NUMBERS = 2;
+    private static final int PAGE_T9 = 3;
     private int page = PAGE_LETTERS;
+    /** 九宫格模式：字母页换成 3×4 的数字键，键上带 ABC/DEF 角标 */
+    private boolean t9Mode = false;
+
+    /** 九宫格键位：2..9 键上的字母；0/1 是标点位 */
+    private static final String[] T9_LETTERS = {
+            "", "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"
+    };
     private boolean chinese = true;
     private boolean shiftOneShot = false;
     private boolean caps = false;
@@ -261,6 +269,11 @@ public class KeyboardLayout extends LinearLayout {
             keyArea.addView(buildNumberRow(new String[]{"*", "7", "8", "9"},
                     "/", false), rowParams());
             keyArea.addView(buildNumberBottomRow(), rowParams());
+        } else if (page == PAGE_T9) {
+            keyArea.addView(buildT9Row(1, 2, 3), rowParams());
+            keyArea.addView(buildT9Row(4, 5, 6), rowParams());
+            keyArea.addView(buildT9Row(7, 8, 9), rowParams());
+            keyArea.addView(buildT9BottomRow(), rowParams());
         } else {
             /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行 */
             keyArea.addView(buildLetterRow(ROW1, ROW1_HINTS), rowParams());
@@ -270,6 +283,19 @@ public class KeyboardLayout extends LinearLayout {
             setShiftState(shiftOneShot, caps);
         }
     }
+
+    /**
+     * 切换键盘布局。九宫格只在中文下有意义——英文要直接上屏字母，
+     * 一个键压四个字母没法区分，所以英文模式下数字键退化成打数字。
+     */
+    public void setT9Mode(boolean on) {
+        if (t9Mode == on) return;
+        t9Mode = on;
+        page = on ? PAGE_T9 : PAGE_LETTERS;
+        buildKeys();
+    }
+
+    public boolean isT9Mode() { return t9Mode; }
 
     /** 候选栏内容；index 与传入列表下标一致 */
     public void setCandidates(List<ImeEngine.Candidate> candidates) {
@@ -504,6 +530,85 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
     }
 
+    /* ---------------- 九宫格（T9） ---------------- */
+
+    /** 九宫格的一行：三个数字键，键帽上大字是数字、小字是字母组 */
+    private LinearLayout buildT9Row(int a, int b, int c) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.addView(buildT9Key(a));
+        row.addView(buildT9Key(b));
+        row.addView(buildT9Key(c));
+        return row;
+    }
+
+    /**
+     * 单个九宫格键：上面大字是键号，下面小字是这一键上的字母。
+     * 中文模式下按 2..9 往会话里插数字——引擎会把数字串展开成所有可能的
+     * 拼音（7464 = ping/qing…）再出候选；英文模式没法猜字母，直接打数字。
+     */
+    private View buildT9Key(final int digit) {
+        LinearLayout cell = new LinearLayout(getContext());
+        cell.setOrientation(VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        cell.setClickable(true);
+        cell.setFocusable(true);
+        cell.setBackground(keyBg(Color.WHITE, Color.rgb(226, 231, 240), 8));
+
+        final String punct = chinese ? "，" : ",";
+        TextView big = new TextView(getContext());
+        big.setText(digit == 1 ? punct : String.valueOf(digit));
+        big.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        big.setTextColor(Color.rgb(28, 30, 36));
+        big.setGravity(Gravity.CENTER);
+        cell.addView(big);
+
+        final String letters = (digit >= 2 && digit <= 9) ? T9_LETTERS[digit] : "";
+        if (!letters.isEmpty()) {
+            TextView small = new TextView(getContext());
+            small.setText(letters);
+            small.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            small.setTextColor(Color.rgb(122, 130, 145));
+            small.setGravity(Gravity.CENTER);
+            cell.addView(small);
+        }
+
+        if (digit == 1) {
+            bindKey(cell, () -> listener.onPunct(punct), null);
+        } else {
+            final char c = (char) ('0' + digit);
+            bindKey(cell, () -> {
+                if (chinese) listener.onLetter(c);
+                else listener.onPunct(String.valueOf(c));
+            }, null);
+        }
+        cell.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+        return cell;
+    }
+
+    /** 九宫格底行：中/英(1.2) + 符(1) + 空格(3) + 退格(1.2) + 回车(1.5) */
+    private LinearLayout buildT9BottomRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+
+        TextView lang = makeFuncKey("中/英", 1.2f, listener::onToggleLang);
+        lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        row.addView(lang);
+        row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
+
+        TextView space = newKeyView("空格");
+        space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 3f));
+        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
+        space.setCompoundDrawablePadding(px(6));
+        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
+                listener::onSpaceLongEnd);
+        row.addView(space);
+
+        row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
+        row.addView(makeAccentKey("↵", 1.5f, listener::onEnter));
+        return row;
+    }
+
     private LinearLayout buildSymbolRow(String[] keys) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
@@ -517,7 +622,9 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildSymbolBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        row.addView(makeKey("ABC", 1.5f, () -> showPage(PAGE_LETTERS)));
+        /* 从九宫格进来的要回九宫格，否则用户按完一个标点就被踢回全键盘 */
+        row.addView(makeKey("ABC", 1.5f,
+                () -> showPage(t9Mode ? PAGE_T9 : PAGE_LETTERS)));
         row.addView(makeKey("空格", 4f, listener::onSpace));
         row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         row.addView(makeKey("↵", 3f, listener::onEnter));
@@ -543,7 +650,8 @@ public class KeyboardLayout extends LinearLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
         row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
-        row.addView(makeFuncKey("返回", 1f, () -> showPage(PAGE_LETTERS)));
+        row.addView(makeFuncKey("返回", 1f,
+                () -> showPage(t9Mode ? PAGE_T9 : PAGE_LETTERS)));
         row.addView(makeKey("0", 1f, () -> listener.onPunct("0")));
         row.addView(makeKey("空格", 2f, listener::onSpace));
         row.addView(makeAccentKey("↵", 1f, listener::onEnter));

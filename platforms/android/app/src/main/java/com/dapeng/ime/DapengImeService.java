@@ -57,6 +57,8 @@ public class DapengImeService extends InputMethodService
     private volatile ImeEngine engine;
     private volatile boolean destroyed = false;
     private boolean chineseMode = true;
+    /** 九宫格键盘：设置页写 t9_layout，onCreate 读进来，onCreateInputView 生效 */
+    private boolean t9Mode = false;
     /** 当前服务实例，供设置页触发「清空词库后重建引擎」 */
     private static volatile DapengImeService sInstance;
 
@@ -114,6 +116,9 @@ public class DapengImeService extends InputMethodService
         /* 上次粘贴过的内容跨服务重建也要记住，否则重新聚焦时又会挂出来 */
         lastPastedClip = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
                 .getString("last_pasted_clip", "");
+        /* 键盘布局：全键盘 / 九宫格。设置页写，这里读；改了布局回键盘时生效 */
+        t9Mode = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
+                .getBoolean("t9_layout", false);
         /* 复制了新内容时，如果用户还没开始打字，立刻把剪贴板挂到候选栏 */
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
@@ -133,6 +138,7 @@ public class DapengImeService extends InputMethodService
         keyboard = new KeyboardLayout(this, this);
         /* 视图重建时可能正处于英文模式：标点键要跟着恢复成 ASCII */
         keyboard.setChineseMode(chineseMode);
+        keyboard.setT9Mode(t9Mode);
         keyboard.setComposing(buffer.toString());
         keyboard.setCandidates(candidates);
         updateShiftUi();

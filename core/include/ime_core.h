@@ -126,6 +126,40 @@ IME_API int ime_query_unified(ImeEngine* eng,
                               int max_results,
                               ImeCandidate* out);
 
+/* 九宫格（T9）查询：输入是手机九宫格上的 2..9 数字键序列
+ *   "7464" → ping / qing / … 的所有候选（平、苹果、评价…）
+ *   "7426" → pian / pi'an 两类读法一起给（片、平安）
+ *
+ * 不依赖额外索引文件：数字串按内置 398 音节表展开成所有合法拼音串，
+ * 再逐个走前缀查询。展开 15us、整次查询 2~5ms，比新增一份几 MB 的
+ * t9.bin 划算——这个输入法已经 42MB 了。
+ *
+ * 用户若用这串数字学过词（九宫格学词就记数字键），会置顶在最前。
+ *
+ *   digits      : 只含 2..9 的串，长度 1..24；含其它字符返回 0
+ *   max_results : 建议 8~20
+ *   返回候选的 pinyin_len = 数字串长度（选中即吃掉整串）
+ */
+IME_API int ime_query_t9(ImeEngine* eng,
+                         const char* digits,
+                         int max_results,
+                         ImeCandidate* out);
+
+/* 九宫格学词反查：数字串 + 选中的词 → 该词的拼音键。
+ *
+ * 九宫格一次按完整串，用户选中"苹果"时，输入法并不知道他刚才读的是
+ * ping 还是 qing。而用户词库的键必须是真拼音（数字键会被用户词校验挡掉，
+ * 学不进去），所以选词时反查一次：先在展开的精确键里找，找不到再退到
+ * 前缀键（打 7464 就选了"苹果"的情形，按简拼学）。
+ *
+ *   out : 至少 32 字节；返回写出的拼音长度，0 = 找不到（不该学词）
+ */
+IME_API int ime_query_t9_pinyin(ImeEngine* eng,
+                                const char* digits,
+                                const char* word,
+                                char* out,
+                                int cap);
+
 /* 混拼查询：前面若干音节打全拼，后面每个音节只打声母
  *   "fenghl"    → 风火轮 (feng|huo|lun)
  *   "fenghuol"  → 风火轮 (同上，前缀更长)
