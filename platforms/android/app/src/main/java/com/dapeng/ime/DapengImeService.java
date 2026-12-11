@@ -148,6 +148,9 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        /* 布局开关要能立刻生效：service 是常驻的，onCreate 一辈子只跑一次，
+           不在这里补同步，用户拨了开关得杀进程才看得见变化。 */
+        syncLayoutMode();
         if (keyboard != null) keyboard.cancelTouches();
         if (session != null) session.reset();
         buffer.setLength(0);
@@ -168,6 +171,15 @@ public class DapengImeService extends InputMethodService
         candidates = Collections.emptyList();
         ImeEngine e = engine;
         if (e != null) e.breakContext();
+    }
+
+    /** 设置页改了键盘布局后，键盘再次弹出时按最新的偏好重建键位 */
+    private void syncLayoutMode() {
+        boolean on = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
+                .getBoolean("t9_layout", false);
+        if (on == t9Mode) return;
+        t9Mode = on;
+        if (keyboard != null) keyboard.setT9Mode(on);
     }
 
     /**
