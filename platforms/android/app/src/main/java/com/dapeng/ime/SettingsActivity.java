@@ -66,9 +66,10 @@ public class SettingsActivity extends Activity {
         root.addView(t9, matchWrap());
 
         TextView layoutHint = new TextView(this);
-        layoutHint.setText("收起键盘、再点一次输入框就生效（不用重启手机）。"
-                + "2~9 是字母键（键上标着 ABC/DEF），1 是标点，空格长按说话；"
-                + "要打数字用「符」→「123」。");
+        layoutHint.setText("键盘上长按左下角「中/英」就能随时切 26 键 / 九宫格，不必进这里；"
+                + "这个开关只用来定默认布局，改完收起键盘再点输入框生效。"
+                + "九宫格里 2~9 是字母键（标着 ABC/DEF），1 是标点，空格长按说话，"
+                + "打数字走「符」→「123」。");
         layoutHint.setTextSize(13);
         layoutHint.setPadding(0, 0, 0, dp(20));
         root.addView(layoutHint, matchWrap());
