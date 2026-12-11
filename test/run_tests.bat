@@ -31,6 +31,7 @@ echo [1/2] Building test_regress.exe ...
 "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" ^
     "%~dp0test_regress.cpp" ^
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" "%ROOT%\core\src\ime_session.cpp" ^
+    "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_t9.cpp" "%ROOT%\core\src\ime_session.cpp" ^
     "%ROOT%\core\src\ime_emoji.cpp" ^
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
     -o "%OUT%\test_regress.exe" -static ^

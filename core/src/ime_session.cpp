@@ -5,6 +5,7 @@
  * 逐字成词链、退格决策。平台外壳只做系统接口，不再自己判断。
  */
 #include "ime_session.h"
+#include "ime_t9.h"
 
 #include <algorithm>
 #include <cstring>
@@ -233,6 +234,11 @@ IME_API int ime_session_query(ImeSession* s, ImeCandidate* out, int max) {
             buf[m++] = buf[i];
         }
         n = m;
+    } else if (ime::T9IsDigitString(q.c_str())) {
+        /* 九宫格：缓冲全是 2..9 的数字，说明用户在按九宫格键盘。
+           这里不区分模式，全键盘收到数字串也走同一条路，外壳不用管。 */
+        n = ime_query_t9(s->eng, q.c_str(), cap, buf);
+        if (n < 0) n = 0;
     } else {
         n = ime_query_unified(s->eng, q.c_str(), cap, buf);
         if (n < 0) n = 0;
@@ -272,8 +278,20 @@ int DoSelect(ImeSession* s, int index, const char* tail,
     if (consumed <= 0) consumed = static_cast<int>(s->pinyin.size());
     const size_t cut = CutAfterLetters(s->pinyin, consumed);
     const std::string py_raw = s->pinyin.substr(0, cut);
-    const std::string py = NoApos(LowerAscii(py_raw));
+    std::string py = NoApos(LowerAscii(py_raw));
     const std::string rest = s->pinyin.substr(cut);
+
+    /* 九宫格：缓冲区是数字串，学词要用反查出来的真拼音。用户词库里
+       若写进 "7426" 这种键，用户词校验只认拼音，等于白学——下次再按
+       同样的数字也不会置顶。 */
+    const bool t9_input = ime::T9IsDigitString(py.c_str());
+    if (t9_input && s->eng) {
+        char real[32] = {0};
+        if (ime_query_t9_pinyin(s->eng, py.c_str(), word.c_str(),
+                                real, static_cast<int>(sizeof(real))) > 0) {
+            py.assign(real);
+        }
+    }
 
     const std::string all_letters = NoApos(LowerAscii(s->pinyin));
     const bool sentence =
@@ -291,8 +309,11 @@ int DoSelect(ImeSession* s, int index, const char* tail,
     }
 
     /* 累积式成词：逐字选「董」「思」「佟」，最后一步整体记
-     * dongsitong → 董思佟。单字守卫在上面，链不会被最后一步断掉。 */
-    if (learnable && !sentence) {
+     * dongsitong → 董思佟。单字守卫在上面，链不会被最后一步断掉。
+     *
+     * 九宫格不参与：它一次按完整串、一次上屏一个词，没有"逐字攒"的过程；
+     * 真让它攒，链里会混进上一轮的数字串，学出拼音和数字拼接的废键。 */
+    if (learnable && !sentence && !t9_input) {
         const std::string combo_word = s->chain_word + word;
         const std::string combo_py = s->chain_py + py;
         const int chars = Utf8Chars(combo_word);

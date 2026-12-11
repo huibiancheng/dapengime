@@ -1045,6 +1045,103 @@ static void TestApiContract(ImeEngine* e, const std::string& data) {
 /* 10. 排序：权重 / 精确优先 / 分层 / 稳定性                           */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* 九宫格（T9）：数字键 → 候选                                          */
+/* ------------------------------------------------------------------ */
+
+static std::vector<ImeCandidate> T9Query(ImeEngine* e, const char* digits,
+                                         int max = 16) {
+    std::vector<ImeCandidate> v((size_t)max);
+    int n = ime_query_t9(e, digits, max, v.data());
+    v.resize(n > 0 ? (size_t)n : 0);
+    return v;
+}
+
+/* 常用汉字 UTF-8 三字节；够用来区分单字和多字词 */
+static bool IsSingleChar(const char* w) { return std::strlen(w) == 3; }
+
+static void TestT9(ImeEngine* e) {
+    Section("九宫格：数字串展开 / 单音节给字 / 整串给词 / 非法输入");
+
+    {
+        /* 7464 = ping / qing，整串恰好是一个完整音节。手机输入法在这个
+           位置给的是"平/请/清/评"这类字，词不该把字全挤掉。 */
+        auto v = T9Query(e, "7464", 10);
+        Check(v.size() == 10, "7464 取满 10 条", Dump(v));
+        int singles = 0;
+        for (const auto& c : v) if (IsSingleChar(c.word)) ++singles;
+        Check(singles >= 2, "7464 整串单音节：常用字进前 10", Dump(v));
+        Check(Find(v, "平") >= 0 || Find(v, "请") >= 0 || Find(v, "清") >= 0,
+              "7464 含 平/请/清", Dump(v));
+        bool len_ok = true;
+        for (const auto& c : v) if (c.pinyin_len != 4) len_ok = false;
+        Check(len_ok, "7464 候选 pinyin_len 都是 4（一次吃整串）", Dump(v));
+    }
+    {
+        /* 94664486 = zhong|guo，两音节说明用户要的是词，中国必须第一 */
+        auto v = T9Query(e, "94664486", 8);
+        Check(First(v) == "中国", "94664486 首位=中国", Dump(v));
+        Check(Find(v, "中国人") > 0, "94664486 带出 中国人", Dump(v));
+    }
+    {
+        /* 7426 同时是 qian / pian / shan / shao，四种读法都要在：
+           只认一种的话，想打"少"的人永远选不到。 */
+        auto v = T9Query(e, "7426", 8);
+        Check(Find(v, "钱") >= 0 || Find(v, "前") >= 0, "7426 含 qian 系", Dump(v));
+        Check(Find(v, "片") >= 0 || Find(v, "篇") >= 0, "7426 含 pian 系", Dump(v));
+        Check(Find(v, "少") >= 0 || Find(v, "山") >= 0,
+              "7426 含 shao/shan 系", Dump(v));
+    }
+    {
+        /* 只按一个键时切不出音节（拼音单字母只有 a/e/o），
+           要退化成"敲了一个字母"的单字母预测 */
+        auto v = T9Query(e, "7", 8);
+        Check(!v.empty(), "单键 7 走字母预测", Dump(v));
+        Check(Find(v, "是") >= 0 || Find(v, "说") >= 0,
+              "单键 7 出 s 系高频字", Dump(v));
+    }
+    {
+        Check(T9Query(e, "746a", 8).empty(), "含字母 746a 返回 0");
+        Check(T9Query(e, "1", 8).empty(), "键 1 不是字母键，返回 0");
+        Check(T9Query(e, "0", 8).empty(), "键 0 不是字母键，返回 0");
+        Check(T9Query(e, "", 8).empty(), "空串返回 0");
+        Check(T9Query(e, "7464444444444444444444444", 8).empty(),
+              "超过 24 位返回 0");
+    }
+}
+
+static void TestT9Learn(const std::string& data, const std::string& dir) {
+    Section("九宫格学词：记数字键，重打置顶");
+
+    const std::string up = dir + "/user_t9.txt";
+    std::remove(up.c_str());
+    std::remove((dir + "/user_t9.dat").c_str());
+
+    {
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "打开九宫格学词引擎", ""); return; }
+        auto before = T9Query(eng.e, "7464486", 8);
+        Check(First(before) == "苹果", "学词前 7464486 首位=苹果（词频）",
+              Dump(before));
+        Check(Find(before, "苹果醋") > 0, "学词前 苹果醋 在后面", Dump(before));
+
+        /* 九宫格的键就是用户按下的整串数字，选中的映射是强证据：
+           全键盘要选两次才置顶，这里一次就该升上去。 */
+        ime_learn(eng.e, "7464486", "苹果醋", 1.0f);
+        auto after = T9Query(eng.e, "7464486", 8);
+        Check(First(after) == "苹果醋", "学一次后 7464486 首位=苹果醋",
+              Dump(after));
+    }
+    {
+        /* 数字键学词也要落盘：重开引擎仍置顶。用户在词库里的键是 "7464486"，
+           读的时候必须绕开"只认真拼音键"的校验，否则写了也读不回来。 */
+        Eng eng(data, up);
+        if (!eng.ok()) { Check(false, "重开九宫格学词引擎", ""); return; }
+        auto v = T9Query(eng.e, "7464486", 8);
+        Check(First(v) == "苹果醋", "重启后 苹果醋 仍置顶", Dump(v));
+    }
+}
+
 static void TestRanking(ImeEngine* e) {
     Section("排序：权重降序 / 精确优先 / 分层 / 稳定性");
 
@@ -1763,6 +1860,7 @@ int main(int argc, char** argv) {
         TestMixedCombinations(eng.e);
         TestSentence(eng.e);
         TestEmoji(eng.e);
+        TestT9(eng.e);
         LearnAll(eng.e);
     }
 
@@ -1787,6 +1885,7 @@ int main(int argc, char** argv) {
         else Check(false, "打开排序测试引擎", "");
     }
     TestLearnBoost(data, user_dir);
+    TestT9Learn(data, user_dir);
     TestContextRank(data, user_dir);
     TestLetterPredictNoUserWord(data, user_dir);
     TestWordBigram(data, user_dir);
