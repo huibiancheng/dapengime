@@ -8,6 +8,8 @@
 - Android：`DapengIME-0.1.12.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
 
+> **Android 换签提醒**：原发布证书（SHA-256 `e7ab545b…94df`）已丢失，本版起改用新证书（SHA-256 `23a3cd23…6c2b`，DN 仍是 `CN=DapengIME`）。0.1.11 及更早的 APK 无法覆盖升级，需要先卸载旧版再安装，用户词库会一起清掉；之后各版本都用这把新钥匙，请自行备份 `dapengime-release.jks`。
+
 Windows 安装包仍是 0.1.9：TSF 壳这次没有改动，需要 MSVC 编译，本机出不了包，下次发 Windows 时再对齐版本号。
 
 ## 0.1.12 更新
