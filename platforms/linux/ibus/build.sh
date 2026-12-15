@@ -11,6 +11,7 @@ BUILD="$HERE/build"
 
 CXX="${CXX:-g++}"
 DEV="${DAPENGIME_IBUS_DEV:-/tmp/ibus-dev/usr}"
+VERSION="${DAPENGIME_VERSION:-$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.0.0-dev)}"
 
 mkdir -p "$BUILD"
 
@@ -33,9 +34,10 @@ EOF
     exit 1
 fi
 
-echo "[build] 编译 ibus-engine-dapeng ..."
+echo "[build] 编译 ibus-engine-dapeng ($VERSION) ..."
 # shellcheck disable=SC2086
 "$CXX" -std=c++17 -O2 -Wall -Wextra -pthread \
+    -DDAPENGIME_VERSION="\"$VERSION\"" \
     $CFLAGS_STR \
     -I"$CORE/include" \
     "$HERE/engine.cpp" \
@@ -56,7 +58,8 @@ if [ "${1:-}" = "install" ]; then
     EXEC="$PREFIX/libexec/ibus-engine-dapeng"
     install -Dm755 "$BUILD/ibus-engine-dapeng" "$EXEC"
     mkdir -p "$PREFIX/share/ibus/component"
-    sed "s|@EXEC@|$EXEC|g" "$HERE/dapeng.xml.in" \
+    sed -e "s|@EXEC@|$EXEC|g" \
+        -e "s|@VERSION@|$VERSION|g" "$HERE/dapeng.xml.in" \
         > "$PREFIX/share/ibus/component/dapeng.xml"
     echo "[install] 引擎: $EXEC"
     echo "[install] 组件: $PREFIX/share/ibus/component/dapeng.xml"

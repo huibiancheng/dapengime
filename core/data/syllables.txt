@@ -1,4 +1,4 @@
-# 汉语拼音音节表（无声调纯ASCII），从词库单字拼音提取，共398个
+# 汉语拼音音节表（无声调纯ASCII），从词库单字拼音提取，共399个
 a
 ai
 an
@@ -61,6 +61,7 @@ dan
 dang
 dao
 de
+dei
 den
 deng
 di

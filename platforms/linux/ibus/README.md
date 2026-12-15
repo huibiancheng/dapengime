@@ -103,8 +103,10 @@ GTK3 输入框、X11、IBus 1.5.34：
 DEB / RPM 安装包（含引擎、组件与词典，安装到 `/usr`）：
 
 ```bash
-./packaging/linux/deb/build-deb.sh 0.1.0
-./packaging/linux/rpm/build-rpm.sh 0.1.0
+./packaging/linux/deb/build-deb.sh
+./packaging/linux/rpm/build-rpm.sh
 ```
+
+版本号默认取仓库根目录的 `VERSION` 文件，也可以传参覆盖（如 `build-deb.sh 0.1.12`）。
 
 详见 `packaging/linux/README.md`。

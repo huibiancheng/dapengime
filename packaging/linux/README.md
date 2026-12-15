@@ -3,15 +3,18 @@
 把 IBus 引擎、组件描述和词典一起打进系统级安装包。安装位置固定为
 `/usr/libexec` 与 `/usr/share`，装好后不再需要设置 `IBUS_COMPONENT_PATH`。
 
+版本号只有一个来源：仓库根目录的 `VERSION` 文件。打包脚本和引擎自身都读它，
+需要发新版时改这一个文件即可；也可以临时用参数覆盖。
+
 ## DEB（Debian / Ubuntu）
 
 构建依赖：`libibus-1.0-dev`、`libglib2.0-dev`、`dpkg-dev`。
 
 ```bash
-./packaging/linux/deb/build-deb.sh 0.1.0
-# 产物：packaging/linux/deb/dist/dapeng-ime_0.1.0_amd64.deb
+./packaging/linux/deb/build-deb.sh
+# 产物：packaging/linux/deb/dist/dapeng-ime_<VERSION>_amd64.deb
 
-sudo apt install ./packaging/linux/deb/dist/dapeng-ime_0.1.0_amd64.deb
+sudo apt install ./packaging/linux/deb/dist/dapeng-ime_<VERSION>_amd64.deb
 ```
 
 `apt install ./xxx.deb` 会自动补齐 `ibus` 等依赖；只用 `dpkg -i` 时缺依赖需
@@ -24,10 +27,10 @@ Debian/Ubuntu 上可先 `sudo apt install rpm` 提供 `rpmbuild`。
 
 ```bash
 sudo dnf install rpm-build gcc-c++ ibus-devel glib2-devel   # Fedora
-./packaging/linux/rpm/build-rpm.sh 0.1.0
-# 产物：packaging/linux/rpm/dist/dapeng-ime-0.1.0-1.*.rpm
+./packaging/linux/rpm/build-rpm.sh
+# 产物：packaging/linux/rpm/dist/dapeng-ime-<VERSION>-1.*.rpm
 
-sudo dnf install ./packaging/linux/rpm/dist/dapeng-ime-0.1.0-1.*.rpm
+sudo dnf install ./packaging/linux/rpm/dist/dapeng-ime-<VERSION>-1.*.rpm
 ```
 
 说明：已在 Debian/Ubuntu 的 `rpm`（rpmbuild 6.x）上验证出包；spec 里关掉了
@@ -45,6 +48,7 @@ Debian 的 rpm 不认，真正的依赖检查在 `platforms/linux/ibus/build.sh`
 /usr/share/dapengime/keys.bin
 /usr/share/dapengime/candidates.bin
 /usr/share/dapengime/abbrev.bin
+/usr/share/dapengime/initial.bin
 /usr/share/dapengime/bigram_seed.bin
 /usr/share/dapengime/word_bigram.bin
 /usr/share/dapengime/emoji.bin

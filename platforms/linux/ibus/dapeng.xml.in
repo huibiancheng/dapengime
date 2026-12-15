@@ -3,7 +3,7 @@
   <name>org.dapeng.IBus</name>
   <description>Dapeng Pinyin Input Method</description>
   <exec>@EXEC@</exec>
-  <version>0.1.0</version>
+  <version>@VERSION@</version>
   <author>dapengime</author>
   <license>BSD-3-Clause</license>
   <homepage></homepage>
