@@ -212,6 +212,9 @@ void refresh(DapengEngine *self) {
         engine, ibus_text_new_from_string(preedit.c_str()), preedit_cursor, TRUE);
 
     IBusLookupTable *table = ibus_lookup_table_new(kPageSize, 0, TRUE, FALSE);
+    /* 候选栏固定横排：Linux 端不自己画候选窗，方向完全交给面板，
+       而面板默认跟系统设置走（Cinnamon 上是竖排），这里钉死横排。 */
+    ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
     for (int i = 0; i < n; ++i) {
         ibus_lookup_table_append_candidate(
             table, ibus_text_new_from_string(st->cands[i].word));
