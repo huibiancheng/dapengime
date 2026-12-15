@@ -16,6 +16,7 @@ Windows 安装包仍是 0.1.9：TSF 壳这次没有改动，需要 MSVC 编译�
 - **Linux 只留 IBus**：删掉 `platforms/linux/fcitx5` 整个适配层（13 个文件）。fcitx5 从来没进过 deb/rpm，两份 Linux 壳子只会分叉。
 - **Linux 包补上 `initial.bin`**：声母整句里「单个字母 → 高频单字」这张表一直漏在 deb/rpm 之外，等于把声母整句的字级边砍了。随机缩写下 58/351 个输入与完整词典结果不一致，`emub` 这类直接空结果；现已补进两套打包清单。
 - **版本号收敛到仓库根 `VERSION`**：以前引擎自报 `0.1.0`、deb 脚本默认 `0.1.0`、rpm spec 写 `0.1.1`，照 README 打包必然出「0.1.0 的包 + 0.1.11 的组件 xml」。现在 `VERSION` 是唯一来源，`build.sh` 用编译期宏注入引擎、组件 xml 用 `@VERSION@` 占位，deb/rpm 脚本和 spec 都读它；`build-rpm.sh` 也改成在 `build/` 里改副本，不再污染仓库里的 spec。
+- **候选栏固定横排**：Linux 引擎不自己画候选窗，方向完全交给面板，而面板默认跟系统走（Cinnamon 上 `lookup-table-orientation=1` 就是竖排）。现在建表时显式 `ibus_lookup_table_set_orientation(HORIZONTAL)`，不再受面板设置影响，9 个候选一行排开，`1`~`9` 直选、`←/→` 翻页。
 - **回归测试 365 → 370 条**：新增 `dei` 的音节切分（不拆成 `de|i`）与 consume=3 断言。
 
 # 大鹏输入法 v0.1.11
