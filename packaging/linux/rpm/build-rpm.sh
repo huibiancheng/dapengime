@@ -6,7 +6,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.0.0-dev)}"
 WORK="$HERE/build"
 SRC="$WORK/dapeng-ime-$VERSION"
 OUT="$HERE/dist"
@@ -22,11 +22,14 @@ mkdir -p "$SRC/data" "$SRC/platforms/linux"
 cp -a "$ROOT/core" "$SRC/core"
 cp -a "$ROOT/platforms/linux/ibus" "$SRC/platforms/linux/ibus"
 rm -rf "$SRC/platforms/linux/ibus/build"
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin word_bigram.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     cp "$ROOT/data/$f" "$SRC/data/$f"
 done
 cp "$ROOT/README.md" "$SRC/README.md"
-sed -i "s/^Version:.*/Version:        $VERSION/" "$HERE/dapeng-ime.spec"
+cp "$ROOT/VERSION" "$SRC/VERSION"
+SPEC="$WORK/dapeng-ime.spec"
+cp "$HERE/dapeng-ime.spec" "$SPEC"
+sed -i "s/^Version:.*/Version:        $VERSION/" "$SPEC"
 tar -C "$WORK" -czf "$WORK/dapeng-ime-$VERSION.tar.gz" "dapeng-ime-$VERSION"
 
 echo "[rpm] 开始构建 ..."
@@ -36,7 +39,7 @@ rpmbuild -bb \
     --nodeps \
     --define "_topdir $WORK/rpmbuild" \
     --define "_sourcedir $WORK" \
-    "$HERE/dapeng-ime.spec"
+    "$SPEC"
 
 mkdir -p "$OUT"
 find "$WORK/rpmbuild/RPMS" -name '*.rpm' -exec cp {} "$OUT/" \;

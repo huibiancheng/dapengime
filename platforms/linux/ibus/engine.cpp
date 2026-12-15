@@ -19,6 +19,11 @@
 #include "ime_core.h"
 #include "ime_session.h"
 
+/* 版本号由 build.sh 从仓库根 VERSION 传入，避免各端各写一份 */
+#ifndef DAPENGIME_VERSION
+#  define DAPENGIME_VERSION "0.0.0-dev"
+#endif
+
 namespace {
 
 constexpr int kPageSize = 9;
@@ -605,7 +610,8 @@ int main(int argc, char **argv) {
 
     const std::string exec = executablePath();
     IBusComponent *component = ibus_component_new(
-        "org.dapeng.IBus", "Dapeng Pinyin", "0.1.0", "BSD-3-Clause", "dapengime",
+        "org.dapeng.IBus", "Dapeng Pinyin", DAPENGIME_VERSION, "BSD-3-Clause",
+        "dapengime",
         "", exec.c_str(), "ibus-dapeng");
     ibus_component_add_engine(
         component,

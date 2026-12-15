@@ -203,6 +203,7 @@ static void TestSyllables() {
         {"qi'e",          "qi|e",             "' 才切成企鹅"},
         {"fangan",        "fang|an",          "无 ' 时最长匹配"},
         {"fenghuangling", "feng|huang|ling",  "常规三音节"},
+        {"dei",           "dei",              "得（děi）不能被拆成 de|i"},
     };
     for (const auto& c : cases) {
         char buf[16][32];
@@ -254,6 +255,21 @@ static void TestSingleSyllable(ImeEngine* e) {
               std::string("phrase ") + c.py + " 首位=" + c.want, "首位=" + First(v));
         Check(Sentence(e, c.py).empty(),
               std::string("整句 ") + c.py + " 不硬拆成两段");
+    }
+
+    /* 得 读 dei（"我得走了"）：整串是合法音节，选中要吃掉三个字母。
+       以前音节表里没有 dei，dei 退化成前缀 de，选「得」只吃两个字母，
+       i 留在缓冲里跟着上屏。 */
+    {
+        auto v = Phrase(e, "dei");
+        Check(First(v) == "得", "phrase dei 首位=得", "首位=" + First(v));
+        Check(!v.empty() && v[0].pinyin_len == 3,
+              "phrase dei 得 consume=3",
+              "plen=" + (v.empty() ? std::string("-")
+                                   : std::to_string(v[0].pinyin_len)));
+        auto u = Unified(e, "dei", 8);
+        Check(First(u) == "得", "unified dei 首位=得", Dump(u));
+        Check(!u.empty() && u[0].pinyin_len == 3, "unified dei 得 consume=3", Dump(u));
     }
 }
 

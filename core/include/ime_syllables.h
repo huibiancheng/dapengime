@@ -1,7 +1,7 @@
 #ifndef IME_SYLLABLES_H
 #define IME_SYLLABLES_H
 
-/* 汉语拼音音节表（无声调纯ASCII），共 398 个，静态编译进核心库。 */
+/* 汉语拼音音节表（无声调纯ASCII），共 399 个，静态编译进核心库。 */
 static const char* const kImeSyllables[] = {
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban",
     "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao",
@@ -10,7 +10,7 @@ static const char* const kImeSyllables[] = {
     "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chou",
     "chu", "chua", "chuai", "chuan", "chuang", "chui", "chun", "chuo",
     "ci", "cong", "cou", "cu", "cuan", "cui", "cun", "cuo",
-    "da", "dai", "dan", "dang", "dao", "de", "den", "deng",
+    "da", "dai", "dan", "dang", "dao", "de", "dei", "den", "deng",
     "di", "dian", "diao", "die", "ding", "diu", "dong", "dou",
     "du", "duan", "dui", "dun", "duo", "e", "en", "er",
     "fa", "fan", "fang", "fei", "fen", "feng", "fou", "fu",
@@ -54,6 +54,6 @@ static const char* const kImeSyllables[] = {
     "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong",
     "zou", "zu", "zuan", "zui", "zun", "zuo",
 };
-static const int kImeSyllableCount = 398;
+static const int kImeSyllableCount = 399;
 
 #endif /* IME_SYLLABLES_H */

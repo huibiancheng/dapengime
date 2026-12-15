@@ -6,7 +6,7 @@ umask 022
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.0.0-dev)}"
 ARCH="$(dpkg --print-architecture)"
 MAINTAINER="Dong Peng <peng.dong.1983@gmail.com>"
 
@@ -14,8 +14,8 @@ WORK="$HERE/build"
 STAGE="$WORK/stage"
 OUT="$HERE/dist"
 
-echo "[deb] 编译 IBus 引擎 ..."
-"$ROOT/platforms/linux/ibus/build.sh" >/dev/null
+echo "[deb] 编译 IBus 引擎 ($VERSION) ..."
+DAPENGIME_VERSION="$VERSION" "$ROOT/platforms/linux/ibus/build.sh" >/dev/null
 ENGINE="$ROOT/platforms/linux/ibus/build/ibus-engine-dapeng"
 [ -x "$ENGINE" ] || { echo "[deb] 未生成引擎: $ENGINE" >&2; exit 1; }
 
@@ -28,11 +28,11 @@ mkdir -p "$STAGE/DEBIAN" \
 
 install -m755 "$ENGINE" "$STAGE/usr/libexec/ibus-engine-dapeng"
 sed -e "s|@EXEC@|/usr/libexec/ibus-engine-dapeng|g" \
-    -e "s|<version>0.1.0</version>|<version>$VERSION</version>|" \
+    -e "s|@VERSION@|$VERSION|g" \
     "$ROOT/platforms/linux/ibus/dapeng.xml.in" \
     > "$STAGE/usr/share/ibus/component/dapeng.xml"
 
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin word_bigram.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     install -m644 "$ROOT/data/$f" "$STAGE/usr/share/dapengime/$f"
 done
 

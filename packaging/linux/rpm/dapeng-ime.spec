@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           dapeng-ime
-Version:        0.1.1
+Version:        0.1.11
 Release:        1%{?dist}
 Summary:        Dapeng Pinyin input method engine for IBus
 License:        BSD-3-Clause
@@ -27,6 +27,7 @@ bigram-based whole-sentence candidates.
 
 %build
 cd platforms/linux/ibus
+export DAPENGIME_VERSION=%{version}
 ./build.sh
 
 %install
@@ -35,11 +36,11 @@ install -Dm755 platforms/linux/ibus/build/ibus-engine-dapeng \
     %{buildroot}%{_libexecdir}/ibus-engine-dapeng
 mkdir -p %{buildroot}%{_datadir}/ibus/component
 sed -e "s|@EXEC@|%{_libexecdir}/ibus-engine-dapeng|g" \
-    -e "s|<version>0.1.0</version>|<version>%{version}</version>|" \
+    -e "s|@VERSION@|%{version}|g" \
     platforms/linux/ibus/dapeng.xml.in \
     > %{buildroot}%{_datadir}/ibus/component/dapeng.xml
 mkdir -p %{buildroot}%{_datadir}/dapengime
-for f in base.fst keys.bin candidates.bin abbrev.bin bigram_seed.bin word_bigram.bin emoji.bin; do
+for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     install -m644 "data/$f" "%{buildroot}%{_datadir}/dapengime/$f"
 done
 
@@ -50,5 +51,8 @@ done
 %{_datadir}/dapengime/*
 
 %changelog
+* Mon Dec 15 2026 Dong Peng <peng.dong.1983@gmail.com> - 0.1.11-1
+- 补上声母整句用的 initial.bin；版本号改为跟随仓库根 VERSION 文件
+
 * Mon Nov 30 2026 Dong Peng <peng.dong.1983@gmail.com> - 0.1.0-1
 - Initial IBus engine package
