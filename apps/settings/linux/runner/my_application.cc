@@ -1,6 +1,11 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <libayatana-appindicator/app-indicator.h>
+
+/* AppIndicator 的构造/图标接口整体被上游标记 deprecated，但没有替代品；
+   Flutter 模板开了 -Werror，这里只对这两个头关闭该警告。 */
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -11,9 +16,62 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+// 任务栏托盘：图标右键出菜单（打开设置 / 退出），关窗口只隐藏不退出。
+static AppIndicator* g_indicator = nullptr;
+
+static const char* kTrayIconPath =
+    "/usr/share/icons/hicolor/256x256/apps/dapengime.png";
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+// 关窗口 -> 收进托盘，进程留着，从托盘菜单退出才真正结束。
+static gboolean on_window_delete(GtkWidget* widget, GdkEvent* event,
+                                 gpointer user_data) {
+  (void)widget;
+  (void)event;
+  (void)user_data;
+  gtk_widget_hide(GTK_WIDGET(user_data));
+  return TRUE;
+}
+
+static void on_tray_open(GtkMenuItem* item, gpointer user_data) {
+  (void)item;
+  GtkWindow* window = GTK_WINDOW(user_data);
+  gtk_widget_show(GTK_WIDGET(window));
+  gtk_window_present(window);
+}
+
+static void on_tray_quit(GtkMenuItem* item, gpointer user_data) {
+  (void)item;
+  if (g_indicator) {
+    app_indicator_set_status(g_indicator, APP_INDICATOR_STATUS_PASSIVE);
+    g_clear_object(&g_indicator);
+  }
+  g_application_quit(G_APPLICATION(user_data));
+}
+
+static void setup_tray(GApplication* application, GtkWindow* window) {
+  GtkWidget* menu = gtk_menu_new();
+  GtkWidget* open_item = gtk_menu_item_new_with_label("打开设置");
+  GtkWidget* quit_item = gtk_menu_item_new_with_label("退出");
+  g_signal_connect(open_item, "activate", G_CALLBACK(on_tray_open), window);
+  g_signal_connect(quit_item, "activate", G_CALLBACK(on_tray_quit),
+                   application);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), open_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit_item);
+  gtk_widget_show_all(menu);
+
+  g_indicator = app_indicator_new("dapengime", "dapengime",
+                                  APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  if (g_file_test(kTrayIconPath, G_FILE_TEST_EXISTS)) {
+    app_indicator_set_icon_full(g_indicator, kTrayIconPath, "大鹏输入法");
+  }
+  app_indicator_set_status(g_indicator, APP_INDICATOR_STATUS_ACTIVE);
+  app_indicator_set_title(g_indicator, "大鹏输入法");
+  app_indicator_set_menu(g_indicator, GTK_MENU(menu));
 }
 
 // Implements GApplication::activate.
@@ -22,7 +80,9 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 1280, 720);
+  gtk_window_set_default_size(window, 820, 640);
+  g_signal_connect(window, "delete-event", G_CALLBACK(on_window_delete),
+                   window);
 
   // If you want to use a header bar, uncomment the following lines.
   // Header bars are commonly used in GNOME based desktop environments and
@@ -33,7 +93,7 @@ static void my_application_activate(GApplication* application) {
   // gtk_header_bar_set_show_close_button(header_bar, TRUE);
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
-  gtk_window_set_title(window, "dapeng_settings");
+  gtk_window_set_title(window, "大鹏输入法 · 设置");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -55,6 +115,8 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  setup_tray(application, window);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

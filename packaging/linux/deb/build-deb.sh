@@ -35,6 +35,28 @@ sed -e "s|@EXEC@|/usr/libexec/ibus-engine-dapeng|g" \
 for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin word_bigram.bin emoji.bin; do
     install -m644 "$ROOT/data/$f" "$STAGE/usr/share/dapengime/$f"
 done
+install -m644 "$ROOT/data/dicts.json" "$STAGE/usr/share/dapengime/dicts.json"
+
+# 设置程序（Flutter）：有构建产物就一并装进包，没有就只装引擎。
+# 先跑 apps/settings/build_linux.sh 生成，或用 DAPENGIME_SETTINGS_BUNDLE 指定。
+SETTINGS_BUNDLE="${DAPENGIME_SETTINGS_BUNDLE:-$ROOT/apps/settings/build/linux/x64/release/bundle}"
+DEPS="ibus (>= 1.5.0), libibus-1.0-5, libglib2.0-0, libstdc++6"
+if [ -x "$SETTINGS_BUNDLE/dapeng_settings" ]; then
+    echo "[deb] 打包设置程序: $SETTINGS_BUNDLE"
+    mkdir -p "$STAGE/usr/lib/dapengime/settings" \
+             "$STAGE/usr/bin" \
+             "$STAGE/usr/share/applications" \
+             "$STAGE/usr/share/icons/hicolor/256x256/apps"
+    cp -r "$SETTINGS_BUNDLE/." "$STAGE/usr/lib/dapengime/settings/"
+    ln -sf /usr/lib/dapengime/settings/dapeng_settings "$STAGE/usr/bin/dapeng-settings"
+    install -m644 "$ROOT/packaging/linux/dapeng-settings.desktop" \
+        "$STAGE/usr/share/applications/dapeng-settings.desktop"
+    install -m644 "$ROOT/packaging/linux/icons/dapengime.png" \
+        "$STAGE/usr/share/icons/hicolor/256x256/apps/dapengime.png"
+    DEPS="$DEPS, libgtk-3-0, libayatana-appindicator3-1"
+else
+    echo "[deb] 跳过设置程序（未找到 $SETTINGS_BUNDLE）" >&2
+fi
 
 cat > "$STAGE/usr/share/doc/dapeng-ime/README.md" <<'EOF'
 大鹏拼音 · IBus 引擎
@@ -53,7 +75,7 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Installed-Size: $SIZE
-Depends: ibus (>= 1.5.0), libibus-1.0-5, libglib2.0-0, libstdc++6
+Depends: $DEPS
 Maintainer: $MAINTAINER
 Description: Dapeng Pinyin input method engine for IBus
  A Chinese pinyin input method engine for IBus built on the shared

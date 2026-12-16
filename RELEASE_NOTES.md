@@ -1,3 +1,22 @@
+# 大鹏输入法 v0.1.13
+
+纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
+
+## 本次发布内容
+
+- Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.13_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.13.apk`（arm64-v8a）
+- 校验和：`SHA256SUMS`
+
+## 0.1.13 更新
+
+- **Linux 有了图形设置程序**：`dapeng-settings`（Flutter 桌面壳，23 MB）随 deb 安装，可从应用菜单打开，也能从托盘进。能改每页候选数（3~9）、翻页键、全角标点。
+- **设置项真正生效**：以前 IBus 引擎根本不读 `config.json`，翻页键写死 `PageUp/PageDown`。现在引擎启动和每次切回窗口都会重读 `~/.local/share/dapengime/config.json`，改完配置切回输入框即生效，不用重启 ibus-daemon。翻页键默认 `-` / `=`，`PageUp/PageDown` 始终可用；每页候选数同时作用于提示框、翻页和数字直选。
+- **任务栏托盘**：关窗口不再退出，收进托盘；托盘图标右键有「打开设置 / 退出」。实现走 GTK 原生 `libayatana-appindicator3`，没有引入 Flutter 托盘插件（`tray_manager` 至今没有 Linux 实现）。
+- **词库清单 `dicts.json`**：7 个内置词库（用户 / 基础 / 简拼 / 声母 / 字级搭配 / 词级搭配 / 表情）都有了名字、角色、默认排序和权重，随 deb 装到 `/usr/share/dapengime/dicts.json`。
+- **11 个专业词库已就绪**：清华 THUOCL（MIT）的信息技术、医学、法律、财经、汽车、饮食、成语、地名、历史名人、诗词、动物，共约 3 MB，已作为 Release 资产发布（`dicts-thuocl-1`），清单里带下载直链、大小和 SHA-256，供后续「词库管理」按需下载与排序。
+- **代码调整**：Linux 候选栏显式横排；`dei` 音节补全（得）；打包脚本重打时自动带上设置程序并把 `libgtk-3-0`、`libayatana-appindicator3-1` 写进依赖。
+
 # 大鹏输入法 v0.1.12
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。

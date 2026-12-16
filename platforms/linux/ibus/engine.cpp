@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "ime_config.h"
 #include "ime_core.h"
 #include "ime_session.h"
 
@@ -26,7 +27,6 @@
 
 namespace {
 
-constexpr int kPageSize = 9;
 constexpr int kMaxCandidates = 64;
 
 ImeEngine *g_engine = nullptr;
@@ -115,9 +115,31 @@ typedef struct _DapengEngineClass {
 struct EngineState {
     /* 输入法逻辑全在 core 会话；下面字段只做显示镜像 */
     ImeSession *session = nullptr;
+    ImeConfig cfg = {};
+    int pageSize = IME_PAGE_SIZE_DEFAULT;
+
+    EngineState() { reloadConfig(); }
     ~EngineState() {
         if (session) { ime_session_close(session); session = nullptr; }
     }
+
+    /* 读设置页写出的 config.json；每页候选数越界一律回落默认 */
+    void reloadConfig() {
+        ImeConfig loaded;
+        char path[4096];
+        if (ime_config_path(path, static_cast<int>(sizeof path)) > 0) {
+            ime_config_load(path, &loaded);
+        } else {
+            ime_config_default(&loaded);
+        }
+        if (loaded.candidates_per_page < IME_PAGE_SIZE_MIN ||
+            loaded.candidates_per_page > IME_PAGE_SIZE_MAX) {
+            loaded.candidates_per_page = IME_PAGE_SIZE_DEFAULT;
+        }
+        cfg = loaded;
+        pageSize = cfg.candidates_per_page;
+    }
+
     std::string buffer;
     int cursor = 0;        /* 光标在 buffer 中的位置：退格删前、字母插光标处 */
     std::vector<ImeCandidate> cands;
@@ -195,7 +217,7 @@ void refresh(DapengEngine *self) {
         }
     }
 
-    const int pages = std::max(1, (n + kPageSize - 1) / kPageSize);
+    const int pages = std::max(1, (n + st->pageSize - 1) / st->pageSize);
     if (st->page >= pages) {
         st->page = pages - 1;
     }
@@ -211,7 +233,7 @@ void refresh(DapengEngine *self) {
     ibus_engine_update_preedit_text(
         engine, ibus_text_new_from_string(preedit.c_str()), preedit_cursor, TRUE);
 
-    IBusLookupTable *table = ibus_lookup_table_new(kPageSize, 0, TRUE, FALSE);
+    IBusLookupTable *table = ibus_lookup_table_new(st->pageSize, 0, TRUE, FALSE);
     /* 候选栏固定横排：Linux 端不自己画候选窗，方向完全交给面板，
        而面板默认跟系统设置走（Cinnamon 上是竖排），这里钉死横排。 */
     ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
@@ -220,7 +242,7 @@ void refresh(DapengEngine *self) {
             table, ibus_text_new_from_string(st->cands[i].word));
     }
     const guint cursor =
-        n > 0 ? static_cast<guint>(std::min(st->page * kPageSize, n - 1)) : 0;
+        n > 0 ? static_cast<guint>(std::min(st->page * st->pageSize, n - 1)) : 0;
     ibus_lookup_table_set_cursor_pos(table, cursor);
     ibus_engine_update_lookup_table(engine, table, n > 0);
 }
@@ -309,7 +331,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
         return TRUE;
     case IBUS_KEY_space:
         if (!st->cands.empty()) {
-            commitCandidate(self, st->page * kPageSize);
+            commitCandidate(self, st->page * st->pageSize);
         } else {
             st->emoji = false;
             st->buffer.clear();
@@ -327,8 +349,8 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     case IBUS_KEY_Page_Down:
     case IBUS_KEY_Right: {
         const int pages =
-            std::max(1, (static_cast<int>(st->cands.size()) + kPageSize - 1) /
-                            kPageSize);
+            std::max(1, (static_cast<int>(st->cands.size()) + st->pageSize - 1) /
+                            st->pageSize);
         if (st->page + 1 < pages) {
             ++st->page;
             refresh(self);
@@ -345,8 +367,8 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     } else if (keyval >= IBUS_KEY_KP_1 && keyval <= IBUS_KEY_KP_9) {
         digit = static_cast<int>(keyval - IBUS_KEY_KP_1) + 1;
     }
-    if (digit > 0) {
-        const int index = st->page * kPageSize + (digit - 1);
+    if (digit > 0 && digit <= st->pageSize) {
+        const int index = st->page * st->pageSize + (digit - 1);
         if (index < static_cast<int>(st->cands.size())) {
             commitCandidate(self, index);
         }
@@ -424,6 +446,28 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         return FALSE;
     }
 
+    /* 翻页键：PageUp/PageDown 始终可用，另外认配置里的键（默认 - / =）。
+       命中就吞掉按键，哪怕已经在第一页/最后一页，避免 - 正好上屏。 */
+    if (!st->cands.empty()) {
+        const char *name = ibus_keyval_name(keyval);
+        const int pages = std::max(
+            1, (static_cast<int>(st->cands.size()) + st->pageSize - 1) / st->pageSize);
+        if (name && ime_config_has_key(st->cfg.page_prev_keys, name)) {
+            if (st->page > 0) {
+                --st->page;
+                refresh(self);
+            }
+            return TRUE;
+        }
+        if (name && ime_config_has_key(st->cfg.page_next_keys, name)) {
+            if (st->page + 1 < pages) {
+                ++st->page;
+                refresh(self);
+            }
+            return TRUE;
+        }
+    }
+
     switch (keyval) {
     case IBUS_KEY_BackSpace: {
         ImeSession *s = EnsureSession(st);
@@ -443,7 +487,7 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
     }
     case IBUS_KEY_space:
         if (!st->cands.empty()) {
-            commitCandidate(self, st->page * kPageSize);
+            commitCandidate(self, st->page * st->pageSize);
         } else {
             commitRaw(self);
         }
@@ -467,8 +511,8 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
         return TRUE;
     case IBUS_KEY_Page_Down: {
         const int pages =
-            std::max(1, (static_cast<int>(st->cands.size()) + kPageSize - 1) /
-                            kPageSize);
+            std::max(1, (static_cast<int>(st->cands.size()) + st->pageSize - 1) /
+                            st->pageSize);
         if (st->page + 1 < pages) {
             ++st->page;
             refresh(self);
@@ -498,8 +542,8 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
     } else if (keyval >= IBUS_KEY_KP_1 && keyval <= IBUS_KEY_KP_9) {
         digit = static_cast<int>(keyval - IBUS_KEY_KP_1) + 1;
     }
-    if (digit > 0) {
-        const int index = st->page * kPageSize + (digit - 1);
+    if (digit > 0 && digit <= st->pageSize) {
+        const int index = st->page * st->pageSize + (digit - 1);
         if (index < static_cast<int>(st->cands.size())) {
             commitCandidate(self, index);
         }
@@ -516,6 +560,11 @@ void onCandidateClicked(IBusEngine *engine, guint index, guint button,
     (void)button;
     (void)state;
     commitCandidate(reinterpret_cast<DapengEngine *>(engine), static_cast<int>(index));
+}
+
+void onFocusIn(IBusEngine *engine) {
+    /* 设置页改完配置、切回窗口就生效，不用重启 ibus-daemon */
+    reinterpret_cast<DapengEngine *>(engine)->state->reloadConfig();
 }
 
 void onFocusOut(IBusEngine *engine) {
@@ -558,6 +607,7 @@ void dapeng_engine_class_init(DapengEngineClass *klass) {
     IBusEngineClass *engine_class = IBUS_ENGINE_CLASS(klass);
     engine_class->process_key_event = onProcessKey;
     engine_class->candidate_clicked = onCandidateClicked;
+    engine_class->focus_in = onFocusIn;
     engine_class->focus_out = onFocusOut;
     engine_class->reset = onReset;
 }
