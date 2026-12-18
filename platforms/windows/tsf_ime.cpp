@@ -323,11 +323,13 @@ public:
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
 
     /* ITfThreadMgrEventSink：线程内换了文档/控件时我们才知道。
-       注意 OnSetFocus(ITfDocumentMgr*) 与 ITfKeyEventSink::OnSetFocus(BOOL)
-       是两个不同的接口方法，语义也不同（后者只看整线程焦点进出）。 */
+       注意 OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) 与
+       ITfKeyEventSink::OnSetFocus(BOOL) 是两个不同的接口方法，
+       语义也不同（后者只看整线程焦点进出）。 */
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr* pdim) override;
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr* pdim) override;
-    STDMETHODIMP OnSetFocus(ITfDocumentMgr* pdimFocus) override;
+    STDMETHODIMP OnSetFocus(ITfDocumentMgr* pdimFocus,
+                            ITfDocumentMgr* pdimPrevFocus) override;
     STDMETHODIMP OnPushContext(ITfContext* pic) override;
     STDMETHODIMP OnPopContext(ITfContext* pic) override;
 
@@ -654,7 +656,9 @@ STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
    这时旧 composition 归属旧控件，必须在这里结束；
    只换 context_ 指针的话，后面的 OP_UPDATE/OP_COMMIT 都会打在做错的
    上下文上失败，表现就是候选能出、选中却上不了屏。 */
-STDMETHODIMP CTsfTextService::OnSetFocus(ITfDocumentMgr* pdimFocus) {
+STDMETHODIMP CTsfTextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
+                                         ITfDocumentMgr* pdimPrevFocus) {
+    (void)pdimPrevFocus;
     if (!composing_ && !composition_) return S_OK;
 
     bool same_context = false;
