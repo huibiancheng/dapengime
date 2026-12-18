@@ -92,6 +92,10 @@ public class DapengImeService extends InputMethodService
     private int composingCursor = 0;
     /** composing 区域在输入框里的绝对起点；-1 表示未知（会重新查询） */
     private int composingStartAbs = -1;
+    /** 本次 composition 里已经真正 commit 进输入框的字符数。
+     *  core 结束时返回的是「已选词 + 剩余拼音」整串，逐次上屏时必须扣掉这段，
+     *  否则 abc 选两次会打成 ab + abc = ababc。 */
+    private int committedShownChars = 0;
     /** 当前展示在候选栏里的剪贴板文本（完整内容；显示时会截断） */
     private String pendingClip = "";
     /** 最近一次在输入法里粘贴过的剪贴板文本：与最新剪贴板比较，相同就不再显示 */
@@ -457,6 +461,7 @@ public class DapengImeService extends InputMethodService
             case ImeSession.BACK_UNDO_WORD:
                 SyncFromCore();
                 composingStartAbs = -1;
+                committedShownChars = Math.max(0, committedShownChars - r.textChars);
                 if (ic != null) {
                     ic.setComposingText("", 1);
                     ic.deleteSurroundingText(r.textChars, 0);
@@ -690,6 +695,7 @@ public class DapengImeService extends InputMethodService
         ic.commitText(result, 1);
         ic.finishComposingText();
         if (session != null) session.reset();   /* 语音整段上屏后不再属于拼音选词链 */
+        committedShownChars = 0;
         voiceStreaming = false;
         Log.i("DapengVoice", "voice committed len=" + result.length());
         resetVoiceStatus();
@@ -737,6 +743,8 @@ public class DapengImeService extends InputMethodService
         if (buffer.length() == 0) {
             composingCursor = 0;
             composingStartAbs = -1;
+            /* composition 结束（整段上屏/被清空）：逐次上屏的前缀计数作废 */
+            committedShownChars = 0;
             /* 没开始打字时，候选栏直接给剪贴板内容（粘贴过的同一内容不再出现） */
             pendingClip = currentClipCandidate();
             candidates = pendingClip.isEmpty()
@@ -835,8 +843,15 @@ public class DapengImeService extends InputMethodService
 
         InputConnection ic = getCurrentInputConnection();
         if (r.kind == ImeSession.SEL_COMMITTED) {
+            /* 只补上还没进输入框的那段：前缀在逐字选择时已经 commit 过 */
+            String text = r.text;
+            if (text != null && committedShownChars > 0) {
+                text = committedShownChars <= text.length()
+                        ? text.substring(committedShownChars) : text;
+            }
+            committedShownChars = 0;
             if (ic != null) {
-                ic.commitText(r.text, 1);
+                if (text != null && !text.isEmpty()) ic.commitText(text, 1);
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
             }
@@ -847,6 +862,7 @@ public class DapengImeService extends InputMethodService
         } else {
             /* composition 未结束：本次选中的词上屏，剩余拼音继续组字 */
             if (ic != null) ic.commitText(selectedWord, 1);
+            committedShownChars += selectedWord.length();
             refresh();
         }
     }
@@ -858,8 +874,14 @@ public class DapengImeService extends InputMethodService
         composingStartAbs = -1;
         candidates = Collections.emptyList();
         InputConnection ic = getCurrentInputConnection();
-        if (r.text != null && !r.text.isEmpty() && ic != null) {
-            ic.commitText(r.text, 1);
+        String text = r.text;
+        if (text != null && committedShownChars > 0) {
+            text = committedShownChars <= text.length()
+                    ? text.substring(committedShownChars) : text;
+        }
+        committedShownChars = 0;
+        if (text != null && !text.isEmpty() && ic != null) {
+            ic.commitText(text, 1);
         }
         if (ic != null) {
             ic.setComposingText("", 1);

@@ -141,6 +141,10 @@ struct EngineState {
     }
 
     std::string buffer;
+    /* 本次 composition 里已经真正上屏（commit 给客户端）的字节数。
+       core 的 text 是「已选词 + 剩余拼音」，IBus 这边逐次上屏，
+       结尾再 commit 整串时必须减掉这段，否则 abc 打成 ababc。 */
+    size_t committed_bytes = 0;
     int cursor = 0;        /* 光标在 buffer 中的位置：退格删前、字母插光标处 */
     std::vector<ImeCandidate> cands;
     int page = 0;
@@ -266,12 +270,19 @@ void commitCandidate(DapengEngine *self, int index) {
     st->page = 0;
 
     if (r.kind == IME_SEL_COMMITTED) {
-        commitText(engine, r.text);
+        /* 只补上还没上屏的部分，已选词前面已经 commit 过了 */
+        std::string text = r.text;
+        if (st->committed_bytes <= text.size()) {
+            text = text.substr(st->committed_bytes);
+        }
+        st->committed_bytes = 0;
+        commitText(engine, text);
         st->emoji = false;
         st->cands.clear();
         hideAll(engine);
     } else {
         commitText(engine, word);
+        st->committed_bytes += word.size();
         refresh(self);
     }
     return;
@@ -283,12 +294,18 @@ void commitRaw(DapengEngine *self) {
     ImeSession *s = EnsureSession(st);
     ImeSessionResult r;
     if (s && ime_session_commit_raw(s, &r)) {
-        commitText(engine, r.text);
+        std::string text = r.text;
+        if (st->committed_bytes <= text.size()) {
+            text = text.substr(st->committed_bytes);
+        }
+        st->committed_bytes = 0;
+        commitText(engine, text);
         SyncFromCore(st);
     } else {
         commitText(engine, st->buffer);
         st->buffer.clear();
         st->cursor = 0;
+        st->committed_bytes = 0;
     }
     st->cands.clear();
     st->page = 0;
@@ -319,6 +336,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     case IBUS_KEY_Escape:
         st->emoji = false;
         st->buffer.clear();
+        st->committed_bytes = 0;
         if (st->session) ime_session_reset(st->session);
         st->cands.clear();
         st->page = 0;
@@ -389,6 +407,7 @@ gboolean handleEmojiKey(DapengEngine *self, guint keyval) {
     /* 其它键退出表情模式，按键交给应用 */
     st->emoji = false;
     st->buffer.clear();
+    st->committed_bytes = 0;
     if (st->session) ime_session_reset(st->session);
     st->cands.clear();
     st->page = 0;
@@ -499,6 +518,9 @@ gboolean onProcessKey(IBusEngine *engine, guint keyval, guint keycode,
     case IBUS_KEY_Escape:
         st->buffer.clear();
         st->cursor = 0;
+        st->committed_bytes = 0;
+        /* 半路放弃时 core 还留着已选词，不 reset 会漏进下一次输入 */
+        if (st->session) ime_session_reset(st->session);
         st->cands.clear();
         st->page = 0;
         hideAll(engine);
@@ -583,6 +605,7 @@ void onReset(IBusEngine *engine) {
     self->state->buffer.clear();
     if (self->state->session) ime_session_reset(self->state->session);
     self->state->cursor = 0;
+    self->state->committed_bytes = 0;
     self->state->cands.clear();
     self->state->page = 0;
     self->state->emoji = false;
