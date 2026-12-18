@@ -4,6 +4,7 @@
  * 设计目标：
  *   - in-proc COM DLL，被加载到使用 TSF 的进程
  *   - 实现 ITfTextInputProcessor + ITfKeyEventSink + ITfCompositionSink
+ *     + ITfThreadMgrEventSink（换输入框时收尾组成串）
  *   - 拼音串作为 composition 文本显示，候选窗口用 GDI 自绘
  *   - 所有词典/用户词频查询都走 core/ 的纯 C ABI，无任何网络代码
  *
@@ -53,6 +54,14 @@ DEFINE_GUID(GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_LOCAL,
     0x25504fb4, 0x7bab, 0x4bc1, 0x9c, 0x69, 0xcf, 0x81, 0x89, 0x0f, 0x0e, 0xf5);
 DEFINE_GUID(GUID_TFCAT_TIPCAP_UIELEMENTENABLED_LOCAL,
     0x49d2f9cf, 0x1f5e, 0x11d7, 0xa6, 0xd3, 0x00, 0x06, 0x5b, 0x84, 0x43, 0x5c);
+
+/* MinGW 的 libuuid 并不保证导出全部 msctf 接口 IID（SDL 就为 IID_ITfThreadMgr
+   自己定义过一份），所以这两个按 Windows SDK 里的值为准自己定义，
+   免得换工具链时链接期冒缺符号。值来自 msctf.tlb。 */
+static const GUID kIID_ITfSource_Local =
+    {0x4EA48A35, 0x60AE, 0x446F, {0x8F, 0xD6, 0xE6, 0xA8, 0xD8, 0x24, 0x59, 0xF7}};
+static const GUID kIID_ITfThreadMgrEventSink_Local =
+    {0xAA80E80E, 0x2021, 0x11D2, {0x93, 0xE0, 0x00, 0x60, 0xB0, 0x67, 0xB8, 0x6E}};
 
 static const wchar_t* kClsidString = L"{7A9E2C34-5B6D-4E8F-9A12-3C4D5E6F7081}";
 static const wchar_t* kProfileString = L"{8B1F4D62-7C3A-4E59-B0D1-6F2A3C4D5E90}";
@@ -287,6 +296,7 @@ class CTsfTextService
     : public ITfTextInputProcessor
     , public ITfKeyEventSink
     , public ITfCompositionSink
+    , public ITfThreadMgrEventSink
 {
 public:
     CTsfTextService();
@@ -311,6 +321,15 @@ public:
 
     /* ITfCompositionSink */
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
+
+    /* ITfThreadMgrEventSink：线程内换了文档/控件时我们才知道。
+       注意 OnSetFocus(ITfDocumentMgr*) 与 ITfKeyEventSink::OnSetFocus(BOOL)
+       是两个不同的接口方法，语义也不同（后者只看整线程焦点进出）。 */
+    STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr* pdim) override;
+    STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr* pdim) override;
+    STDMETHODIMP OnSetFocus(ITfDocumentMgr* pdimFocus) override;
+    STDMETHODIMP OnPushContext(ITfContext* pic) override;
+    STDMETHODIMP OnPopContext(ITfContext* pic) override;
 
     /* 供 CEditSession 调用 */
     HRESULT DoEditSessionInternal(TfEditCookie ec, EditOp op, const std::wstring& text,
@@ -356,6 +375,10 @@ private:
     void CommitCurrentWithTail(const std::wstring& tail);
     void EnterCharStage();
     void CancelComposition();
+    /* 结束当前组成串：先尽力在旧上下文里撤掉，再无条件把本地状态归零 */
+    void AbandonComposition();
+    /* 只清本地状态（放弃 composition_ 引用、复位会话、隐藏候选窗），不碰文档 */
+    void DropComposition();
     void ResetCompositionState();
     /* 把 core 会话里的缓冲/光标/模式镜像回外壳显示字段（判断仍全在 core） */
     void SyncFromCore();
@@ -372,6 +395,8 @@ private:
     ITfComposition* composition_;
     TfClientId client_id_;
     DWORD thread_cookie_;
+    /* ITfThreadMgrEventSink 的 cookie（TF_INVALID_COOKIE 表示没挂上） */
+    DWORD thread_sink_cookie_;
     bool activated_;
     bool composing_;
 
@@ -413,6 +438,7 @@ private:
 CTsfTextService::CTsfTextService()
     : ref_(1), thread_mgr_(nullptr), context_(nullptr), composition_(nullptr),
       client_id_(0), thread_cookie_(TF_INVALID_COOKIE),
+      thread_sink_cookie_(TF_INVALID_COOKIE),
       activated_(false), composing_(false), engine_(nullptr), session_(nullptr),
       pinyin_cursor_(0),
       cursor_query_result_(-1), selected_(0), page_(0),
@@ -441,6 +467,8 @@ STDMETHODIMP CTsfTextService::QueryInterface(REFIID riid, void** ppv) {
         *ppv = static_cast<ITfKeyEventSink*>(this);
     } else if (IsEqualGuidSafe(riid, IID_ITfCompositionSink)) {
         *ppv = static_cast<ITfCompositionSink*>(this);
+    } else if (IsEqualGuidSafe(riid, kIID_ITfThreadMgrEventSink_Local)) {
+        *ppv = static_cast<ITfThreadMgrEventSink*>(this);
     } else {
         return E_NOINTERFACE;
     }
@@ -528,6 +556,19 @@ STDMETHODIMP CTsfTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         kmgr->Release();
     }
 
+    /* 注册线程事件接收器：同一个进程里用户点另一个输入框时，
+       OnSetFocus(BOOL) 不会触发，只有这里能知道焦点换了控件。
+       不挂它的话，旧组成串和候选窗会一直挂在不属于它的文档上。 */
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(thread_mgr_->QueryInterface(kIID_ITfSource_Local, (void**)&src)) && src) {
+        if (FAILED(src->AdviseSink(kIID_ITfThreadMgrEventSink_Local,
+                                   static_cast<ITfThreadMgrEventSink*>(this),
+                                   &thread_sink_cookie_))) {
+            thread_sink_cookie_ = TF_INVALID_COOKIE;
+        }
+        src->Release();
+    }
+
     EnsureCandidateClass();
 
     /* 任务栏图标 + 右键菜单：交给独立托盘进程。
@@ -548,11 +589,21 @@ STDMETHODIMP CTsfTextService::Deactivate() {
     if (!activated_) return S_OK;
 
     if (langbar_) { LangBar_Destroy(langbar_); langbar_ = nullptr; }
-    if (composing_) CancelComposition();
+    /* 停用前把组成串真正结束掉，不能让它在文档里留着 */
+    AbandonComposition();
     HideCandidate();
     if (candidate_hwnd_) {
         DestroyWindow(candidate_hwnd_);
         candidate_hwnd_ = nullptr;
+    }
+
+    ITfSource* src = nullptr;
+    if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(kIID_ITfSource_Local, (void**)&src)) && src) {
+        if (thread_sink_cookie_ != TF_INVALID_COOKIE) {
+            src->UnadviseSink(thread_sink_cookie_);
+            thread_sink_cookie_ = TF_INVALID_COOKIE;
+        }
+        src->Release();
     }
 
     ITfKeystrokeMgr* kmgr = nullptr;
@@ -576,7 +627,10 @@ STDMETHODIMP CTsfTextService::Deactivate() {
 
 STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
     if (!fForeground) {
-        HideCandidate();
+        /* 失焦必须当场结束 composition。以前这里只隐藏候选窗，
+           组成串留在输入框里、状态机停在"正在组字"，
+           回来再打字就全落在失效的编辑会话上——候选照出，却怎么选都不上屏 */
+        AbandonComposition();
         /* 换应用就断上下文：上一个上屏词属于别的窗口，
            拿它去算 bigram 只会教坏组句 */
         if (engine_) ime_break_context(engine_);
@@ -595,6 +649,30 @@ STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
     }
     return S_OK;
 }
+
+/* 同一个线程里换了文档/控件（用户点了另一个输入框）。
+   这时旧 composition 归属旧控件，必须在这里结束；
+   只换 context_ 指针的话，后面的 OP_UPDATE/OP_COMMIT 都会打在做错的
+   上下文上失败，表现就是候选能出、选中却上不了屏。 */
+STDMETHODIMP CTsfTextService::OnSetFocus(ITfDocumentMgr* pdimFocus) {
+    if (!composing_ && !composition_) return S_OK;
+
+    bool same_context = false;
+    if (context_ && pdimFocus) {
+        ITfContext* top = nullptr;
+        if (SUCCEEDED(pdimFocus->GetTop(&top)) && top) {
+            same_context = (top == context_);
+            top->Release();
+        }
+    }
+    if (!same_context) AbandonComposition();
+    return S_OK;
+}
+
+STDMETHODIMP CTsfTextService::OnInitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
+STDMETHODIMP CTsfTextService::OnUninitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
+STDMETHODIMP CTsfTextService::OnPushContext(ITfContext*) { return S_OK; }
+STDMETHODIMP CTsfTextService::OnPopContext(ITfContext*) { return S_OK; }
 
 static bool CtrlOrAltDown() {
     return (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
@@ -871,6 +949,9 @@ STDMETHODIMP CTsfTextService::OnKeyDown(ITfContext* pic, WPARAM wp, LPARAM, BOOL
 
     *pfEaten = TRUE;
     if (pic && context_ != pic) {
+        /* 换输入框：先结束上一个框里的组成串，再换 context_。
+           顺序反了就会留下归属旧文档的 composition_ */
+        AbandonComposition();
         if (context_) context_->Release();
         context_ = pic;
         context_->AddRef();
@@ -1064,14 +1145,24 @@ STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfCompositi
 }
 
 HRESULT CTsfTextService::RequestEdit(EditOp op, const std::wstring& text, int caret) {
-    if (!context_) return E_FAIL;
+    if (!context_) {
+        DropComposition();
+        return E_FAIL;
+    }
     CEditSession* session = new (std::nothrow) CEditSession(this, op, text, caret);
     if (!session) return E_OUTOFMEMORY;
     AddRef();  /* 会话同步执行，但保底防止异步回调时对象析构 */
+    /* 注意：RequestEditSession 的返回值和会话自身的返回值是两个东西，
+       以前把同一个变量同时当入参和返回值，会话失败被静默吞掉了 */
+    HRESULT hr_session = S_OK;
     HRESULT hr = context_->RequestEditSession(
-        client_id_, session, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+        client_id_, session, TF_ES_SYNC | TF_ES_READWRITE, &hr_session);
     session->Release();
     Release();
+    if (SUCCEEDED(hr) && FAILED(hr_session)) hr = hr_session;
+    /* 编辑会话失败说明上下文/文档已经不是我们以为的那个了：
+       本地状态必须归零，否则后续按键全打在空气里，永远上不了屏 */
+    if (FAILED(hr)) DropComposition();
     return hr;
 }
 
@@ -1311,6 +1402,30 @@ void CTsfTextService::EnterCharStage() {
 
 void CTsfTextService::CancelComposition() {
     RequestEdit(OP_CANCEL, std::wstring());
+    /* 编辑会话里发现"没有 composition"时会直接成功返回，
+       但 composing_ 可能还是 true——这里无条件再收一次尾 */
+    DropComposition();
+}
+
+/* 结束组成串：先在原上下文里撤掉（清空文本 + EndComposition），
+   再无条件把本地状态归零。旧文档失焦时 TSF 也会自己终止 composition，
+   那条路上的 OnCompositionTerminated 只清指针；这里负责兜住它没被调到的情形。 */
+void CTsfTextService::AbandonComposition() {
+    if (!composing_ && !composition_) return;
+    if (composition_) RequestEdit(OP_CANCEL, std::wstring());
+    DropComposition();
+}
+
+void CTsfTextService::DropComposition() {
+    if (composition_) {
+        /* 编辑会话没跑成（上下文已失效）：放弃引用。
+           旧文档上的组成串由 TSF 在失焦时终止，我们不再指向它 */
+        composition_->Release();
+        composition_ = nullptr;
+    }
+    composing_ = false;
+    ResetCompositionState();
+    HideCandidate();
 }
 
 void CTsfTextService::ResetCompositionState() {
