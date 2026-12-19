@@ -22,12 +22,48 @@
 #include "ime_session.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <new>
 #include <string>
 #include <utility>
 #include <vector>
+
+/* 诊断日志：写 %TEMP%\dapeng-ime-debug.log，用来定位"点候选却上屏拼音"
+   这类焦点竞态。正式版默认关闭；需要排查时设 DAPENG_DEBUG_LOG=1 开启。
+   诊断构建可加 -DDAPENG_LOG_DEFAULT=1 把默认值翻成开。 */
+static void DbgLog(const char* fmt, ...) {
+    static const bool enabled = []() {
+        char v[8] = {0};
+        if (GetEnvironmentVariableA("DAPENG_DEBUG_LOG", v, sizeof v) > 0) {
+            return v[0] != '0';
+        }
+#ifdef DAPENG_LOG_DEFAULT
+        return DAPENG_LOG_DEFAULT;
+#else
+        return false;   /* 正式版：默认关 */
+#endif
+    }();
+    if (!enabled) return;
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    wchar_t path[MAX_PATH] = {0};
+    GetTempPathW(MAX_PATH, path);
+    wcsncat_s(path, MAX_PATH, L"dapeng-ime-debug.log", _TRUNCATE);
+    FILE* f = _wfopen(path, L"a");
+    if (!f) return;
+    SYSTEMTIME st = {};
+    GetSystemTime(&st);
+    fprintf(f, "%02d:%02d:%02d.%03d tid=%lu ", st.wHour, st.wMinute, st.wSecond,
+            st.wMilliseconds, (unsigned long)GetCurrentThreadId());
+    fputs(line, f);
+    fputc('\n', f);
+    fclose(f);
+}
 
 #include "../../core/include/ime_core.h"
 #include "../../core/include/ime_config.h"
@@ -628,6 +664,8 @@ STDMETHODIMP CTsfTextService::Deactivate() {
 }
 
 STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
+    DbgLog("keysink focus fg=%d composing=%d comp=%p cand=%zu", fForeground ? 1 : 0,
+           composing_ ? 1 : 0, (void*)composition_, candidates_.size());
     if (!fForeground) {
         /* 失焦必须当场结束 composition。以前这里只隐藏候选窗，
            组成串留在输入框里、状态机停在"正在组字"，
@@ -658,6 +696,8 @@ STDMETHODIMP CTsfTextService::OnSetFocus(BOOL fForeground) {
    上下文上失败，表现就是候选能出、选中却上不了屏。 */
 STDMETHODIMP CTsfTextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
                                          ITfDocumentMgr* pdimPrevFocus) {
+    DbgLog("doc focus composing=%d comp=%p focus=%p", composing_ ? 1 : 0,
+           (void*)composition_, (void*)pdimFocus);
     (void)pdimPrevFocus;
     if (!composing_ && !composition_) return S_OK;
 
@@ -1137,8 +1177,21 @@ STDMETHODIMP CTsfTextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten
     return S_OK;
 }
 
-STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie, ITfComposition* pComposition) {
+STDMETHODIMP CTsfTextService::OnCompositionTerminated(TfEditCookie ecWrite,
+                                                       ITfComposition* pComposition) {
+    /* 系统/应用自己 EndComposition 时不会走我们的 OP_COMMIT/OP_CANCEL，
+       composition 文本（拼音）会被当作普通文本留在文档里。
+       这里是我们最后能撤掉它的机会——用回调给的 ecWrite 直接清空 range。
+       注意：正常的 OP_COMMIT/OP_CANCEL 已先把 composition_ 置空并 Release，
+       所以那些路径不会重复进来清文本。 */
+    DbgLog("composition terminated composing=%d comp_match=%d", composing_ ? 1 : 0,
+           composition_ && pComposition == composition_ ? 1 : 0);
     if (composition_ && pComposition == composition_) {
+        ITfRange* range = nullptr;
+        if (SUCCEEDED(pComposition->GetRange(&range)) && range) {
+            range->SetText(ecWrite, 0, L"", 0);
+            range->Release();
+        }
         composition_->Release();
         composition_ = nullptr;
     }
@@ -1248,6 +1301,8 @@ HRESULT CTsfTextService::DoEditSessionInternal(TfEditCookie ec, EditOp op,
         return S_OK;
     }
     case OP_COMMIT: {
+        DbgLog("op commit composing=%d comp=%p text='%s'", composing_ ? 1 : 0,
+               (void*)composition_, text.c_str());
         if (!composition_) return E_FAIL;
         ITfRange* range = nullptr;
         HRESULT hr = composition_->GetRange(&range);
@@ -1362,6 +1417,8 @@ void CTsfTextService::CommitCurrent() {
 
     ImeSessionResult r;
     if (!ime_session_select(session_, selected_, &r)) return;
+    DbgLog("select kind=%d text='%s' composing=%d comp=%p", (int)r.kind, r.text,
+           composing_ ? 1 : 0, (void*)composition_);
     SyncFromCore();
     selected_ = 0;
     page_ = 0;
@@ -1577,6 +1634,9 @@ void CTsfTextService::HideCandidate() {
 }
 
 void CTsfTextService::OnCandidateClicked(int index) {
+    DbgLog("click idx=%d cand=%zu composing=%d comp=%p pinyin='%s' sel=%d page=%d",
+           index, candidates_.size(), composing_ ? 1 : 0, (void*)composition_,
+           pinyin_.c_str(), selected_, page_);
     if (index < 0 || index >= (int)candidates_.size()) return;
     selected_ = index;
     CommitCurrent();
@@ -1599,6 +1659,11 @@ static LRESULT CALLBACK CandidateWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     switch (msg) {
     case WM_CREATE:
         return 0;
+    /* 点击候选窗时绝不能把焦点从宿主输入框挪走：一旦宿主失焦，
+       TSF 会终止 composition，拼音就作为普通文本留在文档里，
+       表现就是"鼠标点候选，上屏的却是拼音"。 */
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
