@@ -1,7 +1,8 @@
 #ifndef IME_SYLLABLES_H
 #define IME_SYLLABLES_H
 
-/* 汉语拼音音节表（无声调纯ASCII），共 399 个，静态编译进核心库。 */
+/* 汉语拼音音节表（无声调纯ASCII），共 401 个，静态编译进核心库。
+   lüe/nüe 按输入法惯例写作 lve/nve（v 代 ü），与 lv/nv 并列。 */
 static const char* const kImeSyllables[] = {
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban",
     "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao",
@@ -25,12 +26,12 @@ static const char* const kImeSyllables[] = {
     "kuai", "kuan", "kuang", "kui", "kun", "kuo", "la", "lai",
     "lan", "lang", "lao", "le", "lei", "leng", "li", "lia",
     "lian", "liang", "liao", "lie", "lin", "ling", "liu", "long",
-    "lou", "lu", "luan", "lun", "luo", "lv", "ma", "mai",
+    "lou", "lu", "luan", "lun", "luo", "lv", "lve", "ma", "mai",
     "man", "mang", "mao", "me", "mei", "men", "meng", "mi",
     "mian", "miao", "mie", "min", "ming", "miu", "mo", "mou",
     "mu", "na", "nai", "nan", "nang", "nao", "ne", "nei",
     "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin",
-    "ning", "niu", "nong", "nou", "nu", "nuan", "nuo", "nv",
+    "ning", "niu", "nong", "nou", "nu", "nuan", "nuo", "nv", "nve",
     "o", "ou", "pa", "pai", "pan", "pang", "pao", "pei",
     "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping",
     "po", "pou", "pu", "qi", "qia", "qian", "qiang", "qiao",
@@ -54,6 +55,6 @@ static const char* const kImeSyllables[] = {
     "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong",
     "zou", "zu", "zuan", "zui", "zun", "zuo",
 };
-static const int kImeSyllableCount = 399;
+static const int kImeSyllableCount = 401;
 
 #endif /* IME_SYLLABLES_H */

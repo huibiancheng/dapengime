@@ -1,4 +1,4 @@
-# 汉语拼音音节表（无声调纯ASCII），从词库单字拼音提取，共399个
+# 汉语拼音音节表（无声调纯ASCII），从词库单字拼音提取，共401个（含 lve/nve）
 a
 ai
 an
@@ -182,6 +182,7 @@ luan
 lun
 luo
 lv
+lve
 ma
 mai
 man
@@ -224,6 +225,7 @@ nu
 nuan
 nuo
 nv
+nve
 o
 ou
 pa

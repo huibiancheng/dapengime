@@ -48,7 +48,7 @@ bool T9IsDigitString(const char* s) {
 
 namespace {
 
-/* 数字串 → 音节列表。399 个音节只建一次表：展开一个六位数字串要查几十次，
+/* 数字串 → 音节列表。401 个音节只建一次表：展开一个六位数字串要查几十次，
  * 每次重扫全表就是白烧 CPU。 */
 struct T9SyllableIndex {
     std::unordered_map<std::string, std::vector<const char*>> by_digits;

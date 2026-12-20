@@ -204,6 +204,9 @@ static void TestSyllables() {
         {"fangan",        "fang|an",          "无 ' 时最长匹配"},
         {"fenghuangling", "feng|huang|ling",  "常规三音节"},
         {"dei",           "dei",              "得（děi）不能被拆成 de|i"},
+        {"lve",           "lve",              "v 代 ü：lüe（略）整个音节不拆成 lv|e"},
+        {"nve",           "nve",              "v 代 ü：nüe（虐）整个音节不拆成 nv|e"},
+        {"lveduo",        "lve|duo",          "lve 作为音节参与多音节切分"},
     };
     for (const auto& c : cases) {
         char buf[16][32];
@@ -270,6 +273,30 @@ static void TestSingleSyllable(ImeEngine* e) {
         auto u = Unified(e, "dei", 8);
         Check(First(u) == "得", "unified dei 首位=得", Dump(u));
         Check(!u.empty() && u[0].pinyin_len == 3, "unified dei 得 consume=3", Dump(u));
+    }
+
+    /* v 代 ü：lüe → lve、nüe → nve。以前音节表只有 lv/nv、没有 lve/nve，
+       lve 被切成 lv|e，只出「率 绿 律」，打不出「略」。 */
+    {
+        auto v = Phrase(e, "lve");
+        Check(First(v) == "略", "phrase lve 首位=略", "首位=" + First(v));
+        Check(!v.empty() && v[0].pinyin_len == 3,
+              "phrase lve 略 consume=3",
+              "plen=" + (v.empty() ? std::string("-")
+                                   : std::to_string(v[0].pinyin_len)));
+        auto u = Unified(e, "lve", 8);
+        Check(First(u) == "略", "unified lve 首位=略", Dump(u));
+        Check(!u.empty() && u[0].pinyin_len == 3, "unified lve 略 consume=3", Dump(u));
+    }
+    {
+        auto v = Phrase(e, "nve");
+        Check(First(v) == "虐", "phrase nve 首位=虐", "首位=" + First(v));
+        auto u = Unified(e, "nve", 8);
+        Check(First(u) == "虐", "unified nve 首位=虐", Dump(u));
+    }
+    {
+        auto v = Phrase(e, "lveduo");
+        Check(First(v) == "掠夺", "phrase lveduo 首位=掠夺", Dump(v));
     }
 }
 
