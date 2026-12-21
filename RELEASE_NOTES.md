@@ -4,9 +4,18 @@
 
 ## 本次发布内容
 
+- Windows：`dapeng-ime-windows-0.1.21.zip`（TSF 安装包，含全部词典）+ `dapeng-ime-windows-0.1.21.zip.sha256`
 - Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.21_amd64.deb`（amd64）
 - Android：`DapengIME-0.1.21.apk`（arm64-v8a）
 - 校验和：`SHA256SUMS`
+
+## Windows 0.1.17–0.1.21 累积更新（自 0.1.16 起）
+
+- 词典格式 v3（`data/` 全套重新生成）：打包体积 77.1 MB → 42.0 MB；新增 `word_trigram.bin` 三元词表，打包清单与安装器 payload 已同步。
+- 逐键输入尾延迟修复 + 前缀热点索引 IPFX（p99 65.9 → 8.1 ms）；整句 n-best 重排 + 三元条件 PMI。
+- 只读文件映射统一收口到 `ime::MappedFile`（`core/include/ime_filemap.h`）；核心层新增只读快照查询 `ime_session_query_state` / `ime_session_set_candidates`。
+- 九宫格学词污染修复：用户词库数字键独立分支。
+- 回归测试 412 条全部通过。
 
 ## 0.1.21 更新（Android 异步查询 + 代码收口）
 
