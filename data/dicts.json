@@ -77,6 +77,18 @@
       "description": "词与词的转移概率，决定整句里哪个词接哪个词"
     },
     {
+      "id": "word_trigram",
+      "name": "三元搭配表",
+      "role": "word-trigram",
+      "order": 65,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "word_trigram.bin"
+      ],
+      "description": "三个词的条件搭配概率，整句 n-best 重排用"
+    },
+    {
       "id": "emoji",
       "name": "表情词库",
       "role": "emoji",

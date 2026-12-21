@@ -408,17 +408,19 @@ private:
 };
 
 /* ------------------------------------------------------------------ */
-/* 词级搭配表：word_bigram.bin（构建期从开源语料统计，启动 mmap）        */
+/* 词级搭配表：word_bigram.bin / word_trigram.bin（语料统计，启动 mmap） */
 /*                                                                     */
-/* 布局：[u32 magic 'WDBG'][u32 version][u32 count]                     */
-/*       [entry x count]  entry = {u64 pair_hash, f32 score}，按 hash 升序 */
-/* pair_hash = FNV-1a64(前词 UTF-8 + '\x01' + 后词 UTF-8)，与            */
-/* tools/build_word_bigram.py 同款；score 是次数收缩后的 PMI，只收正值。  */
+/* 布局：[u32 magic][u32 version][u32 count]                            */
+/*       [entry x count]  entry = {u64 hash, f32 score}，按 hash 升序    */
+/* bigram  hash = FNV-1a64(a + '\x01' + b)，magic 'WDBG'                */
+/* trigram hash = FNV-1a64(a + '\x01' + b + '\x01' + c)，magic 'WDTG'   */
+/* 两者同款格式，用同一个类打开；score 是次数收缩后的 PMI，只收正值。    */
 /* 记录按 12 字节紧凑写盘（u64 与 f32 若直接放结构体会被补齐到 16 字节）， */
 /* 查找时用 memcpy 取出，避免依赖结构体布局。                            */
 /* ------------------------------------------------------------------ */
 
 static const uint32_t kWordBiMagic = 0x47424457u;  // 'WDBG'
+static const uint32_t kWordTriMagic = 0x47544457u; // 'WDTG'
 static const uint32_t kWordBiVersion = 1u;
 static const size_t kWordBiEntrySize = 12;
 
@@ -432,7 +434,15 @@ public:
         return h;
     }
 
-    bool open(const char* path) {
+    static uint64_t hash_triple(const std::string& a, const std::string& b,
+                                const std::string& c) {
+        uint64_t h = hash_pair(a, b);
+        h ^= 0x01u; h *= 1099511628211ull;
+        for (unsigned char ch : c) { h ^= ch; h *= 1099511628211ull; }
+        return h;
+    }
+
+    bool open(const char* path, uint32_t magic = kWordBiMagic) {
 #ifdef _WIN32
         HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -460,7 +470,7 @@ public:
         base_ = base; owns_ = true;
 #endif
         const uint32_t* head = (const uint32_t*)base_;
-        if (head[0] != kWordBiMagic || head[1] != kWordBiVersion) return false;
+        if (head[0] != magic || head[1] != kWordBiVersion) return false;
         uint32_t n = head[2];
         if (size_ < 12 + (size_t)n * kWordBiEntrySize) return false;
         count_ = n;
@@ -471,7 +481,29 @@ public:
 
     bool lookup(const std::string& a, const std::string& b, float* out) const {
         if (!valid() || a.empty() || b.empty()) return false;
-        const uint64_t h = hash_pair(a, b);
+        return find(hash_pair(a, b), out);
+    }
+
+    /* 三元组：只看前两个词 + 当前词，用于 n-best 重排（不进 DP） */
+    bool lookup(const std::string& a, const std::string& b, const std::string& c,
+                float* out) const {
+        if (!valid() || a.empty() || b.empty() || c.empty()) return false;
+        return find(hash_triple(a, b, c), out);
+    }
+
+    ~WordBigram() {
+        if (base_ && owns_) {
+#ifdef _WIN32
+            UnmapViewOfFile(base_);
+#else
+            munmap((void*)base_, size_);
+#endif
+        }
+    }
+
+private:
+    /* 二分查找 hash 对应的 score（记录按 hash 升序） */
+    bool find(uint64_t h, float* out) const {
         uint32_t lo = 0, hi = count_;
         while (lo < hi) {
             uint32_t mid = lo + (hi - lo) / 2;
@@ -491,17 +523,6 @@ public:
         return true;
     }
 
-    ~WordBigram() {
-        if (base_ && owns_) {
-#ifdef _WIN32
-            UnmapViewOfFile(base_);
-#else
-            munmap((void*)base_, size_);
-#endif
-        }
-    }
-
-private:
     const void* base_ = nullptr;
     size_t      size_ = 0;
     bool        owns_ = false;
@@ -634,6 +655,7 @@ struct ImeEngine {
     std::unordered_map<std::string, float> seed_bi;
     SeedBigram seed_bin;     /* 预编译种子（优先），缺失时退回文本 seed_bi */
     WordBigram word_bin;     /* 语料统计的词级搭配，缺失时只靠用户/字级 */
+    WordBigram word_tri;     /* 语料统计的三元搭配，只用于 n-best 重排 */
     std::string bigram_path;
     bool has_bigram_path = false;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
@@ -710,6 +732,14 @@ std::string WordBigramPathOf(const char* cand_path) {
     return p.substr(0, sep + 1) + "word_bigram.bin";
 }
 
+/* 三元搭配表同样同目录，固定叫 word_trigram.bin */
+std::string WordTrigramPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "word_trigram.bin";
+    return p.substr(0, sep + 1) + "word_trigram.bin";
+}
+
 /* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
 std::string BigramPathOf(const std::string& user_path) {
     size_t sep = user_path.find_last_of("\\/");
@@ -779,6 +809,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     }
     /* 词级搭配表：构建期从开源语料统计，老安装包里没有就静默降级 */
     eng->word_bin.open(WordBigramPathOf(cand_path).c_str());
+    /* 三元搭配表：只给整句 n-best 重排用，缺失时重排退化成只用 bigram */
+    eng->word_tri.open(WordTrigramPathOf(cand_path).c_str(), kWordTriMagic);
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     /* 首字母单字表同样可选：没有 initial.bin 时声母整句只走多字词 */
@@ -1565,7 +1597,7 @@ const float kSentLowPen    = 1.20f;   /* 低于门槛时每 0.01 个 log10 罚 0
 const int   kSentTopW     = 24;      /* 每个区间最多取几条词 */
 const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
 const int   kSentStates   = 20;      /* 每个位置最多保留几个状态 */
-const int   kSentPerWord  = 2;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
+const int   kSentPerWord  = 3;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
 const int   kSentMaxChars = 20;      /* 单个词最多 20 字（与短语 DP 一致） */
 /* 备选断句的分数门槛：比最优差超过这个分数就不给。
    差 2 分以上基本是"硬凑出来的另一种切法"——jintianbangnizuodianshenme
@@ -1674,18 +1706,31 @@ uint32_t Utf8Codepoint(const std::string& s) {
    顺序即优先级：用户学过的最准；语料统计补上"中国|人民 / 中国|人们"
    这种多字词之间的搭配；字级种子只在两个都是单字时用，补句首等
    没有左上下文的场景。 */
-float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& cur) {
+/* 一对相邻词的搭配强度，按来源加权但**不封顶**。
+   DP 里必须封顶（前缀分数会一直接着比，一条极端 PMI 能把整条路径带偏），
+   n-best 重排里可以放开（只剩几条完整句子在比）。两个地方共用这一处
+   定义，封顶规则只写在 ContextBonus 里，避免两套强度各说各话。 */
+struct PairContext {
+    float score;   /* 加权强度 */
+    float cap;     /* DP 用的封顶值 */
+};
+
+PairContext PairContextOf(ImeEngine* eng, const std::string& prev,
+                          const std::string& cur) {
+    PairContext pc{0.0f, 0.0f};
     auto it = eng->bigram.find(prev + '\x01' + cur);
     if (it != eng->bigram.end()) {
-        return kSentBiScale * std::log10(1.0f + it->second);
+        pc.score = kSentBiScale * std::log10(1.0f + it->second);
+        pc.cap = pc.score;              /* 用户 bigram 不封顶 */
+        return pc;
     }
     /* 词级搭配表只收 PMI 为正的词对，命中即加分；表里没有 = 没有证据，
        不加不减，继续看单字种子。 */
     float wscore = 0.0f;
     if (eng->word_bin.lookup(prev, cur, &wscore)) {
-        float s = kSentWordScale * wscore;
-        if (s > kSentWordMax) s = kSentWordMax;
-        return s > 0.0f ? s : 0.0f;
+        pc.score = kSentWordScale * wscore > 0.0f ? kSentWordScale * wscore : 0.0f;
+        pc.cap = kSentWordMax;
+        return pc;
     }
     /* 字级种子只用在"两个都是单字"的相邻位置，并且权重压得很小。
        放开成任意词对会出事：词库挖出的字对天然是"词内搭配"
@@ -1693,20 +1738,62 @@ float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& c
        把"天气"拆成"体安其"。而单字相邻处恰好是最需要上下文的地方
        （这是/这时、请/青、几/机），且这些候选的词频差往往只有 0.1 量级，
        0.5 的封顶刚好够翻转它们，不足以掀翻更远的差距。 */
-    if (Utf8CharCount(prev) != 1 || Utf8CharCount(cur) != 1) return 0.0f;
-    const std::string pc = LastUtf8Char(prev);
+    if (Utf8CharCount(prev) != 1 || Utf8CharCount(cur) != 1) return pc;
+    const std::string pc_ch = LastUtf8Char(prev);
     const std::string cc = FirstUtf8Char(cur);
     float cnt = 0.0f;
     bool hit = false;
     if (eng->seed_bin.valid()) {
-        hit = eng->seed_bin.lookup(Utf8Codepoint(pc), Utf8Codepoint(cc), &cnt);
+        hit = eng->seed_bin.lookup(Utf8Codepoint(pc_ch), Utf8Codepoint(cc), &cnt);
     } else {
-        auto jt = eng->seed_bi.find(pc + '\x01' + cc);
+        auto jt = eng->seed_bi.find(pc_ch + '\x01' + cc);
         if (jt != eng->seed_bi.end()) { hit = true; cnt = jt->second; }
     }
-    if (!hit) return 0.0f;
-    float s = kSentSeedScale * std::log10(1.0f + cnt);
-    return s > kSentSeedMax ? kSentSeedMax : s;
+    if (!hit) return pc;
+    pc.score = kSentSeedScale * std::log10(1.0f + cnt);
+    pc.cap = kSentSeedMax;
+    return pc;
+}
+
+float ContextBonus(ImeEngine* eng, const std::string& prev, const std::string& cur) {
+    PairContext pc = PairContextOf(eng, prev, cur);
+    float s = pc.score > pc.cap ? pc.cap : pc.score;
+    return s > 0.0f ? s : 0.0f;
+}
+
+/* ============ 整句 n-best 重排 ============ */
+
+/* DP 里的搭配加分是"边"级的、带封顶的：一条边只看得到前一个词，而且必须
+   封顶，否则前缀分数会被一条极端 PMI 带偏。解码完只剩几条完整句子，
+   这里可以补 DP 结构上做不到的两件事：
+     1) 不封顶的搭配强度（DP 里被 kSentWordMax 削掉的那部分）；
+     2) 三元搭配（now-1, now），DP 完全看不到——「现在|几点|了」这种
+        靠相邻两个词都对不上、必须看三个词才能定的错，只有这一层能救。
+   两项都取**平均**而不是求和：所有候选覆盖的输入相同，但切出的词数不同，
+   求和会让"词多 / 边多"本身变成加分项，把段成本先验顶掉。 */
+const float kRerankPairW  = 0.45f;   /* 平均二元搭配强度权重 */
+const float kRerankTriW   = 0.60f;   /* 平均三元搭配强度权重 */
+const float kRerankTriMax = 1.60f;   /* 单条三元搭配封顶：别让一条怪搭配掀翻整句 */
+
+float SentenceContextScore(ImeEngine* eng, const std::vector<std::string>& words) {
+    const size_t n = words.size();
+    if (n < 2) return 0.0f;
+    float pair_sum = 0.0f;
+    for (size_t i = 1; i < n; ++i) {
+        pair_sum += PairContextOf(eng, words[i - 1], words[i]).score;
+    }
+    float v = kRerankPairW * (pair_sum / (float)(n - 1));
+    if (n >= 3 && eng->word_tri.valid()) {
+        float tri_sum = 0.0f;
+        for (size_t i = 2; i < n; ++i) {
+            float s = 0.0f;
+            if (eng->word_tri.lookup(words[i - 2], words[i - 1], words[i], &s)) {
+                tri_sum += (s > kRerankTriMax ? kRerankTriMax : s);
+            }
+        }
+        v += kRerankTriW * (tri_sum / (float)(n - 2));
+    }
+    return v;
 }
 
 /* 词的"紧密度"：词内相邻字的字级搭配计数（取 log）之和。
@@ -2143,6 +2230,20 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
         cands.push_back(d);
     }
     if (cands.empty()) return false;
+
+    /* n-best 重排：Viterbi 已经用带封顶的二元搭配挑过路径，这里对最终
+       几条完整句子再复核一遍（未封顶搭配 + 三元搭配）。DP 的裁剪不变，
+       所以不存在"重排把好路径选丢了"的问题——只是换最终名次。 */
+    for (auto& d : cands) {
+        const float ctx = SentenceContextScore(eng, d.words);
+        if (g_sent_debug && ctx > 0.0f) {
+            std::fprintf(stderr, "  rerank +%.2f -> %.2f :", (double)ctx,
+                         (double)(d.score + ctx));
+            for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
+            std::fprintf(stderr, "\n");
+        }
+        d.score += ctx;
+    }
 
     std::sort(cands.begin(), cands.end(),
               [](const DecodedSentence& a, const DecodedSentence& b) {
@@ -2730,6 +2831,12 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
         cands.push_back(DecodedInitials{rev, ep.first});
     }
     if (cands.empty()) return false;
+
+    /* 声母整句同样过一遍 n-best 重排：声母串本身的歧义比全拼大得多
+       （一个字只有一个字母），边级大二元搭配更不足以定句。 */
+    for (auto& d : cands) {
+        d.score += SentenceContextScore(eng, d.words);
+    }
 
     std::sort(cands.begin(), cands.end(),
               [](const DecodedInitials& a, const DecodedInitials& b) {

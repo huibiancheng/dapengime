@@ -21,11 +21,21 @@
   [count x {u64 pair_hash, f32 score}]，按 pair_hash 升序
 pair_hash = FNV-1a 64(前词 UTF-8 + 0x01 + 后词 UTF-8)，与运行时同款。
 
+加 --tri-out 时同时输出 word_trigram.bin（magic 'WDTG'，记录同款 12 字节）：
+  hash = FNV-1a 64(a + 0x01 + b + 0x01 + c)，与 core 的 hash_triple 对齐；
+  score 用条件 PMI：log10(c_abc * c_b / (c_ab * c_bc)) 再按次数收缩。
+  trigram 只给整句 n-best 重排用，不进 DP，所以统计口径比 bigram 更严
+  （只收前 --tri-top 高频词参与的）。
+
 用法示例：
   # 中文维基（CC BY-SA 3.0）前 30M 字
   python3 tools/build_word_bigram.py \
       --corpus ~/.cache/dapengime/wiki_cn_prefix.json \
       --lexicon data/lexicon.txt --out data/word_bigram.bin
+
+  # 混合语料 + 同时构建三元表
+  python3 tools/build_word_bigram.py --corpus wiki.json lccc.txt \
+      --out data/word_bigram.bin --tri-out data/word_trigram.bin
 
   # 自己的纯文本语料（每行一段即可）
   python3 tools/build_word_bigram.py --corpus my.txt --format text
@@ -40,7 +50,8 @@ import sys
 from array import array
 from collections import Counter
 
-WDBG_MAGIC = 0x47424457          # 小端写出即 "WDBG"
+WDBG_MAGIC = 0x47424457          # 小端写出即 "WDBG"（词级 bigram）
+WDTG_MAGIC = 0x47544457          # 小端写出即 "WDTG"（词级 trigram）
 WDBG_VERSION = 1
 FNV_OFFSET = 14695981039346656037
 FNV_PRIME = 1099511628211
@@ -225,23 +236,33 @@ def tokenize_corpus(paths, fmt, vocab, max_word_len, max_chars, seg_cost,
 
 # ---------------------------------------------------------------- 统计与写盘
 
-def count_pairs(seq, counts, vocab_top):
-    """第二遍：只统计高频词之间的词对，控制内存。"""
+def count_pairs(seq, counts, vocab_top, tri_top=0, triples=None):
+    """第二遍：只统计高频词之间的词对，控制内存。
+
+    tri_top > 0 时同时统计三元组（只收前 tri_top 高频词参与的），
+    三元表只给整句 n-best 重排用，所以口径可以比二元更严。
+    """
     nwords = len(counts)
     if nwords == 0:
         return Counter(), 0
     order = sorted(range(nwords), key=lambda i: -counts[i])[:vocab_top]
     allowed = set(order)
+    tri_allowed = set(order[:tri_top]) if tri_top > 0 else allowed
     pairs = Counter()
     total = 0
     prev = -1
+    prev2 = -1
     for cur in seq:
         if cur < 0:
-            prev = -1
+            prev = prev2 = -1
             continue
         if prev >= 0 and prev in allowed and cur in allowed:
             pairs[prev * nwords + cur] += 1
             total += 1
+        if triples is not None and prev2 >= 0 and prev in tri_allowed \
+                and prev2 in tri_allowed and cur in tri_allowed:
+            triples[(prev2 * nwords + prev) * nwords + cur] += 1
+        prev2 = prev
         prev = cur
     return pairs, total
 
@@ -268,6 +289,42 @@ def build_scores(words, counts, pairs, total, min_count, shift):
     return out
 
 
+def build_tri_scores(words, counts, pairs, triples, min_count, shift):
+    """三元组 -> (score, count)，只留 score>0 的搭配。
+
+    打分用条件 PMI，而不是"三词独立"的 PMI：
+
+        pmi   = log10( c_abc * c_b / (c_ab * c_bc) )
+        score = pmi * c_abc / (c_abc + shift)
+
+    条件 PMI 衡量的是：已经看到前一个词时，再多给一个前词，当前词
+    好预测了多少（P(c|a,b) / P(c|b)）。三词独立 PMI 会随词频整体放大，
+    低频组合也能刷出高分；条件 PMI 只认"多出来的那点信息"，
+    正好对应 n-best 重排要区分的「现在|机电|了 vs 现在|几点|了」。
+    """
+    import math
+    nwords = len(counts)
+    out = {}
+    for key, c_abc in triples.items():
+        if c_abc < min_count:
+            continue
+        # key = (prev2 * nwords + prev) * nwords + cur
+        rest, c = divmod(key, nwords)
+        a, b = divmod(rest, nwords)
+        c_b = counts[b]
+        c_ab = pairs.get(a * nwords + b, 0)
+        c_bc = pairs.get(b * nwords + c, 0)
+        if c_b <= 0 or c_ab <= 0 or c_bc <= 0:
+            continue
+        pmi = (math.log10(c_abc) + math.log10(c_b)
+               - math.log10(c_ab) - math.log10(c_bc))
+        score = pmi * (c_abc / (c_abc + shift))
+        if score <= 0.0:
+            continue
+        out[(words[a], words[b], words[c])] = (score, c_abc)
+    return out
+
+
 def write_bin(path, items, max_pairs):
     """items: {(a,b): (score, count)}。按次数裁剪后按 hash 升序写盘。"""
     ranked = sorted(items.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))
@@ -280,6 +337,28 @@ def write_bin(path, items, max_pairs):
     recs.sort(key=lambda r: r[0])
     with open(path, "wb") as f:
         f.write(struct.pack("<III", WDBG_MAGIC, WDBG_VERSION, len(recs)))
+        for h, score in recs:
+            f.write(struct.pack("<Qf", h, score))
+    return len(recs), len(ranked)
+
+
+def write_bin_tri(path, items, max_triples):
+    """items: {(a,b,c): (score, count)}。按次数裁剪后按 hash 升序写盘。
+
+    格式与 word_bigram.bin 同款，只有 magic 不同（WDTG）；hash 与运行时
+    WordBigram::hash_triple 对齐：FNV-1a64(a + '\\x01' + b + '\\x01' + c)。
+    """
+    ranked = sorted(items.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))
+    if max_triples and len(ranked) > max_triples:
+        ranked = ranked[:max_triples]
+    recs = []
+    for (a, b, c), (score, _cnt) in ranked:
+        h = fnv1a64(a.encode("utf-8") + b"\x01" + b.encode("utf-8")
+                    + b"\x01" + c.encode("utf-8"))
+        recs.append((h, score))
+    recs.sort(key=lambda r: r[0])
+    with open(path, "wb") as f:
+        f.write(struct.pack("<III", WDTG_MAGIC, WDBG_VERSION, len(recs)))
         for h, score in recs:
             f.write(struct.pack("<Qf", h, score))
     return len(recs), len(ranked)
@@ -312,8 +391,20 @@ def main():
                     help="PMI 置信度收缩：c/(c+shift)（默认 10）")
     ap.add_argument("--max-pairs", type=int, default=1200000,
                     help="最多保留多少个词对（默认 120 万）")
+    ap.add_argument("--tri-out", default="",
+                    help="三元搭配表输出（word_trigram.bin）；留空则不构建")
+    ap.add_argument("--tri-top", type=int, default=15000,
+                    help="三元组只统计词频前 N 的词（默认 1.5 万，比 bigram 严）")
+    ap.add_argument("--tri-min-count", type=int, default=8,
+                    help="三元组最少共现次数（默认 8，比 bigram 的 20 更松，但次数收缩在打分里做）")
+    ap.add_argument("--tri-shift", type=float, default=10.0,
+                    help="三元条件 PMI 置信度收缩：c/(c+shift)（默认 10）")
+    ap.add_argument("--max-triples", type=int, default=800000,
+                    help="最多保留多少个三元组（默认 80 万）")
     ap.add_argument("--probe", default="中国 人民,中国 人们,的 时候",
                     help="构建后打印这些词对的分数，用逗号分隔")
+    ap.add_argument("--probe-tri", default="现在 几点 了,明天 见 吧,这是 我 的",
+                    help="构建后打印这些三元组的分数（三个词用空格分隔，逗号分隔多条）")
     args = ap.parse_args()
 
     for p in args.corpus:
@@ -332,10 +423,17 @@ def main():
     total_tokens = len(seq) - sum(1 for x in seq if x < 0)
     sys.stdout.write("token %d，不同词 %d\n" % (total_tokens, len(words)))
 
-    sys.stdout.write("第二遍统计词对（前 %d 词）...\n" % args.vocab_top)
-    pairs, total_pairs = count_pairs(seq, counts, args.vocab_top)
+    sys.stdout.write("第二遍统计词对（前 %d 词）%s...\n"
+                     % (args.vocab_top,
+                        " + 三元组（前 %d 词）" % args.tri_top if args.tri_out else ""))
+    triples = Counter() if args.tri_out else None
+    pairs, total_pairs = count_pairs(seq, counts, args.vocab_top,
+                                     args.tri_top if args.tri_out else 0,
+                                     triples)
     sys.stdout.write("不同词对 %d，参与统计的相邻对 %d\n"
                      % (len(pairs), total_pairs))
+    if triples is not None:
+        sys.stdout.write("不同三元组 %d\n" % len(triples))
 
     sys.stdout.write("计算 PMI...\n")
     scores = build_scores(words, counts, pairs, total_pairs,
@@ -363,6 +461,35 @@ def main():
                              % (parts[0], parts[1], hit[0], hit[1]))
         else:
             sys.stdout.write("  抽查 %s|%s 未收录\n" % (parts[0], parts[1]))
+
+    if args.tri_out:
+        sys.stdout.write("计算三元条件 PMI...\n")
+        tri_scores = build_tri_scores(words, counts, pairs, triples,
+                                      args.tri_min_count, args.tri_shift)
+        sys.stdout.write("正搭配三元组 %d\n" % len(tri_scores))
+        nrec_t, kept_t = write_bin_tri(args.tri_out, tri_scores,
+                                       args.max_triples)
+        size_t = os.path.getsize(args.tri_out)
+        sys.stdout.write("已生成: %s（%d 条，%.1f MB）\n"
+                         % (args.tri_out, nrec_t, size_t / 1048576.0))
+        top3 = sorted(tri_scores.items(), key=lambda kv: -kv[1][0])[:10]
+        if top3:
+            sys.stdout.write("最强三元搭配:\n")
+            for (a, b, c), (s, n) in top3:
+                sys.stdout.write("  %s|%s|%s  score=%.2f count=%d\n"
+                                 % (a, b, c, s, n))
+        for item in args.probe_tri.split(","):
+            parts = item.strip().split()
+            if len(parts) != 3:
+                continue
+            hit = tri_scores.get((parts[0], parts[1], parts[2]))
+            if hit:
+                sys.stdout.write("  三元抽查 %s|%s|%s score=%.2f count=%d\n"
+                                 % (parts[0], parts[1], parts[2],
+                                    hit[0], hit[1]))
+            else:
+                sys.stdout.write("  三元抽查 %s|%s|%s 未收录\n"
+                                 % (parts[0], parts[1], parts[2]))
     return 0
 
 

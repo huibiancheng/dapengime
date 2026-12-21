@@ -844,6 +844,25 @@ static void TestSentence(ImeEngine* e) {
         Check(!dt.empty() && First(dt) == "东四同",
               "句尾纠错不误纠 dongsitong（首位=东四同，不是 东四用）", Dump(dt, 6));
     }
+
+    /* n-best 重排（word_bigram.bin + word_trigram.bin）：DP 里的搭配加分必须封顶、
+       只看前一个词；整句解完后再对完整候选句用「未封顶二元 + 三元搭配」重排。
+       下面三条曾经分别错成「现在机电了 / 明天吉安 / 这时我的责任」：
+       词频差只有 0.03 量级，靠三元「现在|几点|了」和词对「明天|见」「这是|我的」翻回来。 */
+    {
+        struct Case { const char* py; const char* want; };
+        const Case reranked[] = {
+            {"xianzaijidianle", "现在几点了"},
+            {"mingtianjian",    "明天见"},
+            {"zheshiwodezeren", "这是我的责任"},
+        };
+        for (const auto& c : reranked) {
+            auto v = Sentence(e, c.py);
+            Check(!v.empty() && std::strcmp(v[0].word, c.want) == 0,
+                  std::string("n-best 重排 ") + c.py + " 首位=" + c.want,
+                  "实际=" + Dump(v, 3));
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1362,8 +1381,13 @@ static void TestContextRank(const std::string& data, const std::string& dir) {
         Eng eng(data, up);
         if (!eng.ok()) { Check(false, "打开上下文测试引擎", ""); return; }
         /* 非法拼音只写 bigram、不写用户词库：
-           我 → 朋游 是目标搭配；朋游 → 我 把 last_word 拉回「我」 */
+           我 → 朋游 是目标搭配；朋游 → 我 把 last_word 拉回「我」。
+           这里学两次：新语料 bigram 里有「我→朋友」这个强搭配（0.65），
+           只学一次的用户搭配（1.2*log10(2)=0.36）压不过它——这正是设计
+           想要的（手滑一次不钉死），所以要让用户搭配胜出就得学两次。 */
         ime_learn(eng.e, "wo", "我", 1.0f);
+        ime_learn(eng.e, "zzz", "朋游", 1.0f);
+        ime_learn(eng.e, "zzzz", "我", 1.0f);
         ime_learn(eng.e, "zzz", "朋游", 1.0f);
         ime_learn(eng.e, "zzzz", "我", 1.0f);
     }
@@ -1480,6 +1504,11 @@ static void TestWordBigram(const std::string& data, const std::string& dir) {
     Check(blob.size() > 12 && blob.compare(0, 4, "WDBG") == 0,
           "word_bigram.bin 存在且文件头为 WDBG",
           blob.empty() ? "文件缺失" : "");
+
+    const std::string tri = ReadAll(data + "/word_trigram.bin");
+    Check(tri.size() > 12 && tri.compare(0, 4, "WDTG") == 0,
+          "word_trigram.bin 存在且文件头为 WDTG",
+          tri.empty() ? "文件缺失" : "");
 
     const std::string ctx = dir + "/word_bigram";
     MAKE_DIR(ctx.c_str());

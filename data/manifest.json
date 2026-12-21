@@ -7,7 +7,8 @@
     "abbrev": "tools/build_abbrev.py",
     "initial": "tools/build_initial.py",
     "bigram": "tools/build_bigram.py",
-    "word_bigram": "tools/build_word_bigram.py"
+    "word_bigram": "tools/build_word_bigram.py",
+    "word_trigram": "tools/build_word_bigram.py"
   },
   "files": {
     "base.fst": {
@@ -35,8 +36,12 @@
       "sha256": "ce8666fc9f78f7a811273262ad40d18a366bc25dd8cd958fdb329cb14e8c35e7"
     },
     "word_bigram.bin": {
-      "size": 814632,
-      "sha256": "3280f342cdc4b298a17be3512bf71283d6a3788ff9bfe56699298f58e49a92b7"
+      "size": 1659900,
+      "sha256": "132d7ddce84e0724e7d044d4223a286df78047830df6b9977389539087c053b3"
+    },
+    "word_trigram.bin": {
+      "size": 1156380,
+      "sha256": "ecdcd65d62d83a8ea509b63d5551f0faa43d4d22d9d03139580061930fab05fd"
     }
   }
 }

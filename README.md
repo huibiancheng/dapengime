@@ -17,7 +17,7 @@
 | **词级读音** | 多音词用它在词里的真实读音，而不是拼单字 | `chongqing` → 重庆（不是 zhongqing） |
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
 | **模糊容错** | 默认生效：整串没有被词完整覆盖时，按编辑距离 1→2→3 找回整词 | `fenghangling` → 凤凰岭（30 µs）、`beijng` → 北京 |
-| **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
+| **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，再用 bigram/trigram 做 n-best 重排，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
 | **声母整句** | 整串只打声母，按词格 + beam 搜索直接解出一句话；全拼正常出词时不会抢占 | `wsm` → 为什么、`jintiantq` → 今天天气、`weishenm` → 为什么 |
 | **表情输入** | 输入 `:` 进入表情检索，拼音/英文关键词匹配，空格上屏；数据来自 CLDR | `:weixiao` → ☺️、`:meigui` → 🌹 |
 
@@ -72,7 +72,8 @@
 | 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
 | 简拼索引 | `abbrev.bin` 17.3 MB，18.1 万键 / 49.5 万候选（含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
-| 词级搭配表 | `word_bigram.bin` 0.8 MB，6.8 万条正 PMI 词对（开源语料统计，补"中国\|人民"这类多字词歧义） |
+| 词级搭配表 | `word_bigram.bin` 1.6 MB，13.8 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基，补"中国\|人民"这类多字词歧义） |
+| 三元搭配表 | `word_trigram.bin` 1.1 MB，9.6 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
@@ -168,7 +169,8 @@ ime/
 │   ├── extend_abbrev.py        # 往已有索引追加 7~10 字长词，不动老权重
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
-│   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin（PMI）
+│   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI）
+│   ├── prep_corpus_text.py     # 把 LCCC / AISHELL / MagicData 口语转写转成一行一段的纯文本
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
@@ -194,7 +196,8 @@ ime/
 │   ├── keys.bin                # key -> 候选表偏移索引（5.5 MB）
 │   ├── candidates.bin          # 候选词表（6.1 MB）
 │   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
-│   └── word_bigram.bin         # 语料统计的词级搭配表（声母整句消歧，0.8 MB）
+│   ├── word_bigram.bin         # 语料统计的词级搭配表（1.6 MB，13.8 万条）
+│   └── word_trigram.bin        # 语料统计的三元搭配表（1.1 MB，9.6 万条，n-best 重排用）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -384,10 +387,10 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 `tools/build_initial.py` 从 `lexicon.txt` 生成），缺文件时自动跳过单字边，
 只保留多字词路径，不影响全拼/简拼。
 
-**为什么没有上句级语言模型**：仓库里只有词频数据（THUOCL + rime-essay），
-没有句子语料。声母整句目前靠"词频 + 段成本"打分，`wsm → 为什么` 这类高频词
-很稳，但 `zgrm` 会在「中国人民 / 中国人们」之间摇摆——同音词只能靠真实语料
-里的搭配概率区分，这一点在 README 里如实标注，不假装有 n-gram。
+**上下文特征只有 bigram + 稀疏三元**：仓库里有四套搭配数据（用户自己学的词对、语料统计的
+正 PMI 词对 13.8 万条、三元条件 PMI 9.6 万条、词库内部字级种子）。词对和字级种子进 DP
+打分（按上限封顶），三元组只给整句 n-best 重排用；没有概率化与 backoff，所以不把它叫作
+统计语言模型。`wsm → 为什么` 这类高频词很稳，未命中就退回纯词频。
 接线方式是"候选合并"：外壳在词组候选为空或前几条全是单字时才调用，正常全拼
 输入不会被整句抢占。
 
@@ -459,7 +462,7 @@ beijng       → 北京 背景 北境 倍镜 贝经 | 被 北 背 倍 …
 判断；编辑距离按 1→2→3 递进，前一级有结果就停：d=1 实测 30 µs，d=2 约 0.1~0.5 ms，
 d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次，是标准 Levenshtein。
 
-### 整句组句（不是统计语言模型）
+### 整句组句（Viterbi + n-best 重排）
 
 `ime_query_phrase` 负责把候选按「从开头起能成词的段」排好——段越长越靠前，`lajixiang`
 给的是 垃圾箱 / 垃圾 / 啦拉喇辣…，剩下的交给用户一段段选。整句组句把这个
@@ -504,19 +507,23 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
   （`DictLogFreq`），查不到（纯自造词）才给中性值，学过的再加 0.2。
   否则用户打字越多，输入法反而越不准：带 406 条用户词时准确率一度从 86% 掉到 67%。
 
-**上下文**分三层，都在 `ContextBonus` 里：
+**上下文**分四层，前三层在 `ContextBonus` 里（进 DP，按上限封顶），第四层只在整句 n-best 重排里用：
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **词级搭配**（`word_bigram.bin`，0.8 MB）：构建期用开源中文语料统计相邻词对的
-   PMI（点互信息），按共现次数收缩后只保留正搭配。运行时 mmap + 二分查找，
-   命中加分、未命中不加不减。它补的是字级种子管不到的地方——`zgrm` 的
-   「中国\|人们」和「中国\|人民」都是合法切分，词频只差 0.54，靠「中国→人民」
-   的语料搭配把后者顶到首位。文件缺失时这一层自动跳过。
+2. **词级搭配**（`word_bigram.bin`，1.6 MB）：构建期用开源中文语料（LCCC 口语对话 +
+   AISHELL 语音转写 + 中文维基）统计相邻词对的 PMI（点互信息），按共现次数收缩后只保留
+   正搭配（13.8 万条）。运行时 mmap + 二分查找，命中加分、未命中不加不减。它补的是
+   字级种子管不到的地方——`zgrm` 的「中国\|人们」和「中国\|人民」都是合法切分，词频只差
+   0.54，靠「中国→人民」的语料搭配把后者顶到首位。文件缺失时这一层自动跳过。
 3. **字级搭配种子**（`bigram_seed.bin`，随词典发布 2.8 MB）：从词库内部相邻字统计——
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。
+4. **三元搭配**（`word_trigram.bin`，1.1 MB，9.6 万条）：相邻三个词的条件 PMI
+   （`log10(c_abc·c_b/(c_ab·c_bc))` = `P(c|a,b)/P(c|b)`），**只给整句 n-best 重排用**。
+   DP 每条边只看得到前一个词，「现在\|几点\|了」这种要看三个词才定的错，只能等整句
+   解完再补分。文件缺失时重排退化成只用二元搭配。
 
 **K-best** 有三处必须做对，否则「另一种断句」根本出不来：
 
@@ -532,31 +539,36 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 另外，**少于 3 个字不算句子**直接不返回：`wukai` 会被解成「舞慨」，插到候选最前
 就把词组路径排好的「五开」挤到后面去了。
 
-实测 21 句日常短句，18 句一次正确（86%），带不带本机用户词库结果一致：
+**n-best 重排**：Viterbi 解完、按文本去重之后，对保留下来的完整候选句再算一遍
+`SentenceContextScore`（`DecodeSentence` 与 `DecodeInitials` 两处都接）：
 
-| 输入 | 输出 | |
+- **词对用未封顶分数**：直接取 `PairContextOf` 的 `.score`，把 DP 里被
+  `kSentWordMax = 2.2` 削掉的那部分放回来（只剩几条完整句子在比，不怕一条高 PMI 带偏）；
+- **三元搭配**：查 `word_trigram.bin`，命中加条件 PMI 分（单条封顶 1.6）；
+- **两项都按平均到每个相邻位置加，不求和**：候选覆盖的输入相同，但切出的词数不同，
+  求和会让「词多 / 边多」本身变成加分项，把段成本先验顶掉。
+
+重排只换最终名次、不改 DP 裁剪，所以不会把好路径选丢；声母整句同样过一遍。权重：
+`kRerankPairW = 0.45`、`kRerankTriW = 0.60`。实测原 21 句里错的三个例子现在都首位正确：
+
+| 输入 | 重排前 | 重排后 |
 |---|---|---|
-| `womenmingtianxiawusandiankaihui` | 我们明天下午三点开会 | ✓ |
-| `wobuzhidaotazaixiangshenme` | 我不知道他在想什么 | ✓ |
-| `zhejianshiwoyidingyaozuodao` | 这件事我一定要做到 | ✓ |
-| `jintianbangnizuodianshenme` | 今天帮你做点什么 | ✓ |
-| `xianzaijidianle` | 现在机电了 | ✗ 应「几点了」 |
-| `mingtianjian` | 明天吉安 | ✗ 应「明天见」 |
-| `zheshiwodezeren` | 这时我的责任（第 2 条是「这是」） | ✗ 应「这是」 |
+| `xianzaijidianle` | 现在机电了 | 现在几点了 ✓（三元 `现在\|几点\|了` 命中） |
+| `mingtianjian` | 明天吉安 | 明天见 ✓（词对 `明天\|见`） |
+| `zheshiwodezeren` | 这时我的责任（第 2 条是「这是」） | 这是我的责任 ✓（词对 `这是\|我的`） |
 
-**三个错是同一个病根：没有统计语言模型。** 现在的上下文只有「用户自己学过的词对」
-和「词库里的字对」，规模比真正的 bigram/trigram 小几个数量级，遇到「几点/机电」
-「见/吉安」这种词频只差 0.03 的同音对就分不开。再往上调是零和的——把单字权重压低，
-「给的按了」会回来；抬高，「明天见」输给「明天吉安」。要真正解决得引入从中文语料
-训练的词级 n-gram（或神经网络 LM），那是另一个工程。
+局限：三元表只收词频前 1.5 万词参与的 9.6 万条（`--tri-min-count 8`），没有 backoff
+和概率归一，也不进 DP——跨多词的长距离歧义、低频词搭配还是覆盖不到。再往上走得继续
+扩语料（尤其口语）或引入本地小模型重排。三条例子的断言在 `test/test_regress.cpp`
+的 `TestSentence` 里，顺手挡住了 「有 bigram 没 trigram 也能过」 的退化。
 
-耗时（`tools/bench_sentence.cpp`，含取候选、DP、回溯）：
+耗时（`tools/bench_sentence.cpp`，含取候选、DP、回溯、重排）：
 
 | 长度 | 例子 | 平均 | 最坏 |
 |---|---|---|---|
-| 短句 2~3 词 | `nizaiganma` | 0.3 ms | 0.5 ms |
-| 中句 4~5 词 | `zheshiwodezeren` | 0.6 ms | 1.0 ms |
-| 长句 8 词 | `womenmingtianxiawusandiankaihui` | 1.9 ms | 3.0 ms |
+| 短句 2~3 词 | `nizaiganma` | 0.47 ms | 1.0 ms |
+| 中句 4~5 词 | `zheshiwodezeren` | 0.72 ms | 1.0 ms |
+| 长句 8 词 | `womenmingtianxiawusandiankaihui` | 1.25 ms | 2.0 ms |
 
 调打分参数时设 `DAPENG_SENT_DEBUG=1`，会打印每条边（区间、词、词频、分数）
 和每条候选路径的总分。
@@ -627,7 +639,7 @@ python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin
 python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引（2~6 字）
 python tools/extend_abbrev.py data/abbrev.bin data/lexicon.txt data/abbrev.bin  # 追加 7~10 字长词
 python tools/build_initial.py data/lexicon.txt data/initial.bin # 首字母单字表（声母整句）
-python tools/build_word_bigram.py --corpus <中文语料> --out data/word_bigram.bin  # 词级搭配
+python tools/build_word_bigram.py --corpus <中文语料> --out data/word_bigram.bin --tri-out data/word_trigram.bin  # 词级搭配
 python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
@@ -638,20 +650,43 @@ python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 `initial.bin` 同样放在候选表同目录，只在声母整句里补"单字母 → 单字"这一跳；
 缺失时声母整句自动降级为多字词路径，不影响全拼和简拼。
 
-`word_bigram.bin` 也放在候选表同目录。仓库里的版本由中文维基语料（CC BY-SA 3.0，
-取自 [pleisto/wikipedia-cn-20230720-filtered](https://huggingface.co/datasets/pleisto/wikipedia-cn-20230720-filtered)）
-前 3000 万字统计得到，只保留 PMI 为正的 6.8 万条词对：
+`word_bigram.bin`（词级 bigram）和 `word_trigram.bin`（三元组，只给 n-best 重排用）
+放在候选表同目录。仓库里的版本由三类语料、共 6000 万汉字统计得到：
+
+| 语料 | 用量 | 许可 | 来源 |
+|---|---|---|---|
+| LCCC base train（微博多轮口语对话） | 2400 万字 | MIT | [silver/lccc](https://hf-mirror.com/datasets/silver/lccc) |
+| AISHELL-1 转写 + AISHELL-3 content | 304 万字 | Apache-2.0 | [AISHELL/AISHELL-1](https://hf-mirror.com/datasets/AISHELL/AISHELL-1)、[AISHELL/AISHELL-3](https://hf-mirror.com/datasets/AISHELL/AISHELL-3) |
+| 中文维基 filtered（前 160 MB JSON 前缀） | 约 3300 万字 | CC-BY-SA 3.0 | [pleisto/wikipedia-cn-20230720-filtered](https://hf-mirror.com/datasets/pleisto/wikipedia-cn-20230720-filtered) |
+
+口语语料先转成一行一段的纯文本，再和维基一起统计（`tools/prep_corpus_text.py`
+负责去分词空格、去拼音、去 `[LAUGHTER]` 这类噪音标签）：
 
 ```bash
-# 只需要前 160 MB 的 JSON 前缀，下载后 build 脚本会自动抽正文字段
-curl -L -r 0-167772159 -o /tmp/wiki_cn.json \
+# 下载（hf-mirror）
+wget -O lccc_base_train.jsonl.gz https://hf-mirror.com/datasets/silver/lccc/resolve/main/lccc_base_train.jsonl.gz
+wget -O aishell1_transcript.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-1/resolve/main/data_aishell/transcript/aishell_transcript_v0.8.txt
+wget -O aishell3_train.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-3/resolve/main/train/content.txt
+wget -O aishell3_test.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-3/resolve/main/test/content.txt
+curl -L -r 0-167772159 -o wiki_cn.json \
   https://hf-mirror.com/datasets/pleisto/wikipedia-cn-20230720-filtered/resolve/main/wikipedia-cn-20230720-filtered.json
-python tools/build_word_bigram.py --corpus /tmp/wiki_cn.json --out data/word_bigram.bin
+
+# 转口语语料（一行一段）
+python3 tools/prep_corpus_text.py --lccc lccc_base_train.jsonl.gz --max-chars 24000000 --out spoken_lccc.txt
+python3 tools/prep_corpus_text.py --aishell1 aishell1_transcript.txt \
+    --aishell3 aishell3_train.txt aishell3_test.txt --out spoken_asr.txt
+
+# 统计 bigram + trigram（6000 万字，约 3 分钟 / 1.8 GB 内存）
+python3 tools/build_word_bigram.py --corpus spoken_lccc.txt spoken_asr.txt wiki_cn.json \
+    --max-chars 60000000 --out data/word_bigram.bin --tri-out data/word_trigram.bin
 ```
 
-也可以 `--corpus` 指向任意 UTF-8 纯文本（`--format text`，一行一段）或 JSONL
-（自动找 `completion`/`text`/`content` 字段），换语料复现。整个统计过程只在构建期
-进行，运行时仍然完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
+口径：bigram 用 PMI（`log10(c_ab·N/(c_a·c_b))`）再按共现次数收缩，只留正搭配
+（13.8 万条，1.6 MB）；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`），只收
+词频前 1.5 万词参与的（9.6 万条，1.1 MB，`--tri-min-count 8`）。也可以 `--corpus`
+指向任意 UTF-8 纯文本（`--format text`，一行一段）或 JSONL（自动找
+`completion`/`text`/`content` 字段），换语料复现。整个统计过程只在构建期进行，
+运行时仍然完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
 
 `emoji.bin` 同理放在候选表同目录，缺失时只是没有表情检索，不影响文字输入。
 
@@ -735,7 +770,7 @@ TSF 外壳已实现：
 | 简拼索引（`abbrev.bin`，18.1 万键） | ✅ 已实现，缺文件自动降级为全拼 |
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
 | 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
-| 整句组句（字母级 DAG + Viterbi） | ✅ 21 句实测 18 句正确（86%）；无统计语言模型，同音对仍会错 |
+| 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
 | 磁盘二进制格式 + mmap | ✅ 格式验证通过 |
