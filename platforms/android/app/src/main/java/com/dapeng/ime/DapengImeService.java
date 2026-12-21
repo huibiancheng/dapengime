@@ -45,12 +45,12 @@ public class DapengImeService extends InputMethodService
             "initial.bin", "emoji.bin"
     };
     private static final String[] OPTIONAL_ASSETS = {
-            "bigram_seed.bin", "word_bigram.bin"
+            "bigram_seed.bin", "word_bigram.bin", "word_trigram.bin"
     };
     /* 词典副本的版本标记。改这里 = 下次启动把 assets 重新解压一遍。
        升级到 .v4：早期版本可能留下被截断/写了一半的词典副本，读错位会产出
        「0js」这种拉丁垃圾抢在候选第一位——重新拷一份干净的。 */
-    private static final String ASSET_VERSION = ".v4";
+    private static final String ASSET_VERSION = ".v5";
     /* 无词候选时要逐字铺开同音字，16 条会截断后面的单字；候选栏可横向滚动 */
     private static final int CANDIDATE_LIMIT = 64;
 

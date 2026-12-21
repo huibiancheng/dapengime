@@ -47,7 +47,7 @@ platforms/ios/
 
    需要简拼（`nh` → 你好）和声母整句（`wsm` → 为什么）时用
    `./prepare_data.sh --full`，会再加 `abbrev.bin`、`initial.bin`、
-   `bigram_seed.bin` 和 `word_bigram.bin`（约 70 MB），真机内存吃紧时请退回默认集。
+   `bigram_seed.bin`、`word_bigram.bin` 和 `word_trigram.bin`（约 70 MB），真机内存吃紧时请退回默认集。
 
 3. 生成工程：
 

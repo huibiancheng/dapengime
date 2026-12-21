@@ -51,6 +51,7 @@ Debian 的 rpm 不认，真正的依赖检查在 `platforms/linux/ibus/build.sh`
 /usr/share/dapengime/initial.bin
 /usr/share/dapengime/bigram_seed.bin
 /usr/share/dapengime/word_bigram.bin
+/usr/share/dapengime/word_trigram.bin
 /usr/share/dapengime/emoji.bin
 ```
 
