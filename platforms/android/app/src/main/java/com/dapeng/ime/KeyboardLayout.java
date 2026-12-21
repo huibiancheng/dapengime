@@ -79,14 +79,37 @@ public class KeyboardLayout extends LinearLayout {
     /** 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
     private static final String[] PUNCT_BOTTOM_CN = {"，", "。"};
     private static final String[] PUNCT_BOTTOM_EN = {",", "."};
+    /* 符号页每行固定 10 个键，键宽才和字母页一致（上一版把 A-L 行撑大的教训）。
+       "/" 放在第二行第三格，"\" 放在第三行末格，中英两套位置对齐；
+       原来的 ￥ 与「‘」让位——￥ 用得少，左单引号有双引号可替代。 */
     private static final String[] SYM_ROW2_CN = {
-            "@", "#", "￥", "%", "&", "*", "（", "）", "-", "+"};
+            "@", "#", "/", "%", "&", "*", "（", "）", "-", "+"};
     private static final String[] SYM_ROW2_EN = {
-            "@", "#", "￥", "%", "&", "*", "(", ")", "-", "+"};
+            "@", "#", "/", "%", "&", "*", "(", ")", "-", "+"};
     private static final String[] SYM_ROW3_CN = {
-            "、", "。", "，", "？", "！", "：", "；", "“", "”", "‘"};
+            "、", "。", "，", "？", "！", "：", "；", "“", "”", "\\"};
     private static final String[] SYM_ROW3_EN = {
-            ",", ".", "?", "!", ":", ";", "\"", "'", "/", "~"};
+            ",", ".", "?", "!", ":", ";", "\"", "'", "\\", "~"};
+    /**
+     * 符号页第 4 行：补齐常用但前三行放不下的符号。
+     * 中文行给书名号/方头括号/省略号/破折号/人民币，英文行给括号族与下划线。
+     */
+    private static final String[] SYM_ROW4_CN = {
+            "《", "》", "【", "】", "…", "—", "￥", "_", "=", "|"};
+    private static final String[] SYM_ROW4_EN = {
+            "{", "}", "[", "]", "<", ">", "|", "_", "=", "$"};
+    /**
+     * 符号页第二屏（符号页左滑进来）：圈号、中文括号、货币、数学与特殊符号。
+     * 与中英模式无关，两边内容一致——到这里找的都是生僻符号。
+     */
+    private static final String[] SYM2_ROW1 = {
+            "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"};
+    private static final String[] SYM2_ROW2 = {
+            "〈", "〉", "〔", "〕", "「", "」", "『", "』", "·", "％"};
+    private static final String[] SYM2_ROW3 = {
+            "€", "£", "¥", "¢", "±", "×", "÷", "≠", "≤", "≥"};
+    private static final String[] SYM2_ROW4 = {
+            "°", "℃", "§", "©", "®", "™", "∞", "≈", "√", "‰"};
 
     private final Listener listener;
     private final float density;
@@ -122,6 +145,8 @@ public class KeyboardLayout extends LinearLayout {
     private static final int PAGE_SYMBOLS = 1;
     private static final int PAGE_NUMBERS = 2;
     private static final int PAGE_T9 = 3;
+    /** 符号页第二屏：在符号页左滑进入，右滑回第一屏 */
+    private static final int PAGE_SYMBOLS2 = 4;
     private int page = PAGE_LETTERS;
     /** 九宫格模式：字母页换成 3×4 的数字键，键上带 ABC/DEF 角标 */
     private boolean t9Mode = false;
@@ -184,6 +209,8 @@ public class KeyboardLayout extends LinearLayout {
             new java.util.LinkedHashMap<>();
     /** 本次手势是否由键盘按键接管（DOWN 命中按键才接管） */
     private boolean capturing;
+    /** 本次手势已判定为左右滑动（符号页翻屏），抬起时不再上屏 */
+    private boolean swiped;
     /** 正在连发的退格指针 id（-1 表示没有） */
     private int repeatPointerId = -1;
 
@@ -276,12 +303,24 @@ public class KeyboardLayout extends LinearLayout {
         letterViews.clear();
         shiftKey = null;
         if (page == PAGE_SYMBOLS) {
+            /* 符号页四行：数字 / ASCII 符号 / 标点 / 补充符号。
+               行高压到 46dp，四行加底行 242dp，与字母页 232dp 只差 10dp，
+               切到符号页时键盘不会明显变高（字母页仍是 58dp） */
             keyArea.addView(buildSymbolRow(new String[]{
-                    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams());
+                    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}), rowParams(46));
             keyArea.addView(buildSymbolRow(chinese ? SYM_ROW2_CN : SYM_ROW2_EN),
-                    rowParams());
+                    rowParams(46));
             keyArea.addView(buildSymbolRow(chinese ? SYM_ROW3_CN : SYM_ROW3_EN),
-                    rowParams());
+                    rowParams(46));
+            keyArea.addView(buildSymbolRow(chinese ? SYM_ROW4_CN : SYM_ROW4_EN),
+                    rowParams(46));
+            keyArea.addView(buildSymbolBottomRow(), rowParams());
+        } else if (page == PAGE_SYMBOLS2) {
+            /* 第二屏不随中英切换：这里是圈号、货币、数学符号 */
+            keyArea.addView(buildSymbolRow(SYM2_ROW1), rowParams(46));
+            keyArea.addView(buildSymbolRow(SYM2_ROW2), rowParams(46));
+            keyArea.addView(buildSymbolRow(SYM2_ROW3), rowParams(46));
+            keyArea.addView(buildSymbolRow(SYM2_ROW4), rowParams(46));
             keyArea.addView(buildSymbolBottomRow(), rowParams());
         } else if (page == PAGE_NUMBERS) {
             /* 大数字键盘：左侧一列运算符，右侧 3×3 数字，底行 符/返回/0/空格/回车 */
@@ -892,6 +931,7 @@ public class KeyboardLayout extends LinearLayout {
     public boolean dispatchTouchEvent(MotionEvent ev) {
         final int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            swiped = false;
             PointerState st = beginPointer(ev, 0);
             if (st == null) {
                 capturing = false;
@@ -912,6 +952,11 @@ public class KeyboardLayout extends LinearLayout {
                     PointerState st = pointers.get(ev.getPointerId(i));
                     if (st == null) continue;
                     final float x = rawX(ev, i), y = rawY(ev, i);
+                    /* 符号页左右滑动翻屏：判定成滑动后键区已重建，本轮手势作废 */
+                    if (!swiped && pointers.size() == 1
+                            && swipedTo(x - st.downRawX, y - st.downRawY)) {
+                        return true;
+                    }
                     View k = hitTest(x, y, px(5));
                     /* 退格只接受直接按下，不能作为滑动的落点：
                        否则快速打字时手指从 n/m 往右偏一点就误删一个字；
@@ -932,12 +977,12 @@ public class KeyboardLayout extends LinearLayout {
                 return true;
             }
             case MotionEvent.ACTION_UP: {
-                endPointer(ev, ev.getActionIndex(), true);
+                endPointer(ev, ev.getActionIndex(), !swiped);
                 capturing = false;
                 return true;
             }
             case MotionEvent.ACTION_POINTER_UP: {
-                endPointer(ev, ev.getActionIndex(), true);
+                endPointer(ev, ev.getActionIndex(), !swiped);
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
@@ -953,6 +998,7 @@ public class KeyboardLayout extends LinearLayout {
                 stopRepeat();
                 repeatPointerId = -1;
                 capturing = false;
+                swiped = false;
                 return true;
             }
             default:
@@ -1025,6 +1071,27 @@ public class KeyboardLayout extends LinearLayout {
         }
         KeyAction a = st.key == null ? null : keyActions.get(st.key);
         if (a != null && a.tap != null) a.tap.run();
+    }
+
+    /**
+     * 符号页左右滑动翻屏：左滑进第二屏（更多符号），右滑回第一屏。
+     * 横向位移超过 36dp 且明显大于纵向才认，避免打字时手指抖动误翻页。
+     * 返回 true 表示已经翻页（键区被重建，本次手势作废）。
+     */
+    private boolean swipedTo(float dx, float dy) {
+        if (page != PAGE_SYMBOLS && page != PAGE_SYMBOLS2) return false;
+        if (Math.abs(dx) < px(36) || Math.abs(dx) < Math.abs(dy) * 1.4f) return false;
+        if (dx < 0 && page == PAGE_SYMBOLS) {
+            swiped = true;
+            showPage(PAGE_SYMBOLS2);
+            return true;
+        }
+        if (dx > 0 && page == PAGE_SYMBOLS2) {
+            swiped = true;
+            showPage(PAGE_SYMBOLS);
+            return true;
+        }
+        return false;
     }
 
     private boolean isRepeatKey(View v) {
@@ -1115,7 +1182,12 @@ public class KeyboardLayout extends LinearLayout {
 
     private LayoutParams rowParams() {
         /* 行高 58dp，键高 52dp（上下各 3dp 间距），四行合计约 232dp */
-        return new LayoutParams(LayoutParams.MATCH_PARENT, px(58));
+        return rowParams(58);
+    }
+
+    /** 自定义行高（符号页行多，压到 46dp 才不会把键盘撑高一大截） */
+    private LayoutParams rowParams(int dp) {
+        return new LayoutParams(LayoutParams.MATCH_PARENT, px(dp));
     }
 
     private GradientDrawable roundRect(int fill, int radius) {
