@@ -45,6 +45,8 @@ echo [4/4] 编译测试程序...
 cl /nologo /EHsc /O2 /I"%INC%" ^
    "%TEST%\test_core.cpp" "%SRC%\ime_fst.cpp" "%SRC%\ime_core.cpp" "%SRC%\ime_session.cpp" ^
    "%SRC%\ime_t9.cpp" "%SRC%\ime_emoji.cpp" "%SRC%\ime_user_trie.cpp" "%SRC%\ime_config.cpp" ^
+   "%SRC%\ime_tables.cpp" "%SRC%\ime_fuzzy.cpp" "%SRC%\ime_sentence.cpp" ^
+   "%SRC%\ime_query.cpp" "%SRC%\ime_query_t9.cpp" ^
    /Fe:"%OUT%\test_core.exe"
 if errorlevel 1 exit /b 1
 

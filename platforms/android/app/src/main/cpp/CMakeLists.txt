@@ -19,6 +19,11 @@ add_library(dapengime_core STATIC
     ${DAPENGIME_REPO_ROOT}/core/src/ime_fst.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_user_trie.cpp
     ${DAPENGIME_REPO_ROOT}/core/src/ime_config.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_tables.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_fuzzy.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_sentence.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_query.cpp
+    ${DAPENGIME_REPO_ROOT}/core/src/ime_query_t9.cpp
 )
 target_include_directories(dapengime_core PUBLIC
     ${DAPENGIME_REPO_ROOT}/core/include

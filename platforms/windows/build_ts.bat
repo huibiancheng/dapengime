@@ -29,6 +29,9 @@ echo [1/5] Compiling TSF DLL...
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" "%ROOT%\core\src\ime_session.cpp" ^
     "%ROOT%\core\src\ime_t9.cpp" "%ROOT%\core\src\ime_emoji.cpp" ^
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
+    "%ROOT%\core\src\ime_tables.cpp" "%ROOT%\core\src\ime_fuzzy.cpp" ^
+    "%ROOT%\core\src\ime_sentence.cpp" "%ROOT%\core\src\ime_query.cpp" ^
+    "%ROOT%\core\src\ime_query_t9.cpp" ^
     tsf_ime.def ^
     -shared -o "%OUT%\ime_tsf.dll" ^
     -static ^

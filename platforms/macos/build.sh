@@ -30,6 +30,11 @@ clang++ -std=c++17 -O2 -fobjc-arc \
     "$ROOT/core/src/ime_emoji.cpp" \
     "$ROOT/core/src/ime_user_trie.cpp" \
     "$ROOT/core/src/ime_config.cpp" \
+    "$ROOT/core/src/ime_tables.cpp" \
+    "$ROOT/core/src/ime_fuzzy.cpp" \
+    "$ROOT/core/src/ime_sentence.cpp" \
+    "$ROOT/core/src/ime_query.cpp" \
+    "$ROOT/core/src/ime_query_t9.cpp" \
     -framework Cocoa \
     -framework InputMethodKit \
     -o "$APP/Contents/MacOS/DapengIME"

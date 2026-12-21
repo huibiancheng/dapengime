@@ -48,6 +48,11 @@ echo "[build] 编译 ibus-engine-dapeng ($VERSION) ..."
     "$CORE/src/ime_fst.cpp" \
     "$CORE/src/ime_user_trie.cpp" \
     "$CORE/src/ime_config.cpp" \
+    "$CORE/src/ime_tables.cpp" \
+    "$CORE/src/ime_fuzzy.cpp" \
+    "$CORE/src/ime_sentence.cpp" \
+    "$CORE/src/ime_query.cpp" \
+    "$CORE/src/ime_query_t9.cpp" \
     $LIBS_STR \
     -o "$BUILD/ibus-engine-dapeng"
 

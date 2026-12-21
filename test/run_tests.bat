@@ -33,6 +33,9 @@ echo [1/2] Building test_regress.exe ...
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" "%ROOT%\core\src\ime_session.cpp" ^
     "%ROOT%\core\src\ime_t9.cpp" "%ROOT%\core\src\ime_emoji.cpp" ^
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
+    "%ROOT%\core\src\ime_tables.cpp" "%ROOT%\core\src\ime_fuzzy.cpp" ^
+    "%ROOT%\core\src\ime_sentence.cpp" "%ROOT%\core\src\ime_query.cpp" ^
+    "%ROOT%\core\src\ime_query_t9.cpp" ^
     -o "%OUT%\test_regress.exe" -static ^
     -lole32 -luser32 -ladvapi32
 if errorlevel 1 exit /b 1
