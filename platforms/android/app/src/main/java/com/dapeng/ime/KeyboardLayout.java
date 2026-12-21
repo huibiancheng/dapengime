@@ -69,6 +69,12 @@ public class KeyboardLayout extends LinearLayout {
     /** Z-M 行键帽上的符号角标（长按输入） */
     private static final String[] ROW3_HINTS = {
             "`", "/", "-", "=", ":", ";", "?"};
+    /**
+     * A-L 行左右各留的空位权重。
+     * 这一行只有 9 个字母，若按 9 等分，键会比上下两行明显宽；
+     * 留出 0.5+0.5 后整行仍是 10 格，键宽与 Q-P 行完全一致，和百度输入法一致。
+     */
+    private static final float ROW2_SIDE = 0.5f;
 
     /** 标点跟随中英模式：英文模式必须是 ASCII，否则英文输入会打出全角逗号 */
     private static final String[] PUNCT_BOTTOM_CN = {"，", "。"};
@@ -292,9 +298,11 @@ public class KeyboardLayout extends LinearLayout {
             keyArea.addView(buildT9Row(7, 8, 9), rowParams());
             keyArea.addView(buildT9BottomRow(), rowParams());
         } else {
-            /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行 */
-            keyArea.addView(buildLetterRow(ROW1, ROW1_HINTS), rowParams());
-            keyArea.addView(buildLetterRow(ROW2, ROW2_HINTS), rowParams());
+            /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行。
+               A-L 行只有 9 个键，左右各留半格空位，键宽才和上下两行一致，
+               否则这一行会把键撑大、看着比上下行胖一圈 */
+            keyArea.addView(buildLetterRow(ROW1, ROW1_HINTS, 0f), rowParams());
+            keyArea.addView(buildLetterRow(ROW2, ROW2_HINTS, ROW2_SIDE), rowParams());
             keyArea.addView(buildLetterRowZxc(), rowParams());
             keyArea.addView(buildBottomRow(), rowParams());
             setShiftState(shiftOneShot, caps);
@@ -486,10 +494,12 @@ public class KeyboardLayout extends LinearLayout {
         return tv;
     }
 
-    /** 字母行：键帽左上角带数字/符号角标，长按输入角标 */
-    private LinearLayout buildLetterRow(String[] keys, String[] hints) {
+    /** 字母行：键帽左上角带数字/符号角标，长按输入角标。
+        sideWeight > 0 时左右各留这么多权重的空位（A-L 行留 0.5，凑满 10 格） */
+    private LinearLayout buildLetterRow(String[] keys, String[] hints, float sideWeight) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
+        if (sideWeight > 0f) row.addView(makeSpacer(sideWeight));
         for (int i = 0; i < keys.length; ++i) {
             final char c = keys[i].charAt(0);
             final String hint = hints[i];
@@ -499,14 +509,22 @@ public class KeyboardLayout extends LinearLayout {
             letterViews.add(main);
             row.addView(wrapWithHint(main, hint, 1f));
         }
+        if (sideWeight > 0f) row.addView(makeSpacer(sideWeight));
         return row;
     }
 
-    /** 第三行：Shift(1.5) + zxcvbnm(7) + 退格(1.5) = 10 */
+    /** 透明占位：只吃宽度，不响应触摸（点在空位上什么都不发生，和百度一致） */
+    private View makeSpacer(float weight) {
+        View v = new View(getContext());
+        v.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, weight));
+        return v;
+    }
+
+    /** 第三行：Shift(1.5) + zxcvbnm(7) + 退格(1.5) = 10，键宽和另外两行一致 */
     private LinearLayout buildLetterRowZxc() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        shiftKey = makeFuncKey("⇧", 1.2f, listener::onShift);
+        shiftKey = makeFuncKey("⇧", 1.5f, listener::onShift);
         bindKey(shiftKey, listener::onShift, listener::onShiftLong);
         row.addView(shiftKey);
         for (int i = 0; i < ROW3.length; ++i) {
@@ -518,7 +536,7 @@ public class KeyboardLayout extends LinearLayout {
             letterViews.add(main);
             row.addView(wrapWithHint(main, hint, 1f));
         }
-        row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
+        row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         return row;
     }
 
