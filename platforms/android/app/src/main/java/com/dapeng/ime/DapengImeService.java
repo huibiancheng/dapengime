@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -84,6 +85,20 @@ public class DapengImeService extends InputMethodService
     };
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    /* 候选查询专用后台线程：串行查询，主线程只更新 preedit 与显示 */
+    private HandlerThread queryThread;
+    private Handler queryHandler;
+    /** 查询代号：主线程每次状态变化 ++；后端任务只在仍是最新代号时才执行/回填 */
+    private int querySeq = 0;
+    /** 最新一次请求的代号（后台线程可读） */
+    private volatile int latestQuerySeq = 0;
+    /** 已经应用到界面与 core 会话候选表的代号；与 latestQuerySeq 相等表示候选新鲜 */
+    private int appliedSeq = -1;
+    /** 主线程在选词/空格前等待后台结果的同步槽 */
+    private final Object queryResultLock = new Object();
+    private int doneSeq = -1;
+    private List<ImeEngine.Candidate> doneResult;
+
     private KeyboardLayout keyboard;
     /** 输入法逻辑全在 core 会话里；本类只做系统事件与显示 */
     private ImeSession session;
@@ -131,6 +146,11 @@ public class DapengImeService extends InputMethodService
                         if (buffer.length() == 0) refresh();
                     }));
         }
+        /* 候选查询线程先起好：onCreate 之后随时可能有按键进来 */
+        HandlerThread qt = new HandlerThread("dapeng-query");
+        qt.start();
+        queryThread = qt;
+        queryHandler = new Handler(qt.getLooper());
         new Thread(this::initEngine, "ime-init").start();
         voice = new VoiceInput(this);
         /* 语音模型改为首次长按时才加载：避免模型初始化异常时连累键盘弹出 */
@@ -170,6 +190,7 @@ public class DapengImeService extends InputMethodService
         super.onFinishInput();
         if (keyboard != null) keyboard.cancelTouches();
         cancelVoice();
+        cancelPendingQuery();
         buffer.setLength(0);
         composingCursor = 0;
         candidates = Collections.emptyList();
@@ -263,6 +284,11 @@ public class DapengImeService extends InputMethodService
         destroyed = true;
         sInstance = null;
         cancelVoice();
+        cancelPendingQuery();
+        HandlerThread qt = queryThread;
+        queryThread = null;
+        queryHandler = null;
+        if (qt != null) qt.quit();
         if (voice != null) voice.release();
         ImeEngine e = engine;
         engine = null;
@@ -283,6 +309,7 @@ public class DapengImeService extends InputMethodService
     /** 关掉旧引擎并重建。词库文件已被设置页删除，重建后就是空词库。 */
     private void reloadEngine() {
         cancelVoice();
+        cancelPendingQuery();   /* 旧引擎上的在途查询作废，结果不能再回填 */
         ImeEngine e = engine;
         engine = null;
         if (e != null) e.close();
@@ -486,6 +513,8 @@ public class DapengImeService extends InputMethodService
     @Override
     public void onSpace() {
         if (buffer.length() > 0) {
+            if (session == null) return;
+            ensureCandidatesFresh();
             if (!candidates.isEmpty()) commitCandidate(0);
             else commitRaw();
             return;
@@ -741,6 +770,8 @@ public class DapengImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
 
         if (buffer.length() == 0) {
+            /* 缓冲清空：作废在途/排队的查询，候选栏交回剪贴板 */
+            cancelPendingQuery();
             composingCursor = 0;
             composingStartAbs = -1;
             /* composition 结束（整段上屏/被清空）：逐次上屏的前缀计数作废 */
@@ -755,35 +786,147 @@ public class DapengImeService extends InputMethodService
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
             }
-        } else {
-            if (composingCursor > buffer.length()) composingCursor = buffer.length();
-            if (composingCursor < 0) composingCursor = 0;
-            if (ic != null) {
-                /* setComposingText 只能把光标放到 composing 末尾（newCursorPosition=1），
-                   光标在中间时再单独 setSelection 放回去 */
-                ic.setComposingText(buffer.toString(), 1);
-                restoreComposingCursor(ic);
+            if (keyboard != null && !voiceListening) {
+                keyboard.setComposing((engine == null) ? "词库初始化中…"
+                        : (chineseMode ? "" : "EN"));
+                keyboard.setCandidates(candidates, !pendingClip.isEmpty());
             }
-            /* 查询/排序/过滤全在 core；服务层只拿结果显示 */
-            candidates = session == null
-                    ? Collections.emptyList()
-                    : session.query(CANDIDATE_LIMIT);
+            return;
         }
 
-        if (keyboard != null) {
-            /* 录音中候选栏归语音状态所有，别被引擎初始化/刷新覆盖 */
-            if (voiceListening) return;
-            String status;
-            if (buffer.length() > 0) {
-                status = buffer.toString();
-            } else {
-                status = (engine == null) ? "词库初始化中…"
-                        : (chineseMode ? "" : "EN");
-            }
-            keyboard.setComposing(status);
-            keyboard.setCandidates(candidates,
-                    buffer.length() == 0 && !pendingClip.isEmpty());
+        if (composingCursor > buffer.length()) composingCursor = buffer.length();
+        if (composingCursor < 0) composingCursor = 0;
+        if (ic != null) {
+            /* setComposingText 只能把光标放到 composing 末尾（newCursorPosition=1），
+               光标在中间时再单独 setSelection 放回去 */
+            ic.setComposingText(buffer.toString(), 1);
+            restoreComposingCursor(ic);
         }
+        /* 查询挪到后台串行线程：主线程只更新 preedit，候选由查询结果回填；
+           新的一次输入会让队列里还没开始的旧查询直接取消 */
+        requestQuery();
+        if (keyboard != null && !voiceListening) {
+            /* 候选先保留上一批，等后台结果回填，避免每按一键都闪空/重置候选栏 */
+            keyboard.setComposing(buffer.toString());
+        }
+    }
+
+    /**
+     * 提交一次后台查询（串行）。
+     * 每次输入都递增代号并清掉队列里尚未开始的旧查询；后台任务开始前、
+     * 写回结果前都核对代号，只要期间又有新输入就丢弃，保证只有最新输入出结果。
+     */
+    private void requestQuery() {
+        ImeSession s = session;
+        if (s == null || buffer.length() == 0) {
+            cancelPendingQuery();
+            return;
+        }
+        final int seq = ++querySeq;
+        latestQuerySeq = seq;
+        final String pinyin = buffer.toString();
+        final int mode = s.mode();
+        final Handler h = queryHandler;
+        if (h == null) return;   /* 线程已回收；选词时 ensureCandidatesFresh 会主线程兜底 */
+        h.removeCallbacksAndMessages(null);
+        h.post(() -> runQuery(seq, s, pinyin, mode));
+    }
+
+    /** 作废当前所有查询（排队中的清掉，在途的结果回来也会被代号挡掉） */
+    private void cancelPendingQuery() {
+        querySeq++;
+        latestQuerySeq = querySeq;
+        appliedSeq = -1;
+        Handler h = queryHandler;
+        if (h != null) h.removeCallbacksAndMessages(null);
+        synchronized (queryResultLock) {
+            doneSeq = -1;
+            doneResult = null;
+            queryResultLock.notifyAll();
+        }
+    }
+
+    /** 后台线程：串行执行快照查询（不持有会话锁，主线程可继续收键） */
+    private void runQuery(int seq, ImeSession s, String pinyin, int mode) {
+        if (destroyed || seq != latestQuerySeq) {
+            synchronized (queryResultLock) { queryResultLock.notifyAll(); }
+            return;
+        }
+        List<ImeEngine.Candidate> computed;
+        try {
+            computed = s.querySnapshot(pinyin, mode, CANDIDATE_LIMIT);
+        } catch (Throwable t) {
+            /* 查询线程不能因一次异常死掉：当作空结果，主线程选词时有兜底 */
+            computed = Collections.emptyList();
+        }
+        final List<ImeEngine.Candidate> res = computed;
+        synchronized (queryResultLock) {
+            if (seq == latestQuerySeq) {
+                doneSeq = seq;
+                doneResult = res;
+            }
+            queryResultLock.notifyAll();
+        }
+        mainHandler.post(() -> deliverQueryResult(seq, res));
+    }
+
+    /** 主线程：回填后台结果（代号过期 = 期间有新输入，直接丢弃） */
+    private void deliverQueryResult(int seq, List<ImeEngine.Candidate> res) {
+        if (destroyed || seq != latestQuerySeq) return;
+        if (appliedSeq == seq) return;   /* ensureCandidatesFresh 已经应用过 */
+        if (buffer.length() == 0) return;
+        applyCandidates(seq, res);
+    }
+
+    /** 主线程：把候选表同时装进 core 会话（select 用）和候选栏 */
+    private void applyCandidates(int seq, List<ImeEngine.Candidate> res) {
+        ImeSession s = session;
+        List<ImeEngine.Candidate> list = res == null ? Collections.emptyList() : res;
+        if (s != null) s.setCandidates(list);
+        candidates = list;
+        appliedSeq = seq;
+        if (keyboard != null && !voiceListening) {
+            keyboard.setCandidates(candidates, false);
+        }
+    }
+
+    /**
+     * 确保界面候选与 core 会话候选表对应当前缓冲。
+     * 正常打字时后台已经算完直接返回；只有选词/空格来得比后台快时才在这里
+     * 等最新结果（最多 150ms），仍等不到就主线程同步兜底一次。
+     * 只在离散动作（空格、点候选）里调用，不参与逐键路径。
+     */
+    private void ensureCandidatesFresh() {
+        if (session == null || buffer.length() == 0) return;
+        if (appliedSeq == latestQuerySeq) return;
+        /* 队列里只剩下最新那次请求（更早的已被下一次输入清掉），这里只等它 */
+        int seq = latestQuerySeq;
+        List<ImeEngine.Candidate> res = null;
+        final long deadline = SystemClock.uptimeMillis() + 150;
+        synchronized (queryResultLock) {
+            while (doneSeq != seq) {
+                long left = deadline - SystemClock.uptimeMillis();
+                if (left <= 0) break;
+                try {
+                    queryResultLock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (doneSeq == seq) res = doneResult;
+        }
+        if (res == null) {
+            /* 后台还没轮到或超时：主线程按当前状态同步查一次（会等当前查询收尾） */
+            seq = ++querySeq;
+            latestQuerySeq = seq;
+            synchronized (queryResultLock) {
+                doneSeq = -1;
+                doneResult = null;
+            }
+            res = session.querySnapshot(buffer.toString(), session.mode(), CANDIDATE_LIMIT);
+        }
+        applyCandidates(seq, res);
     }
 
     /**
@@ -806,26 +949,11 @@ public class DapengImeService extends InputMethodService
         ic.setSelection(pos, pos);
     }
 
-    /** 统一入口：合并顺序由 core 决定，外壳不再各写一套策略 */
-    private static List<ImeEngine.Candidate> queryAll(ImeEngine e, String q) {
-        return e.queryUnified(q, CANDIDATE_LIMIT);
-    }
-
-    private static boolean isLetters(String s) {
-        if (s.isEmpty()) return false;
-        for (int i = 0; i < s.length(); ++i) {
-            char c = s.charAt(i);
-            if (c < 'a' || c > 'z') return false;
-        }
-        return true;
-    }
-
     private void commitCandidate(int index) {
-        if (index < 0 || index >= candidates.size()) return;
-        ImeEngine.Candidate cand = candidates.get(index);
-
         /* 空缓冲时候选栏里的唯一内容就是剪贴板：直接整段粘贴 */
         if (buffer.length() == 0) {
+            if (index < 0 || index >= candidates.size()) return;
+            ImeEngine.Candidate cand = candidates.get(index);
             if (!pendingClip.isEmpty() && cand.word.equals(clipLabel(pendingClip))) {
                 pasteClip();
             }
@@ -834,6 +962,10 @@ public class DapengImeService extends InputMethodService
 
         /* 学词判定、成词链、缓冲推进全部在 core 会话里完成 */
         if (session == null) return;
+        /* 点候选可能比后台查询快：先保证候选表对应最新缓冲，再按索引取词 */
+        ensureCandidatesFresh();
+        if (index < 0 || index >= candidates.size()) return;
+        ImeEngine.Candidate cand = candidates.get(index);
         final String selectedWord = cand.word;
         session.setCursor(composingCursor);
         ImeSession.Result r = session.select(index);

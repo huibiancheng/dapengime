@@ -63,6 +63,61 @@ void CopyText(char* dst, size_t cap, const std::string& s) {
     dst[n] = '\0';
 }
 
+/* 唯一一份候选计算逻辑：只看 (eng, raw_pinyin, mode)，不碰会话状态。
+   ime_session_query（同步）与 ime_session_query_state（后台快照）共用，
+   两条路径的排序/过滤/兜底必须完全一致。 */
+int QueryCandidates(ImeEngine* eng, const std::string& raw_pinyin, int mode,
+                    int max, ImeCandidate* out) {
+    if (!eng || !out || max <= 0 || raw_pinyin.empty()) return 0;
+    const std::string q = LowerAscii(raw_pinyin);
+    int n = 0;
+    ImeCandidate buf[256];
+    const int cap = std::min(max, 256);
+
+    if (mode == IME_SESSION_EMOJI) {
+        n = ime_query_emoji(eng, q.c_str(), cap, buf);
+        /* 表情只上屏不学词：负标记让选词路径跳过学习 */
+        for (int i = 0; i < n; ++i) {
+            buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
+        }
+    } else if (mode == IME_SESSION_FUZZY) {
+        n = ime_query(eng, q.c_str(), IME_QUERY_FUZZY, 3, cap, buf);
+        /* 模糊命中不是这个词的真拼音：负标记，上屏吃整串但不学 */
+        for (int i = 0; i < n; ++i) {
+            buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
+        }
+    } else if (mode == IME_SESSION_CHAR) {
+        char syl[32][32];
+        const int sn = ime_split_syllables(q.c_str(), syl, 32);
+        const char* first = sn > 0 ? syl[0] : q.c_str();
+        n = ime_query(eng, first, IME_QUERY_EXACT, 0, cap, buf);
+        int m = 0;
+        for (int i = 0; i < n; ++i) {
+            if (Utf8Chars(buf[i].word) != 1) continue;
+            buf[i].pinyin_len = static_cast<int>(std::strlen(first));
+            buf[m++] = buf[i];
+        }
+        n = m;
+    } else if (ime::T9IsDigitString(q.c_str())) {
+        /* 九宫格：缓冲全是 2..9 的数字，说明用户在按九宫格键盘。
+           这里不区分模式，全键盘收到数字串也走同一条路，外壳不用管。 */
+        n = ime_query_t9(eng, q.c_str(), cap, buf);
+        if (n < 0) n = 0;
+    } else {
+        n = ime_query_unified(eng, q.c_str(), cap, buf);
+        if (n < 0) n = 0;
+        if (n == 0 && q.size() >= 3) {
+            n = ime_query(eng, q.c_str(), IME_QUERY_FUZZY, 3, cap, buf);
+            for (int i = 0; i < n; ++i) {
+                buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
+            }
+        }
+    }
+    if (n > cap) n = cap;
+    for (int i = 0; i < n; ++i) out[i] = buf[i];
+    return n;
+}
+
 }  // namespace
 
 struct ImeSession {
@@ -205,53 +260,33 @@ IME_API int ime_session_query(ImeSession* s, ImeCandidate* out, int max) {
         if (s) s->cands.clear();
         return 0;
     }
-    const std::string q = LowerAscii(s->pinyin);
-    int n = 0;
-    ImeCandidate buf[256];
-    const int cap = std::min(max, 256);
-
-    if (s->mode == IME_SESSION_EMOJI) {
-        n = ime_query_emoji(s->eng, q.c_str(), cap, buf);
-        /* 表情只上屏不学词：负标记让选词路径跳过学习 */
-        for (int i = 0; i < n; ++i) {
-            buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
-        }
-    } else if (s->mode == IME_SESSION_FUZZY) {
-        n = ime_query(s->eng, q.c_str(), IME_QUERY_FUZZY, 3, cap, buf);
-        /* 模糊命中不是这个词的真拼音：负标记，上屏吃整串但不学 */
-        for (int i = 0; i < n; ++i) {
-            buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
-        }
-    } else if (s->mode == IME_SESSION_CHAR) {
-        char syl[32][32];
-        const int sn = ime_split_syllables(q.c_str(), syl, 32);
-        const char* first = sn > 0 ? syl[0] : q.c_str();
-        n = ime_query(s->eng, first, IME_QUERY_EXACT, 0, cap, buf);
-        int m = 0;
-        for (int i = 0; i < n; ++i) {
-            if (Utf8Chars(buf[i].word) != 1) continue;
-            buf[i].pinyin_len = static_cast<int>(std::strlen(first));
-            buf[m++] = buf[i];
-        }
-        n = m;
-    } else if (ime::T9IsDigitString(q.c_str())) {
-        /* 九宫格：缓冲全是 2..9 的数字，说明用户在按九宫格键盘。
-           这里不区分模式，全键盘收到数字串也走同一条路，外壳不用管。 */
-        n = ime_query_t9(s->eng, q.c_str(), cap, buf);
-        if (n < 0) n = 0;
-    } else {
-        n = ime_query_unified(s->eng, q.c_str(), cap, buf);
-        if (n < 0) n = 0;
-        if (n == 0 && q.size() >= 3) {
-            n = ime_query(s->eng, q.c_str(), IME_QUERY_FUZZY, 3, cap, buf);
-            for (int i = 0; i < n; ++i) {
-                buf[i].pinyin_len = -static_cast<int>(NoApos(q).size());
-            }
-        }
-    }
-    s->cands.assign(buf, buf + n);
-    std::copy(s->cands.begin(), s->cands.end(), out);
+    const int n = QueryCandidates(s->eng, s->pinyin, s->mode, max, out);
+    s->cands.assign(out, out + n);
     return n;
+}
+
+IME_API int ime_session_query_state(ImeEngine* eng, const char* pinyin,
+                                    int mode, int max_results,
+                                    ImeCandidate* out) {
+    if (!eng || !pinyin || !out || max_results <= 0) return 0;
+    const std::string py(pinyin);
+    if (py.empty()) return 0;
+    if (mode != IME_SESSION_CHAR && mode != IME_SESSION_FUZZY &&
+        mode != IME_SESSION_EMOJI) {
+        mode = IME_SESSION_NORMAL;
+    }
+    return QueryCandidates(eng, py, mode, max_results, out);
+}
+
+IME_API void ime_session_set_candidates(ImeSession* s,
+                                        const ImeCandidate* cands, int n) {
+    if (!s) return;
+    if (!cands || n <= 0) {
+        s->cands.clear();
+        return;
+    }
+    if (n > 256) n = 256;
+    s->cands.assign(cands, cands + n);
 }
 
 /* ------------------------------------------------------------------ */

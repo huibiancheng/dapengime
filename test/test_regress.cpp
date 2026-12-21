@@ -1874,6 +1874,81 @@ static void TestSessionDecision(const std::string& data,
     ime_session_close(s);
 }
 
+/* 后台快照查询（Android 异步线程用）：ime_session_query_state 与同步
+   ime_session_query 结果必须一致，且不能修改会话状态；set_candidates
+   装回会话后 select(index) 行为与同步路径一致。 */
+static void TestSessionAsyncQuery(const std::string& data,
+                                  const std::string& dir) {
+    Section("会话快照查询与候选安装（后台线程接口）");
+
+    const std::string ctx = dir + "/session_async";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开快照查询测试引擎", ""); return; }
+
+    ImeSession* s = ime_session_create(eng.e);
+    ImeCandidate a[64];
+    ImeCandidate b[64];
+
+    struct Case { const char* py; int mode; };
+    const Case cases[] = {
+        {"zhongguo", IME_SESSION_NORMAL},
+        {"zh", IME_SESSION_NORMAL},
+        {"nihao", IME_SESSION_NORMAL},
+        {"zhong", IME_SESSION_CHAR},
+        {"zongguo", IME_SESSION_FUZZY},
+        {"7426", IME_SESSION_NORMAL},
+    };
+    for (const auto& c : cases) {
+        ime_session_reset(s);
+        ime_session_insert(s, c.py);
+        ime_session_set_mode(s, c.mode);
+        const int na = ime_session_query(s, a, 64);
+        const int nb = ime_session_query_state(eng.e, c.py, c.mode, 64, b);
+        bool same = (na == nb);
+        for (int i = 0; same && i < na; ++i) {
+            if (std::string(a[i].word) != std::string(b[i].word) ||
+                a[i].pinyin_len != b[i].pinyin_len) {
+                same = false;
+            }
+        }
+        Check(same, std::string("快照查询与同步查询一致：") + c.py,
+              std::string("sync=") + (na > 0 ? a[0].word : "(空)") +
+              " state=" + (nb > 0 ? b[0].word : "(空)"));
+        Check(std::string(ime_session_pinyin(s)) == c.py,
+              "快照查询不修改会话拼音", ime_session_pinyin(s));
+    }
+
+    /* 快照查询不覆盖会话里已经装好的候选表 */
+    ime_session_reset(s);
+    ime_session_insert(s, "nihao");
+    const int n1 = ime_session_query(s, a, 64);
+    const std::string firstSync = n1 > 0 ? a[0].word : "";
+    ime_session_query_state(eng.e, "zhongguo", IME_SESSION_NORMAL, 64, b);
+    ImeSessionResult r;
+    Check(ime_session_select(s, 0, &r) != 0 && std::string(r.text) == firstSync,
+          "快照查询不覆盖会话已装好的候选表", r.text);
+
+    /* set_candidates 装回后 select(index) 与同步路径一致 */
+    ime_session_reset(s);
+    ime_session_insert(s, "zhongguo");
+    ime_session_set_candidates(s, nullptr, 0);
+    Check(ime_session_select(s, 0, &r) == 0, "候选表清空后 select 无效", "");
+
+    const int n = ime_session_query_state(eng.e, "zhongguo", IME_SESSION_NORMAL, 64, b);
+    Check(n > 0, "快照查询 zhongguo 有结果", "");
+    const std::string top = n > 0 ? b[0].word : "";
+    ime_session_set_candidates(s, b, n);
+    Check(ime_session_select(s, 0, &r) != 0 && std::string(r.text) == top,
+          "set_candidates 后 select(0) 与快照首位一致", r.text);
+
+    ime_session_close(s);
+}
+
 /* 候选脏数据闸门：词典副本被截断/读错位、或者历史脏条目，会产出「0js」
    「#js」这类跟拼音完全无关的拉丁串，权重还可能很大，直接抢到候选第一位
    （用户反馈：打 dongsitong 首位是 0js，董思佟被挤到第二）。统一查询出口
@@ -1997,6 +2072,7 @@ int main(int argc, char** argv) {
     TestAbbrevSentenceLearn(data, user_dir);
     TestCumulativeNameLearn(data, user_dir);
     TestSessionDecision(data, user_dir);
+    TestSessionAsyncQuery(data, user_dir);
     TestNoiseGate(data, user_dir);
 
     {

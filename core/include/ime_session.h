@@ -74,6 +74,22 @@ IME_API int         ime_session_has_undo(const ImeSession* s);
 /* 候选查询：排序、过滤、去重全部在 core 内完成 */
 IME_API int ime_session_query(ImeSession* s, ImeCandidate* out, int max);
 
+/*
+ * 快照查询（纯函数）：只依赖引擎与传入的 (pinyin, mode)，
+ * 不读写任何 ImeSession 状态，可与主线程上的 insert/backspace 并发调用。
+ * 平台外壳把它放到后台串行线程：主线程每次输入保存一份拼音快照，
+ * 查询结果回来后再用 ime_session_set_candidates 装回会话。
+ * 注意：与 ime_learn / ime_close 等会改引擎的调用仍需调用方自行互斥。
+ */
+IME_API int ime_session_query_state(ImeEngine* eng, const char* pinyin,
+                                    int mode, int max_results,
+                                    ImeCandidate* out);
+
+/* 安装候选表：把后台快照查询的结果交给会话，随后的 select(index) 使用它。
+ * 调用方需保证这份结果与当前会话拼音/模式一致（例如代次校验通过）。 */
+IME_API void ime_session_set_candidates(ImeSession* s,
+                                        const ImeCandidate* cands, int n);
+
 /* 选词提交：学词、成词链、剩余拼音更新都在 core 内完成 */
 IME_API int ime_session_select(ImeSession* s, int index, ImeSessionResult* out);
 

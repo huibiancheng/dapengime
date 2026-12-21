@@ -701,6 +701,23 @@ g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
 ./build/bench_session data 5
 ```
 
+### Android 外壳：查询放到后台串行线程
+
+`session.query` 不再跑在主线程：`DapengImeService` 用一个 `HandlerThread`
+串行执行候选查询，主线程只负责收键、更新 preedit 和显示。
+
+- **快照查询**：`ImeSession.querySnapshot(pinyin, mode, max)` 走核心的
+  `ime_session_query_state()`——只看 `(engine, pinyin, mode)`，不读写会话状态，
+  后台线程查的时候主线程还能继续 `insert` / `backspace` / `reset`，不会互相等。
+  查询只和引擎的 `learn` / `close` 共用一把锁（`ImeEngine` 监视器）。
+- **新输入取消旧查询**：主线程每改一次状态就递增 `querySeq` 并
+  `removeCallbacksAndMessages` 清掉队列里没开始的旧任务；后台任务开始前、
+  写完结果后都核对代号，不是最新就丢弃；结果回到主线程还要再对一次代号，
+  过期直接扔掉，只把最新输入的候选装回会话（`ime_session_set_candidates`）。
+- **候选不闪空**：新输入后先保留上一批候选显示，等后台结果回来再替换；
+  空格 / 点候选这类离散动作如果来得比后台快，`ensureCandidatesFresh()` 会在
+  最新结果上等最多 150 ms，等不到再主线程同步兜底一次，保证不会提交错词。
+
 ## 权重覆盖规则
 
 - 默认权重来自词库词频（已 log 压缩）。
@@ -823,7 +840,7 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 389 条）：
+声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 405 条）：
 
 ```bash
 test/run_tests.bat          # Windows：编译到 build/ 后直接跑
@@ -898,7 +915,7 @@ TSF 外壳已实现：
 | 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
-| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，389 条回归全过 |
+| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，405 条回归全过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |

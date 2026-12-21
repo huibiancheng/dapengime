@@ -61,10 +61,21 @@ public final class ImeSession implements AutoCloseable {
         }
     }
 
+    private final ImeEngine engine;
     private long ptr;
 
     public ImeSession(ImeEngine engine) {
+        this.engine = engine;
         ptr = engine == null ? 0L : nativeCreate(engine.nativeHandle());
+    }
+
+    /**
+     * 引擎级互斥锁：与 {@link ImeEngine} 的 synchronized 方法用同一个监视器。
+     * 后台快照查询和主线程选词（学词）都会改引擎内部缓存，必须串行；
+     * 主线程的 insert/backspace/reset 不碰引擎，不受这把锁影响。
+     */
+    private Object engineLock() {
+        return engine == null ? this : engine;
     }
 
     @Override
@@ -129,16 +140,74 @@ public final class ImeSession implements AutoCloseable {
         return out;
     }
 
+    /**
+     * 快照查询：按传入的 (pinyin, mode) 计算候选，不读写本会话的任何状态，
+     * 可以在后台线程调用而不阻塞主线程的 insert/backspace。
+     *
+     * <p>结果由主线程校验代次后用 {@link #setCandidates} 装回会话，后续
+     * select(index) 才拿得到这份候选表。查询期间会持有引擎锁，
+     * 与 learn/close 互斥（主线程改缓冲不需要这把锁）。
+     */
+    public List<ImeEngine.Candidate> querySnapshot(String pinyin, int mode, int max) {
+        if (engine == null || pinyin == null || pinyin.isEmpty() || max <= 0) {
+            return Collections.emptyList();
+        }
+        String[] words = new String[max];
+        float[] weights = new float[max];
+        int[] lens = new int[max];
+        final int n;
+        synchronized (engineLock()) {
+            long handle = engine.nativeHandle();
+            if (handle == 0L) return Collections.emptyList();
+            n = nativeQueryState(handle, pinyin, mode, words, weights, lens);
+        }
+        if (n <= 0) return Collections.emptyList();
+        final int count = Math.min(n, max);
+        List<ImeEngine.Candidate> out = new ArrayList<>(count);
+        for (int i = 0; i < count; ++i) {
+            if (words[i] != null) out.add(new ImeEngine.Candidate(words[i], weights[i], lens[i]));
+        }
+        return out;
+    }
+
+    /** 把（后台算好的）候选表装回 core 会话，供随后的 select(index) 使用 */
+    public synchronized void setCandidates(List<ImeEngine.Candidate> list) {
+        if (ptr == 0L) return;
+        if (list == null || list.isEmpty()) {
+            nativeSetCandidates(ptr, null, null, null, 0);
+            return;
+        }
+        final int n = list.size();
+        String[] words = new String[n];
+        float[] weights = new float[n];
+        int[] lens = new int[n];
+        for (int i = 0; i < n; ++i) {
+            ImeEngine.Candidate c = list.get(i);
+            words[i] = c.word;
+            weights[i] = c.weight;
+            lens[i] = c.pinyinLen;
+        }
+        nativeSetCandidates(ptr, words, weights, lens, n);
+    }
+
     public synchronized Result select(int index) {
         String[] texts = new String[2];
         int[] ints = new int[3];
-        return decode(nativeSelect(ptr, index, texts, ints), texts, ints);
+        final int kind;
+        synchronized (engineLock()) {
+            kind = nativeSelect(ptr, index, texts, ints);
+        }
+        return decode(kind, texts, ints);
     }
 
     public synchronized Result selectWithTail(int index, String tail) {
         String[] texts = new String[2];
         int[] ints = new int[3];
-        return decode(nativeSelectWithTail(ptr, index, tail, texts, ints), texts, ints);
+        final int kind;
+        synchronized (engineLock()) {
+            kind = nativeSelectWithTail(ptr, index, tail, texts, ints);
+        }
+        return decode(kind, texts, ints);
     }
 
     public synchronized Result commitRaw() {
@@ -181,6 +250,10 @@ public final class ImeSession implements AutoCloseable {
     private static native boolean nativeEmpty(long ptr);
     private static native boolean nativeHasUndo(long ptr);
     private static native int nativeQuery(long ptr, String[] words, float[] weights, int[] lens);
+    private static native int nativeQueryState(long engine, String pinyin, int mode,
+                                               String[] words, float[] weights, int[] lens);
+    private static native void nativeSetCandidates(long ptr, String[] words,
+                                                   float[] weights, int[] lens, int count);
     private static native int nativeSelect(long ptr, int index, String[] texts, int[] ints);
     private static native int nativeSelectWithTail(long ptr, int index, String tail,
                                                     String[] texts, int[] ints);

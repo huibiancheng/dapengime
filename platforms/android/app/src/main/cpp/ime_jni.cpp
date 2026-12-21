@@ -10,6 +10,7 @@
 
 #include <jni.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -78,6 +79,45 @@ std::u16string Utf8ToUtf16(const char* s) {
 jstring NewJavaString(JNIEnv* env, const char* utf8) {
     std::u16string u = Utf8ToUtf16(utf8);
     return env->NewString((const jchar*)u.data(), (jsize)u.size());
+}
+
+/* UTF-16 → UTF-8（处理代理对，emoji 等 4 字节字符不丢）。
+   GetStringUTFChars 给的是 modified UTF-8，4 字节字符会被拆成 6 字节，
+   传回核心后选词/学词会写成乱码，所以统一走这里。 */
+std::string JavaStringToUtf8(JNIEnv* env, jstring s) {
+    std::string out;
+    if (s == nullptr) return out;
+    const jsize n = env->GetStringLength(s);
+    const jchar* p = env->GetStringChars(s, nullptr);
+    if (p == nullptr) return out;
+    out.reserve((size_t)n);
+    for (jsize i = 0; i < n; ++i) {
+        uint32_t cp = (uint32_t)p[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
+            const uint32_t lo = (uint32_t)p[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                ++i;
+            }
+        }
+        if (cp < 0x80u) {
+            out.push_back((char)cp);
+        } else if (cp < 0x800u) {
+            out.push_back((char)(0xC0u | (cp >> 6)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            out.push_back((char)(0xE0u | (cp >> 12)));
+            out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back((char)(0xF0u | (cp >> 18)));
+            out.push_back((char)(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back((char)(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    env->ReleaseStringChars(s, p);
+    return out;
 }
 
 using QueryFn = int (*)(ImeEngine*, const char*, int, ImeCandidate*);
@@ -287,6 +327,67 @@ Java_com_dapeng_ime_ImeSession_nativeQuery(JNIEnv* env, jclass, jlong h,
         PutInt(env, lens, i, buf[(size_t)i].pinyin_len);
     }
     return n;
+}
+
+/* 后台线程用的纯快照查询：只传引擎句柄 + (拼音, 模式)，不碰会话状态 */
+JNIEXPORT jint JNICALL
+Java_com_dapeng_ime_ImeSession_nativeQueryState(JNIEnv* env, jclass, jlong engHandle,
+                                                jstring input, jint mode,
+                                                jobjectArray words, jfloatArray weights,
+                                                jintArray lens) {
+    ImeEngine* eng = reinterpret_cast<ImeEngine*>((intptr_t)engHandle);
+    if (eng == nullptr || input == nullptr || words == nullptr ||
+        weights == nullptr || lens == nullptr) {
+        return 0;
+    }
+    const jsize max = env->GetArrayLength(words);
+    if (max <= 0) return 0;
+    UtfChars in(env, input);
+    if (in.get() == nullptr) return 0;
+    std::vector<ImeCandidate> buf((size_t)max);
+    int n = ime_session_query_state(eng, in.get(), (int)mode, (int)max, buf.data());
+    if (n <= 0) return 0;
+    if (n > (int)max) n = (int)max;
+    for (int i = 0; i < n; ++i) {
+        PutString(env, words, i, buf[(size_t)i].word);
+        jfloat w = (jfloat)buf[(size_t)i].weight;
+        env->SetFloatArrayRegion(weights, i, 1, &w);
+        PutInt(env, lens, i, buf[(size_t)i].pinyin_len);
+    }
+    return (jint)n;
+}
+
+/* 把后台查询结果装回会话候选表，供随后主线程的 select(index) 使用 */
+JNIEXPORT void JNICALL
+Java_com_dapeng_ime_ImeSession_nativeSetCandidates(JNIEnv* env, jclass, jlong h,
+                                                   jobjectArray words,
+                                                   jfloatArray weights,
+                                                   jintArray lens, jint count) {
+    ImeSession* s = SessionOf(h);
+    if (s == nullptr) return;
+    if (words == nullptr || weights == nullptr || lens == nullptr || count <= 0) {
+        ime_session_set_candidates(s, nullptr, 0);
+        return;
+    }
+    if (count > 256) count = 256;
+    std::vector<ImeCandidate> buf((size_t)count);
+    std::vector<jfloat> ws((size_t)count);
+    std::vector<jint> ls((size_t)count);
+    env->GetFloatArrayRegion(weights, 0, count, ws.data());
+    env->GetIntArrayRegion(lens, 0, count, ls.data());
+    for (int i = 0; i < count; ++i) {
+        std::memset(&buf[(size_t)i], 0, sizeof(ImeCandidate));
+        jstring w = (jstring)env->GetObjectArrayElement(words, i);
+        const std::string u = JavaStringToUtf8(env, w);
+        if (w != nullptr) env->DeleteLocalRef(w);
+        const size_t cap = sizeof(buf[(size_t)i].word) - 1;
+        const size_t len = std::min(u.size(), cap);
+        if (len > 0) std::memcpy(buf[(size_t)i].word, u.data(), len);
+        buf[(size_t)i].word[len] = '\0';
+        buf[(size_t)i].weight = (float)ws[(size_t)i];
+        buf[(size_t)i].pinyin_len = (int)ls[(size_t)i];
+    }
+    ime_session_set_candidates(s, buf.data(), (int)count);
 }
 
 JNIEXPORT jint JNICALL

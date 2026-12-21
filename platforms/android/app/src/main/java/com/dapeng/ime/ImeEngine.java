@@ -5,7 +5,9 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 核心引擎的 Java 封装。所有调用都同步到 UI 线程使用（内部加了 synchronized）。
+ * 核心引擎的 Java 封装。内部方法 synchronized 在本对象上；
+ * 后台快照查询（{@link ImeSession#querySnapshot}）与这里的学词/关闭
+ * 共用同一把锁，保证引擎内部缓存不会被并发改写。
  */
 public final class ImeEngine implements AutoCloseable {
 
