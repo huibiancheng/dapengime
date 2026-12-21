@@ -1,5 +1,6 @@
 #include "ime_core.h"
 #include "ime_emoji.h"
+#include "ime_filemap.h"
 #include "ime_fst.h"
 #include "ime_syllables.h"
 #include "ime_t9.h"
@@ -20,15 +21,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-
-#ifdef _WIN32
-#  include <windows.h>
-#else
-#  include <sys/mman.h>
-#  include <sys/stat.h>
-#  include <fcntl.h>
-#  include <unistd.h>
-#endif
 
 namespace {
 
@@ -175,7 +167,7 @@ public:
         return false;
     }
 
-    ~CandTable();
+    ~CandTable() = default;
 
 private:
     uint64_t offset_at(uint32_t i) const {
@@ -189,7 +181,7 @@ private:
 
     const void* mapped_ = nullptr;
     size_t size_ = 0;
-    bool owns_ = false;
+    ime::MappedFile map_;   /* 只读映射，析构自动解除 */
     bool v3_ = false;
     uint32_t count_ = 0;
     uint32_t off_bytes_ = 4;
@@ -198,37 +190,15 @@ private:
 };
 
 bool CandTable::open(const char* path) {
-#ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        set_error("无法打开候选表文件");
+    ime::MapError merr = ime::MapError::kOk;
+    if (!map_.Open(path, &merr)) {
+        if (merr == ime::MapError::kOpenFailed) set_error("无法打开候选表文件");
+        else if (merr == ime::MapError::kEmpty) set_error("候选表文件为空");
+        else set_error("mmap 失败");
         return false;
     }
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart == 0) {
-        CloseHandle(file); set_error("候选表文件为空"); return false;
-    }
-    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!map) { set_error("CreateFileMapping 失败"); return false; }
-    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if (!base) { set_error("MapViewOfFile 失败"); return false; }
-    mapped_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
-#else
-    int fd = ::open(path, O_RDONLY);
-    if (fd < 0) { set_error("无法打开候选表文件"); return false; }
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd); set_error("候选表文件为空"); return false;
-    }
-    size_ = (size_t)st.st_size;
-    void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) { set_error("mmap 失败"); return false; }
-    mapped_ = base; owns_ = true;
-#endif
+    mapped_ = map_.data();
+    size_ = map_.size();
 
     if (size_ < 8) { set_error("候选表文件太短"); return false; }
     const uint32_t* head = (const uint32_t*)mapped_;
@@ -256,16 +226,6 @@ bool CandTable::open(const char* path) {
     }
     offsets_ = head + 2;
     return true;
-}
-
-CandTable::~CandTable() {
-    if (mapped_ && owns_) {
-#ifdef _WIN32
-        UnmapViewOfFile(mapped_);
-#else
-        munmap((void*)mapped_, size_);
-#endif
-    }
 }
 
 /* 用户权重：选过 2 次以上才给置顶大常数；只选过 1 次只当"一个中频词"。
@@ -388,7 +348,7 @@ public:
             fn(word, len, w, py, pylen);
         }
     }
-    ~AbbrevTable();
+    ~AbbrevTable() = default;
 
 private:
     const char* key_at(uint32_t i, uint16_t* len) const;
@@ -403,7 +363,7 @@ private:
 
     const void* base_ = nullptr;
     size_t size_ = 0;
-    bool owns_ = false;
+    ime::MappedFile map_;   /* 只读映射，析构自动解除 */
     bool has_py_ = false;    /* v2 起每个候选带拼音 */
     bool v3_ = false;
     uint32_t count_ = 0;
@@ -415,30 +375,10 @@ private:
 };
 
 bool AbbrevTable::open(const char* path) {
-#ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 8) { CloseHandle(file); return false; }
-    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!map) return false;
-    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if (!base) return false;
-    base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
-#else
-    int fd = ::open(path, O_RDONLY);
-    if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size < 8) { ::close(fd); return false; }
-    size_ = (size_t)st.st_size;
-    void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) return false;
-    base_ = base; owns_ = true;
-#endif
+    if (!map_.Open(path)) return false;
+    base_ = map_.data();
+    size_ = map_.size();
+    if (size_ < 8) return false;
     const uint32_t* head = (const uint32_t*)base_;
     if (head[0] == kAbbrevMagicV3) {
         if (size_ < 12) return false;
@@ -460,16 +400,6 @@ bool AbbrevTable::open(const char* path) {
     if (size_ < 8 + (size_t)count_ * 4) return false;
     offsets_ = head + 2;
     return true;
-}
-
-AbbrevTable::~AbbrevTable() {
-    if (base_ && owns_) {
-#ifdef _WIN32
-        UnmapViewOfFile(base_);
-#else
-        munmap((void*)base_, size_);
-#endif
-    }
 }
 
 const char* AbbrevTable::key_at(uint32_t i, uint16_t* len) const {
@@ -529,32 +459,10 @@ struct SeedBiEntry {
 class SeedBigram {
 public:
     bool open(const char* path) {
-#ifdef _WIN32
-        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER sz;
-        if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 12) {
-            CloseHandle(file); return false;
-        }
-        HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        CloseHandle(file);
-        if (!map) return false;
-        void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-        CloseHandle(map);
-        if (!base) return false;
-        base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
-#else
-        int fd = ::open(path, O_RDONLY);
-        if (fd < 0) return false;
-        struct stat st;
-        if (fstat(fd, &st) != 0 || st.st_size < 12) { ::close(fd); return false; }
-        size_ = (size_t)st.st_size;
-        void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
-        if (base == MAP_FAILED) return false;
-        base_ = base; owns_ = true;
-#endif
+        if (!map_.Open(path)) return false;
+        base_ = map_.data();
+        size_ = map_.size();
+        if (size_ < 12) return false;
         const uint32_t* head = (const uint32_t*)base_;
         if (head[0] != kSeedBiMagic || head[1] != kSeedBiVersion) return false;
         uint32_t n = head[2];
@@ -582,20 +490,12 @@ public:
         return true;
     }
 
-    ~SeedBigram() {
-        if (base_ && owns_) {
-#ifdef _WIN32
-            UnmapViewOfFile(base_);
-#else
-            munmap((void*)base_, size_);
-#endif
-        }
-    }
+    ~SeedBigram() = default;
 
 private:
     const void*          base_ = nullptr;
     size_t               size_ = 0;
-    bool                 owns_ = false;
+    ime::MappedFile      map_;   /* 只读映射，析构自动解除 */
     const SeedBiEntry*   entries_ = nullptr;
     uint32_t             count_ = 0;
 };
@@ -641,32 +541,10 @@ public:
     }
 
     bool open(const char* path, uint32_t magic = kWordBiMagic) {
-#ifdef _WIN32
-        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER sz;
-        if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 12) {
-            CloseHandle(file); return false;
-        }
-        HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        CloseHandle(file);
-        if (!map) return false;
-        void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-        CloseHandle(map);
-        if (!base) return false;
-        base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
-#else
-        int fd = ::open(path, O_RDONLY);
-        if (fd < 0) return false;
-        struct stat st;
-        if (fstat(fd, &st) != 0 || st.st_size < 12) { ::close(fd); return false; }
-        size_ = (size_t)st.st_size;
-        void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
-        if (base == MAP_FAILED) return false;
-        base_ = base; owns_ = true;
-#endif
+        if (!map_.Open(path)) return false;
+        base_ = map_.data();
+        size_ = map_.size();
+        if (size_ < 12) return false;
         const uint32_t* head = (const uint32_t*)base_;
         if (head[0] != magic) return false;
         uint32_t ver = head[1];
@@ -694,15 +572,7 @@ public:
         return find(hash_triple(a, b, c), out);
     }
 
-    ~WordBigram() {
-        if (base_ && owns_) {
-#ifdef _WIN32
-            UnmapViewOfFile(base_);
-#else
-            munmap((void*)base_, size_);
-#endif
-        }
-    }
+    ~WordBigram() = default;
 
 private:
     /* 二分查找 hash 对应的 score（记录按 hash 升序） */
@@ -748,7 +618,7 @@ private:
 
     const void* base_ = nullptr;
     size_t      size_ = 0;
-    bool        owns_ = false;
+    ime::MappedFile map_;   /* 只读映射，析构自动解除 */
     uint32_t    count_ = 0;
     uint32_t    version_ = 0;
 };
@@ -791,49 +661,21 @@ public:
         }
     }
 
-    ~InitialTable() {
-        if (base_ && owns_) {
-#ifdef _WIN32
-            UnmapViewOfFile(base_);
-#else
-            munmap((void*)base_, size_);
-#endif
-        }
-    }
+    ~InitialTable() = default;
 
 private:
     const void* base_ = nullptr;
     size_t      size_ = 0;
-    bool        owns_ = false;
+    ime::MappedFile map_;   /* 只读映射，析构自动解除 */
     int         blocked_ = 0;
     const char* blocks_[26] = {nullptr};
 };
 
 bool InitialTable::open(const char* path) {
-#ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 4) { CloseHandle(file); return false; }
-    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!map) return false;
-    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if (!base) return false;
-    base_ = base; size_ = (size_t)sz.QuadPart; owns_ = true;
-#else
-    int fd = ::open(path, O_RDONLY);
-    if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size < 4) { ::close(fd); return false; }
-    size_ = (size_t)st.st_size;
-    void* base = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) return false;
-    base_ = base; owns_ = true;
-#endif
+    if (!map_.Open(path)) return false;
+    base_ = map_.data();
+    size_ = map_.size();
+    if (size_ < 4) return false;
     const uint32_t magic = *(const uint32_t*)base_;
     if (magic != kInitialMagic) return false;
     const char* p = (const char*)base_ + 4;

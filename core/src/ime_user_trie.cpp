@@ -1,4 +1,5 @@
 #include "ime_user_trie.h"
+#include "ime_filemap.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -10,9 +11,6 @@
 #  include <io.h>
 #  include <windows.h>
 #else
-#  include <fcntl.h>
-#  include <sys/mman.h>
-#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -85,11 +83,7 @@ UserTrie::~UserTrie() { UnmapSnapshot(); }
 
 void UserTrie::UnmapSnapshot() {
     if (snap_map_) {
-#ifdef _WIN32
-        UnmapViewOfFile(snap_map_);
-#else
-        munmap(snap_map_, snap_map_size_);
-#endif
+        ime::UnmapFile(snap_map_, snap_map_size_);
     }
     snap_map_ = nullptr;
     snap_map_size_ = 0;
@@ -412,44 +406,13 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
 
 bool UserTrie::LoadSnapshot() {
     if (dat_path_.empty()) return false;
-    const char* path = dat_path_.c_str();
-#ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart <= 0) {
-        CloseHandle(file); return false;
-    }
-    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!map) return false;
-    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if (!base) return false;
-    size_t size = (size_t)sz.QuadPart;
-#else
-    int fd = ::open(path, O_RDONLY);
-    if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0) { ::close(fd); return false; }
-    size_t size = (size_t)st.st_size;
-    void* base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) return false;
-#endif
-
-    auto fail = [&]() -> bool {
-#ifdef _WIN32
-        UnmapViewOfFile(base);
-#else
-        munmap(base, size);
-#endif
-        return false;
-    };
+    ime::MappedFile map;
+    if (!map.Open(dat_path_.c_str())) return false;
+    const void* base = map.data();
+    const size_t size = map.size();
 
     const uint32_t* hdr = (const uint32_t*)base;
-    if (size < 16 || hdr[0] != kDatMagic) return fail();
+    if (size < 16 || hdr[0] != kDatMagic) return false;
     uint32_t version = hdr[1];
     size_t hdr_size = 0;
     if (version == kDatVersionOld) {
@@ -457,37 +420,38 @@ bool UserTrie::LoadSnapshot() {
         log_consumed_ = 0;
     } else if (version == kDatVersion) {
         hdr_size = 20;
-        if (size < 20) return fail();
+        if (size < 20) return false;
         log_consumed_ = hdr[4];
     } else {
-        return fail();
+        return false;
     }
 
     uint32_t cap = hdr[2];
     uint32_t used = hdr[3];
-    if (cap < 64 || cap > kMaxSlots || used > cap) return fail();
+    if (cap < 64 || cap > kMaxSlots || used > cap) return false;
     size_t off = hdr_size;
-    if (size < off + (size_t)cap * sizeof(DatUnit)) return fail();
+    if (size < off + (size_t)cap * sizeof(DatUnit)) return false;
     const DatUnit* su = (const DatUnit*)((const char*)base + off);
     off += (size_t)cap * sizeof(DatUnit);
 
-    if (size < off + 4) return fail();
+    if (size < off + 4) return false;
     uint32_t nw = 0;
     std::memcpy(&nw, (const char*)base + off, 4);
     off += 4;
-    if (nw > (1u << 26)) return fail();
-    if (size < off + (size_t)nw * sizeof(Entry) + 4) return fail();
+    if (nw > (1u << 26)) return false;
+    if (size < off + (size_t)nw * sizeof(Entry) + 4) return false;
     const Entry* sw = (const Entry*)((const char*)base + off);
     off += (size_t)nw * sizeof(Entry);
 
     uint32_t ps = 0;
     std::memcpy(&ps, (const char*)base + off, 4);
     off += 4;
-    if (ps > (64u << 20)) return fail();
-    if (size < off + ps) return fail();
+    if (ps > (64u << 20)) return false;
+    if (size < off + ps) return false;
     const char* sp = (const char*)base + off;
 
-    snap_map_ = base;
+    /* 校验全部通过：把映射所有权从局部 map 交给快照成员 */
+    snap_map_ = (void*)map.Release();
     snap_map_size_ = size;
     snap_u_ = su; snap_u_n_ = (int32_t)cap;
     snap_w_ = sw; snap_w_n_ = (int32_t)nw;

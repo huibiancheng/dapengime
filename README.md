@@ -155,6 +155,7 @@ ime/
 ├── core/
 │   ├── include/ime_core.h      # C ABI 接口（跨平台唯一契约）
 │   ├── include/ime_fst.h       # FST 构建器与只读 reader (v3，兼容 v2/v1)
+│   ├── include/ime_filemap.h   # 只读文件映射唯一封装（mmap / CreateFileMapping 收口）
 │   ├── include/ime_config.h    # 用户配置：JSON 读取 + 跨平台数据目录
 │   └── src/
 │       ├── ime_fst.cpp         # DAWG 最小化 + mmap 加载 + 三种查询

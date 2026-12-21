@@ -1,4 +1,5 @@
 #include "ime_fst.h"
+#include "ime_filemap.h"
 
 #include <algorithm>
 #include <cstring>
@@ -6,15 +7,6 @@
 #include <functional>
 #include <set>
 #include <utility>
-
-#ifdef _WIN32
-#  include <windows.h>
-#else
-#  include <sys/mman.h>
-#  include <sys/stat.h>
-#  include <fcntl.h>
-#  include <unistd.h>
-#endif
 
 namespace ime {
 
@@ -341,18 +333,10 @@ bool FstBuilder::save(const char* fst_path, const char* keys_path,
 
 void FstReader::reset() {
     if (mapped_ && owns_mapping_) {
-#ifdef _WIN32
-        UnmapViewOfFile(mapped_);
-#else
-        munmap((void*)mapped_, mapped_size_);
-#endif
+        UnmapFile(mapped_, mapped_size_);
     }
     if (keys_base_ && owns_keys_) {
-#ifdef _WIN32
-        UnmapViewOfFile(keys_base_);
-#else
-        munmap((void*)keys_base_, keys_size_);
-#endif
+        UnmapFile(keys_base_, keys_size_);
     }
     mapped_ = nullptr; mapped_size_ = 0;
     header_ = nullptr; fst_v3_ = false;
@@ -374,39 +358,6 @@ void FstReader::reset() {
 }
 
 FstReader::~FstReader() { reset(); }
-
-static bool map_file_ro(const char* path, const void** out_base,
-                        size_t* out_size, bool* out_own, const char** err) {
-    *out_base = nullptr; *out_size = 0; *out_own = false;
-#ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) { *err = "CreateFile 失败"; return false; }
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(file, &sz) || sz.QuadPart == 0) {
-        CloseHandle(file); *err = "文件为空"; return false;
-    }
-    HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!map) { *err = "CreateFileMapping 失败"; return false; }
-    void* base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(map);
-    if (!base) { *err = "MapViewOfFile 失败"; return false; }
-    *out_base = base; *out_size = (size_t)sz.QuadPart; *out_own = true;
-#else
-    int fd = ::open(path, O_RDONLY);
-    if (fd < 0) { *err = "open 失败"; return false; }
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd); *err = "文件为空"; return false;
-    }
-    void* base = mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) { *err = "mmap 失败"; return false; }
-    *out_base = base; *out_size = (size_t)st.st_size; *out_own = true;
-#endif
-    return true;
-}
 
 bool FstReader::open_memory(const void* fst_data, size_t fst_size,
                             const void* keys_data, size_t keys_size) {
@@ -519,39 +470,19 @@ bool FstReader::open_memory(const void* fst_data, size_t fst_size,
 
 bool FstReader::open(const char* fst_path, const char* keys_path) {
     reset();
-    const char* err = nullptr;
-    const void* fb = nullptr; size_t fs = 0; bool fo = false;
-    const void* kb = nullptr; size_t ks = 0; bool ko = false;
-    if (!map_file_ro(fst_path, &fb, &fs, &fo, &err)) return false;
-    if (!map_file_ro(keys_path, &kb, &ks, &ko, &err)) {
-        if (fo) {
-#ifdef _WIN32
-            UnmapViewOfFile((void*)fb);
-#else
-            munmap((void*)fb, fs);
-#endif
-        }
-        return false;
+    MappedFile fst_map;
+    MappedFile keys_map;
+    if (!fst_map.Open(fst_path) || !keys_map.Open(keys_path)) return false;
+    if (!open_memory(fst_map.data(), fst_map.size(),
+                     keys_map.data(), keys_map.size())) {
+        reset();        /* 清掉指向局部映射的裸指针，避免悬空 */
+        return false;   /* 局部 MappedFile 析构时自动解除映射 */
     }
-    if (!open_memory(fb, fs, kb, ks)) {
-        if (fo) {
-#ifdef _WIN32
-            UnmapViewOfFile((void*)fb);
-#else
-            munmap((void*)fb, fs);
-#endif
-        }
-        if (ko) {
-#ifdef _WIN32
-            UnmapViewOfFile((void*)kb);
-#else
-            munmap((void*)kb, ks);
-#endif
-        }
-        return false;
-    }
-    owns_mapping_ = fo;
-    owns_keys_ = ko;
+    /* 校验通过：把两份映射的所有权交给 FstReader 成员，由 reset() 释放 */
+    mapped_ = fst_map.Release(&mapped_size_);
+    keys_base_ = keys_map.Release(&keys_size_);
+    owns_mapping_ = true;
+    owns_keys_ = true;
     if (!hash_slots_ptr_ && hash_slots_.empty()) build_key_index();
     return true;
 }
