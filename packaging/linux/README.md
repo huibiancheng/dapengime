@@ -55,6 +55,10 @@ Debian 的 rpm 不认，真正的依赖检查在 `platforms/linux/ibus/build.sh`
 /usr/share/dapengime/emoji.bin
 ```
 
+词典为 v3 格式（9 个运行时文件共 42 MB）。deb 用 `dpkg-deb -Zxz`、rpm 默认 xz 压缩，
+安装包本身已是 LZMA2 压缩，无需再额外打包。  
+> 仅当单独分发词典目录时，`tar.xz -9e` 约 18 MB（zip -9 约 23 MB）。
+
 安装后启用：
 
 ```bash

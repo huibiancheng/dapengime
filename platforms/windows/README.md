@@ -38,8 +38,17 @@ build_ts.bat
 
 - `ime_setup.exe` — 安装/卸载程序（双击显示菜单，或带 `/install`、`/uninstall` 参数）
 - `ime_tsf.dll` — 输入法 COM 组件，全静态链接，只依赖系统 DLL
-- `base.fst`、`keys.bin`、`candidates.bin` — 词典，必须与 DLL 同目录
+- `base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin` 等 — v3 词典（9 个运行时文件共 42 MB），必须与 DLL 同目录
 - `install.bat` / `uninstall.bat` — 命令行快捷方式
+
+打包发给用户（在 `build_ts.bat` 之后运行）：
+
+```bat
+pack_release.bat
+```
+
+产物 `dist\dapeng-ime-windows-<VERSION>.zip`（通过 PowerShell `Compress-Archive` 以 Optimal 压缩）。
+Linux 上可用 `packaging/windows/make-release-archive.sh` 同时生成 `.zip` 和体积更小的 `.tar.xz`。
 
 **`build/` — 开发验证用**：
 

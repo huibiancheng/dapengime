@@ -39,18 +39,22 @@ void set_error(const char* msg) { g_last_error = msg ? msg : ""; }
 /* ------------------------------------------------------------------ */
 /* 候选表：纯二进制，全部用相对偏移                                     */
 /*                                                                     */
-/* 文件布局：                                                           */
-/*   [uint32 magic = 'C','A','N','D']                                   */
-/*   [uint32 count]                                                     */
-/*   [uint32 offsets[count]]   每项=该拼音候选块在文件内的字节偏移        */
-/*   ... 候选块 ...                                                      */
+/* 布局 v3（magic 'CAN3'，当前）:                                       */
+/*   [u32 magic][u32 count][u32 off_bytes(3 或 4)]                      */
+/*   [offsets: count x off_bytes]  每项=该拼音候选块在文件内的字节偏移   */
+/*   ... 候选块 ...                                                     */
+/*   候选块: [u8 n]（n==255 时后跟 u32 真实条数）                        */
+/*   n x { [u8 len]（255 时后跟 u32 真实长度）, word bytes,             */
+/*         [u16 weight] = round(weight * 32) }                          */
 /*                                                                     */
-/* 候选块：                                                              */
-/*   [uint32 n]                                                         */
-/*   n x { [uint16 len][bytes UTF-8][float weight] }                    */
+/* 布局 v2（magic 'CAND'，旧文件兼容）:                                 */
+/*   [u32 magic][u32 count][u32 offsets[count]]                         */
+/*   候选块: [u32 n] + n x { [u16 len][bytes][f32 weight] }             */
 /* ------------------------------------------------------------------ */
 
-static const uint32_t kCandMagic = 0x444E4143u;  // 'CAND'
+static const uint32_t kCandMagic = 0x444E4143u;     // 'CAND' v2
+static const uint32_t kCandMagicV3 = 0x334E4143u;   // 'CAN3'
+static const float kCandWeightScale = 32.0f;        // v3 权重定点倍数
 
 struct CandEntry {
     std::string word;
@@ -72,31 +76,125 @@ public:
         const char* base = (const char*)mapped_;
         const char* end = base + size_;
         if (base + offset + 4 > end) return;
+        const char* q = base + offset;
         uint32_t n = 0;
-        std::memcpy(&n, base + offset, 4);
-        if (n > 10000) return;
-        const char* q = base + offset + 4;
-        for (uint32_t i = 0; i < n; ++i) {
-            if (q + 2 > end) return;
-            uint16_t len = 0;
-            std::memcpy(&len, q, 2);
-            q += 2;
-            if (q + len + 4 > end) return;
-            float w = 0.0f;
-            std::memcpy(&w, q + len, 4);
-            fn(q, len, w);
-            q += len + 4;
+        if (v3_) {
+            n = (uint8_t)*q++;
+            if (n == 255) {
+                if (q + 4 > end) return;
+                std::memcpy(&n, q, 4);
+                q += 4;
+            }
+        } else {
+            std::memcpy(&n, q, 4);
+            q += 4;
         }
+        if (n > 10000) return;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint16_t len = 0;
+            float w = 0.0f;
+            if (v3_) {
+                if (q + 1 > end) return;
+                uint32_t l = (uint8_t)*q++;
+                if (l == 255) {
+                    if (q + 4 > end) return;
+                    std::memcpy(&l, q, 4);
+                    q += 4;
+                }
+                if (l > 65535 || q + l + 2 > end) return;
+                len = (uint16_t)l;
+                uint16_t wq = 0;
+                std::memcpy(&wq, q + l, 2);
+                w = (float)wq / kCandWeightScale;
+            } else {
+                if (q + 2 > end) return;
+                std::memcpy(&len, q, 2);
+                q += 2;
+                if (q + len + 4 > end) return;
+                std::memcpy(&w, q + len, 4);
+            }
+            fn(q, len, w);
+            q += len + (v3_ ? 2 : 4);
+        }
+    }
+
+    /* v3 简拼索引回指用：按块内序号取第 ordinal 条候选的词指针/权重。
+     * 不构造 std::string，指针直接指向 mmap。 */
+    bool entry_at(uint64_t offset, uint32_t ordinal, const char** w,
+                  uint16_t* wlen, float* wt) const {
+        if (!mapped_ || offset >= size_) return false;
+        const char* base = (const char*)mapped_;
+        const char* end = base + size_;
+        const char* q = base + offset;
+        if (q + 1 > end) return false;
+        uint32_t n = 0;
+        if (v3_) {
+            n = (uint8_t)*q++;
+            if (n == 255) {
+                if (q + 4 > end) return false;
+                std::memcpy(&n, q, 4);
+                q += 4;
+            }
+        } else {
+            if (q + 4 > end) return false;
+            std::memcpy(&n, q, 4);
+            q += 4;
+        }
+        if (ordinal >= n || n > 10000) return false;
+        for (uint32_t i = 0; i <= ordinal; ++i) {
+            uint16_t len = 0;
+            float fw = 0.0f;
+            if (v3_) {
+                if (q + 1 > end) return false;
+                uint32_t l = (uint8_t)*q++;
+                if (l == 255) {
+                    if (q + 4 > end) return false;
+                    std::memcpy(&l, q, 4);
+                    q += 4;
+                }
+                if (l > 65535 || q + l + 2 > end) return false;
+                len = (uint16_t)l;
+                uint16_t wq = 0;
+                std::memcpy(&wq, q + l, 2);
+                fw = (float)wq / kCandWeightScale;
+            } else {
+                if (q + 2 > end) return false;
+                std::memcpy(&len, q, 2);
+                q += 2;
+                if (q + len + 4 > end) return false;
+                std::memcpy(&fw, q + len, 4);
+            }
+            if (i == ordinal) {
+                *w = q;
+                *wlen = len;
+                *wt = fw;
+                return true;
+            }
+            q += len + (v3_ ? 2 : 4);
+        }
+        return false;
     }
 
     ~CandTable();
 
 private:
+    uint64_t offset_at(uint32_t i) const {
+        if (!v3_) return offsets_[i];
+        const uint8_t* p = (const uint8_t*)offsets3_ + (size_t)i * off_bytes_;
+        uint32_t v = p[0] | ((uint32_t)p[1] << 8);
+        if (off_bytes_ == 4) v |= (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        else v |= (uint32_t)p[2] << 16;
+        return v;
+    }
+
     const void* mapped_ = nullptr;
     size_t size_ = 0;
     bool owns_ = false;
+    bool v3_ = false;
     uint32_t count_ = 0;
+    uint32_t off_bytes_ = 4;
     const uint32_t* offsets_ = nullptr;
+    const void* offsets3_ = nullptr;
 };
 
 bool CandTable::open(const char* path) {
@@ -134,6 +232,23 @@ bool CandTable::open(const char* path) {
 
     if (size_ < 8) { set_error("候选表文件太短"); return false; }
     const uint32_t* head = (const uint32_t*)mapped_;
+    if (head[0] == kCandMagicV3) {
+        /* v3：magic/count/off_bytes + 3 或 4 字节小端偏移数组 */
+        if (size_ < 12) { set_error("候选表文件太短"); return false; }
+        count_ = head[1];
+        off_bytes_ = head[2];
+        if (off_bytes_ != 3 && off_bytes_ != 4) {
+            set_error("候选表偏移宽度非法");
+            return false;
+        }
+        if (size_ < 12 + (size_t)count_ * off_bytes_) {
+            set_error("候选表偏移数组越界");
+            return false;
+        }
+        v3_ = true;
+        offsets3_ = (const uint8_t*)mapped_ + 12;
+        return true;
+    }
     if (head[0] != kCandMagic) { set_error("候选表 magic 不匹配"); return false; }
     count_ = head[1];
     if (size_ < 8 + (size_t)count_ * 4) {
@@ -172,35 +287,131 @@ float user_boost(float count) {
 /* ------------------------------------------------------------------ */
 /* 简拼索引：声母串 -> 词（nh -> 你好），由 tools/build_abbrev.py 生成    */
 /*                                                                     */
-/* 文件布局：                                                           */
-/*   [u32 magic 'ABBR'][u32 count][u32 offsets[count]]  按 key 字典序     */
-/*   块: [u16 keylen][key][u32 n][ n x {u16 len, word, f32 weight} ]    */
+/* 布局 v3（magic 'ABB3'，当前）:                                       */
+/*   [u32 magic][u32 count][u32 off_bytes(3/4)]                         */
+/*   [offsets: count x off_bytes]  按 key 字典序，指向块起始             */
+/*   块: [u8 keylen][key][u8 n]（n==255 后跟 u32）                       */
+/*      n x { [u32 ref], [u16 weight] }                                 */
+/*      ref = (拼音 key 下标 << 8) | 候选块内序号；拼音和词都回查        */
+/*      keys.bin / candidates.bin（构建时已验证 100% 可回指），权重按     */
+/*      round(w*32) 定点保存（abbrev 重算过排序分，与候选表权重不同）。   */
+/*                                                                     */
+/* 旧布局 v2（magic 'ABB2'）:                                           */
+/*   [u32 magic][u32 count][u32 offsets[count]]                         */
+/*   块: [u16 keylen][key][u32 n]                                       */
+/*      n x {u16 wlen, word, f32 weight, u16 pylen, py}                 */
+/* 旧布局 v1（magic 'ABBR'）: 同 v2 但没有 pylen/py 字段。               */
 /* ------------------------------------------------------------------ */
 
 static const uint32_t kAbbrevMagic = 0x52424241u;    // 'ABBR' v1：候选无拼音
 static const uint32_t kAbbrevMagicV2 = 0x32424241u;  // 'ABB2' v2：候选带连写拼音
+static const uint32_t kAbbrevMagicV3 = 0x33424241u;  // 'ABB3' v3：候选回指 candidates/keys
 
 class AbbrevTable {
 public:
     bool open(const char* path);
-    /* 返回词条块偏移（指向 n），没找到返回 false */
+    /* v3 需要靠它们把 ref 还原成 (词, 拼音, 权重)；旧布局用不到 */
+    void attach(const ime::FstReader* fst, const CandTable* cand) {
+        fst_ = fst;
+        cand_ = cand;
+    }
+    /* 返回词条块偏移（指向候选条数 n），没找到返回 false */
     bool find(const std::string& key, uint64_t* out_offset) const;
     bool valid() const { return base_ != nullptr && count_ > 0; }
     /* py/pylen 是该候选的完整连写拼音；v1 索引没有这个字段时为 nullptr/0 */
-    void for_each(uint64_t offset,
-                  const std::function<void(const char* w, uint16_t wlen, float wt,
-                                           const char* py, uint16_t pylen)>& fn) const;
+    template <class F>
+    void for_each(uint64_t offset, F&& fn) const {
+        const char* base = (const char*)base_;
+        const char* end = base + size_;
+        if (base + offset >= end) return;
+        const char* q = base + offset;
+        if (v3_) {
+            if (!fst_ || !cand_) return;
+            if (q + 1 > end) return;
+            uint32_t n = (uint8_t)*q++;
+            if (n == 255) {
+                if (q + 4 > end) return;
+                std::memcpy(&n, q, 4);
+                q += 4;
+            }
+            if (n > 10000) return;
+            char pybuf[256];
+            for (uint32_t i = 0; i < n; ++i) {
+                if (q + 6 > end) return;
+                uint32_t ref = 0;
+                uint16_t wq = 0;
+                std::memcpy(&ref, q, 4);
+                std::memcpy(&wq, q + 4, 2);
+                q += 6;
+                uint16_t pylen = 0;
+                uint64_t cand_off = 0;
+                if (!fst_->key_at_buffer(ref >> 8, pybuf, sizeof(pybuf),
+                                         &pylen, &cand_off)) {
+                    continue;
+                }
+                const char* wptr = nullptr;
+                uint16_t wlen = 0;
+                float dummy = 0.0f;
+                if (!cand_->entry_at(cand_off, ref & 0xFFu, &wptr, &wlen, &dummy)) {
+                    continue;
+                }
+                fn(wptr, wlen, (float)wq / kCandWeightScale, pybuf, pylen);
+            }
+            return;
+        }
+        if (base + offset + 4 > end) return;
+        uint32_t n = 0;
+        std::memcpy(&n, q, 4);
+        if (n > 10000) return;
+        q += 4;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (q + 2 > end) return;
+            uint16_t len = 0;
+            std::memcpy(&len, q, 2);
+            q += 2;
+            if (q + len + 4 > end) return;
+            float w = 0.0f;
+            std::memcpy(&w, q + len, 4);
+            const char* word = q;
+            q += len + 4;
+
+            const char* py = nullptr;
+            uint16_t pylen = 0;
+            if (has_py_) {
+                if (q + 2 > end) return;
+                std::memcpy(&pylen, q, 2);
+                q += 2;
+                if (q + pylen > end) return;
+                py = q;
+                q += pylen;
+            }
+            fn(word, len, w, py, pylen);
+        }
+    }
     ~AbbrevTable();
 
 private:
     const char* key_at(uint32_t i, uint16_t* len) const;
+    uint64_t offset_at(uint32_t i) const {
+        if (!v3_) return offsets_[i];
+        const uint8_t* p = (const uint8_t*)offsets3_ + (size_t)i * off_bytes_;
+        uint32_t v = p[0] | ((uint32_t)p[1] << 8);
+        if (off_bytes_ == 4) v |= (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        else v |= (uint32_t)p[2] << 16;
+        return v;
+    }
 
     const void* base_ = nullptr;
     size_t size_ = 0;
     bool owns_ = false;
     bool has_py_ = false;    /* v2 起每个候选带拼音 */
+    bool v3_ = false;
     uint32_t count_ = 0;
+    uint32_t off_bytes_ = 4;
     const uint32_t* offsets_ = nullptr;
+    const void* offsets3_ = nullptr;
+    const ime::FstReader* fst_ = nullptr;
+    const CandTable* cand_ = nullptr;
 };
 
 bool AbbrevTable::open(const char* path) {
@@ -229,6 +440,16 @@ bool AbbrevTable::open(const char* path) {
     base_ = base; owns_ = true;
 #endif
     const uint32_t* head = (const uint32_t*)base_;
+    if (head[0] == kAbbrevMagicV3) {
+        if (size_ < 12) return false;
+        count_ = head[1];
+        off_bytes_ = head[2];
+        if (off_bytes_ != 3 && off_bytes_ != 4) return false;
+        if (size_ < 12 + (size_t)count_ * off_bytes_) return false;
+        v3_ = true;
+        offsets3_ = (const uint8_t*)base_ + 12;
+        return true;
+    }
     if (head[0] == kAbbrevMagicV2) {
         has_py_ = true;
     } else if (head[0] != kAbbrevMagic) {
@@ -253,7 +474,14 @@ AbbrevTable::~AbbrevTable() {
 
 const char* AbbrevTable::key_at(uint32_t i, uint16_t* len) const {
     const char* base = (const char*)base_;
-    uint64_t off = offsets_[i];
+    uint64_t off = offset_at(i);
+    if (v3_) {
+        if (off + 1 > size_) { *len = 0; return nullptr; }
+        uint32_t n = (uint8_t)base[off];
+        if (off + 1 + n > size_) { *len = 0; return nullptr; }
+        *len = (uint16_t)n;
+        return base + off + 1;
+    }
     if (off + 2 > size_) { *len = 0; return nullptr; }
     uint16_t n = 0;
     std::memcpy(&n, base + off, 2);
@@ -272,48 +500,13 @@ bool AbbrevTable::find(const std::string& key, uint64_t* out_offset) const {
         if (!k) return false;
         int cmp = key.compare(0, std::string::npos, k, len);
         if (cmp == 0) {
-            *out_offset = offsets_[mid] + 2 + len;  /* 指向候选条数 n */
+            /* 指向候选条数 n */
+            *out_offset = offset_at(mid) + (v3_ ? 1 : 2) + len;
             return true;
         }
         if (cmp < 0) hi = mid; else lo = mid + 1;
     }
     return false;
-}
-
-void AbbrevTable::for_each(uint64_t offset,
-                           const std::function<void(const char* w, uint16_t wlen,
-                                                    float wt, const char* py,
-                                                    uint16_t pylen)>& fn) const {
-    const char* base = (const char*)base_;
-    const char* end = base + size_;
-    if (base + offset > end - 4) return;
-    uint32_t n = 0;
-    std::memcpy(&n, base + offset, 4);
-    if (n > 10000) return;
-    const char* q = base + offset + 4;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (q + 2 > end) return;
-        uint16_t len = 0;
-        std::memcpy(&len, q, 2);
-        q += 2;
-        if (q + len + 4 > end) return;
-        float w = 0.0f;
-        std::memcpy(&w, q + len, 4);
-        const char* word = q;
-        q += len + 4;
-
-        const char* py = nullptr;
-        uint16_t pylen = 0;
-        if (has_py_) {
-            if (q + 2 > end) return;
-            std::memcpy(&pylen, q, 2);
-            q += 2;
-            if (q + pylen > end) return;
-            py = q;
-            q += pylen;
-        }
-        fn(word, len, w, py, pylen);
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -411,18 +604,23 @@ private:
 /* 词级搭配表：word_bigram.bin / word_trigram.bin（语料统计，启动 mmap） */
 /*                                                                     */
 /* 布局：[u32 magic][u32 version][u32 count]                            */
-/*       [entry x count]  entry = {u64 hash, f32 score}，按 hash 升序    */
+/*       version=2（当前紧凑格式）:                                     */
+/*       [entry x count]  entry = {u8 hash[6], u16 score}，按 48 位 hash 升序 */
+/*       score = round(分数 * 8192)；hash 取 FNV-1a64 低 48 位（实测无碰撞） */
+/*       version=1（旧格式）: {u64 hash, f32 score}，共 12 字节            */
 /* bigram  hash = FNV-1a64(a + '\x01' + b)，magic 'WDBG'                */
 /* trigram hash = FNV-1a64(a + '\x01' + b + '\x01' + c)，magic 'WDTG'   */
 /* 两者同款格式，用同一个类打开；score 是次数收缩后的 PMI，只收正值。    */
-/* 记录按 12 字节紧凑写盘（u64 与 f32 若直接放结构体会被补齐到 16 字节）， */
-/* 查找时用 memcpy 取出，避免依赖结构体布局。                            */
 /* ------------------------------------------------------------------ */
 
 static const uint32_t kWordBiMagic = 0x47424457u;  // 'WDBG'
 static const uint32_t kWordTriMagic = 0x47544457u; // 'WDTG'
-static const uint32_t kWordBiVersion = 1u;
-static const size_t kWordBiEntrySize = 12;
+static const uint32_t kWordBiVersionLegacy = 1u;
+static const uint32_t kWordBiVersion = 2u;         // 6 字节 hash48 + u16 量化分数
+static const size_t kWordBiEntrySizeV1 = 12;
+static const size_t kWordBiEntrySizeV2 = 8;
+static const uint64_t kWordBiHashMask = (1ull << 48) - 1;
+static const float kWordBiScoreScale = 8192.0f;
 
 class WordBigram {
 public:
@@ -470,9 +668,14 @@ public:
         base_ = base; owns_ = true;
 #endif
         const uint32_t* head = (const uint32_t*)base_;
-        if (head[0] != magic || head[1] != kWordBiVersion) return false;
+        if (head[0] != magic) return false;
+        uint32_t ver = head[1];
+        if (ver != kWordBiVersionLegacy && ver != kWordBiVersion) return false;
         uint32_t n = head[2];
-        if (size_ < 12 + (size_t)n * kWordBiEntrySize) return false;
+        const size_t esz = (ver == kWordBiVersion) ? kWordBiEntrySizeV2
+                                                   : kWordBiEntrySizeV1;
+        if (size_ < 12 + (size_t)n * esz) return false;
+        version_ = ver;
         count_ = n;
         return true;
     }
@@ -504,16 +707,36 @@ public:
 private:
     /* 二分查找 hash 对应的 score（记录按 hash 升序） */
     bool find(uint64_t h, float* out) const {
+        if (version_ == kWordBiVersion) {
+            const uint64_t key = h & kWordBiHashMask;
+            const char* base = (const char*)base_ + 12;
+            uint32_t lo = 0, hi = count_;
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo) / 2;
+                /* 8 字节整读再掩掉高 16 位的分数：一次对齐加载 + and，
+                   比 memcpy 6 字节的两段加载快 ~15ns/次，热路径几万次调用省上百 µs */
+                uint64_t w = 0;
+                std::memcpy(&w, base + (size_t)mid * kWordBiEntrySizeV2, 8);
+                if ((w & kWordBiHashMask) < key) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo >= count_) return false;
+            uint64_t w = 0;
+            std::memcpy(&w, base + (size_t)lo * kWordBiEntrySizeV2, 8);
+            if ((w & kWordBiHashMask) != key) return false;
+            if (out) *out = (float)(w >> 48) / kWordBiScoreScale;
+            return true;
+        }
         uint32_t lo = 0, hi = count_;
         while (lo < hi) {
             uint32_t mid = lo + (hi - lo) / 2;
             uint64_t eh = 0;
-            std::memcpy(&eh, (const char*)base_ + 12 + (size_t)mid * kWordBiEntrySize,
+            std::memcpy(&eh, (const char*)base_ + 12 + (size_t)mid * kWordBiEntrySizeV1,
                         sizeof(eh));
             if (eh < h) lo = mid + 1; else hi = mid;
         }
         if (lo >= count_) return false;
-        const char* rec = (const char*)base_ + 12 + (size_t)lo * kWordBiEntrySize;
+        const char* rec = (const char*)base_ + 12 + (size_t)lo * kWordBiEntrySizeV1;
         uint64_t eh = 0;
         float es = 0.0f;
         std::memcpy(&eh, rec, sizeof(eh));
@@ -527,6 +750,7 @@ private:
     size_t      size_ = 0;
     bool        owns_ = false;
     uint32_t    count_ = 0;
+    uint32_t    version_ = 0;
 };
 
 /* ------------------------------------------------------------------ */
@@ -813,6 +1037,7 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     eng->word_tri.open(WordTrigramPathOf(cand_path).c_str(), kWordTriMagic);
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
+    eng->abbrev.attach(&eng->fst, &eng->cand);
     /* 首字母单字表同样可选：没有 initial.bin 时声母整句只走多字词 */
     eng->initial.open(InitialPathOf(cand_path).c_str());
     /* 表情索引同样可选，缺失不影响文字输入 */

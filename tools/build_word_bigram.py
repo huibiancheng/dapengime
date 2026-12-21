@@ -16,12 +16,14 @@
      所以表里只该有"确实常搭配"的组合。高频但无搭配关系的词对
      （的+时候之外的大量组合）PMI 接近 0，不会挤进来。
 
-产物 word_bigram.bin 布局（运行时 mmap + 二分查找）：
-  [u32 magic 'WDBG'][u32 version][u32 count]
-  [count x {u64 pair_hash, f32 score}]，按 pair_hash 升序
-pair_hash = FNV-1a 64(前词 UTF-8 + 0x01 + 后词 UTF-8)，与运行时同款。
+产物 word_bigram.bin 布局 v2（运行时 mmap + 二分查找）：
+  [u32 magic 'WDBG'][u32 version=2][u32 count]
+  [count x {u8 hash48[6], u16 score_q}]，按 48 位 hash 升序
+pair_hash = FNV-1a 64(前词 UTF-8 + 0x01 + 后词 UTF-8)，取低 48 位（4.9 万 vs
+13.8 万条时碰撞概率 < 1e-4，构建时会检测，撞了就报错）；score_q = round(score*8192)
+存 u16——原来 u64+f32 这 12 字节是纯随机数，gzip 只能压到 96%，纯属白占空间。
 
-加 --tri-out 时同时输出 word_trigram.bin（magic 'WDTG'，记录同款 12 字节）：
+加 --tri-out 时同时输出 word_trigram.bin（magic 'WDTG'，记录同款 8 字节）：
   hash = FNV-1a 64(a + 0x01 + b + 0x01 + c)，与 core 的 hash_triple 对齐；
   score 用条件 PMI：log10(c_abc * c_b / (c_ab * c_bc)) 再按次数收缩。
   trigram 只给整句 n-best 重排用，不进 DP，所以统计口径比 bigram 更严
@@ -52,7 +54,10 @@ from collections import Counter
 
 WDBG_MAGIC = 0x47424457          # 小端写出即 "WDBG"（词级 bigram）
 WDTG_MAGIC = 0x47544457          # 小端写出即 "WDTG"（词级 trigram）
-WDBG_VERSION = 1
+WDBG_VERSION = 2                 # 6 字节 hash48 + u16 量化分数
+HASH48_MASK = (1 << 48) - 1
+SCORE_SCALE = 8192.0
+SCORE_Q_MAX = 65535
 FNV_OFFSET = 14695981039346656037
 FNV_PRIME = 1099511628211
 
@@ -325,8 +330,36 @@ def build_tri_scores(words, counts, pairs, triples, min_count, shift):
     return out
 
 
+def _compact_recs(recs):
+    """[(u64 hash, score)] -> 按 hash48 升序的 [(u64 hash48, u16 qscore)]，检查截断碰撞。"""
+    out = []
+    for h, score in recs:
+        q = int(round(score * SCORE_SCALE))
+        if q < 0:
+            q = 0
+        elif q > SCORE_Q_MAX:
+            sys.stdout.write("警告: 分数 %.3f 超出 u16 量化上限，已截断\n" % score)
+            q = SCORE_Q_MAX
+        out.append((h & HASH48_MASK, q))
+    out.sort(key=lambda r: r[0])
+    for i in range(1, len(out)):
+        if out[i][0] == out[i - 1][0]:
+            raise RuntimeError("48 位 hash 截断碰撞: %x，请增加哈希位宽" % out[i][0])
+    return out
+
+
+def _write_compact(path, magic, recs):
+    compact = _compact_recs(recs)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<III", magic, WDBG_VERSION, len(compact)))
+        for h, q in compact:
+            f.write(h.to_bytes(6, "little"))
+            f.write(struct.pack("<H", q))
+    return len(compact)
+
+
 def write_bin(path, items, max_pairs):
-    """items: {(a,b): (score, count)}。按次数裁剪后按 hash 升序写盘。"""
+    """items: {(a,b): (score, count)}。按次数裁剪后按 hash48 升序写盘。"""
     ranked = sorted(items.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))
     if max_pairs and len(ranked) > max_pairs:
         ranked = ranked[:max_pairs]
@@ -334,16 +367,12 @@ def write_bin(path, items, max_pairs):
     for (a, b), (score, _c) in ranked:
         h = fnv1a64(a.encode("utf-8") + b"\x01" + b.encode("utf-8"))
         recs.append((h, score))
-    recs.sort(key=lambda r: r[0])
-    with open(path, "wb") as f:
-        f.write(struct.pack("<III", WDBG_MAGIC, WDBG_VERSION, len(recs)))
-        for h, score in recs:
-            f.write(struct.pack("<Qf", h, score))
-    return len(recs), len(ranked)
+    n = _write_compact(path, WDBG_MAGIC, recs)
+    return n, len(ranked)
 
 
 def write_bin_tri(path, items, max_triples):
-    """items: {(a,b,c): (score, count)}。按次数裁剪后按 hash 升序写盘。
+    """items: {(a,b,c): (score, count)}。按次数裁剪后按 hash48 升序写盘。
 
     格式与 word_bigram.bin 同款，只有 magic 不同（WDTG）；hash 与运行时
     WordBigram::hash_triple 对齐：FNV-1a64(a + '\\x01' + b + '\\x01' + c)。
@@ -356,12 +385,8 @@ def write_bin_tri(path, items, max_triples):
         h = fnv1a64(a.encode("utf-8") + b"\x01" + b.encode("utf-8")
                     + b"\x01" + c.encode("utf-8"))
         recs.append((h, score))
-    recs.sort(key=lambda r: r[0])
-    with open(path, "wb") as f:
-        f.write(struct.pack("<III", WDTG_MAGIC, WDBG_VERSION, len(recs)))
-        for h, score in recs:
-            f.write(struct.pack("<Qf", h, score))
-    return len(recs), len(ranked)
+    n = _write_compact(path, WDTG_MAGIC, recs)
+    return n, len(ranked)
 
 
 def main():

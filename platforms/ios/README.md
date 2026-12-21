@@ -38,7 +38,7 @@ platforms/ios/
    mint install yonaskolb/XcodeGen
    ```
 
-2. 复制词库（默认集约 51 MB，不含简拼索引）：
+2. 复制词库（默认集约 33 MB，不含简拼索引）：
 
    ```bash
    cd platforms/ios
@@ -47,7 +47,7 @@ platforms/ios/
 
    需要简拼（`nh` → 你好）和声母整句（`wsm` → 为什么）时用
    `./prepare_data.sh --full`，会再加 `abbrev.bin`、`initial.bin`、
-   `bigram_seed.bin`、`word_bigram.bin` 和 `word_trigram.bin`（约 70 MB），真机内存吃紧时请退回默认集。
+   `bigram_seed.bin`、`word_bigram.bin` 和 `word_trigram.bin`（约 42 MB），真机内存吃紧时请退回默认集。
 
 3. 生成工程：
 
@@ -98,7 +98,7 @@ iOS 键盘扩展被系统限制在约 50~60 MB 驻留内存，超限会被 jetsa
 核心对 FST / 候选块 / 用户词库都用 `mmap` 只读加载，实际驻留随访问页增长，
 但仍建议：
 
-- 默认只用 `prepare_data.sh` 的四个文件（约 51 MB）；
+- 默认只用 `prepare_data.sh` 的四个文件（约 33 MB）；
 - 真机出现「键盘闪退 / 变回系统键盘」时，先去掉 `emoji.bin` 再试；
 - 后续如果要做 App Store 版本，建议用 `tools/` 里的构建脚本裁一份更小的 iOS 专用词典，
   而不是把桌面全量词库塞进扩展。

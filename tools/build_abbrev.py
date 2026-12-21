@@ -8,18 +8,21 @@
   就得到简拼键 nh。同一个词可能有多个拼音变体（重 有 chong/zhong 两读），
   会生成多个简拼键，全部保留。
 
-产物 abbrev.bin（小端，可 mmap）：
-  [u32 magic 'ABB2'][u32 count][u32 offsets[count]]  ← 按 key 字典序
-  块: [u16 keylen][key][u32 n]
-      n x {u16 wlen, word bytes, f32 weight, u16 pylen, py bytes}
-  块内候选按 weight 降序，每键最多 MAX_PER_KEY 条。
+产物 abbrev.bin v3（magic 'ABB3'，小端，可 mmap，格式见 tools/dictfmt.py）：
+  [u32 magic][u32 count][u32 off_bytes]
+  [offsets: count x off_bytes]  ← 按 key 字典序，指向块
+  块: [u8 keylen][key][u8 n]
+      n x { [u32 ref], [u16 weight=round(w*32)] }
+      ref = (拼音 key 下标 << 8) | 该词在候选表对应拼音块内的序号
 
-每个候选附带完整连写拼音（py），是为了混拼（fenghl → 风火轮）：
+每个候选仍然"带"完整连写拼音（py），是为了混拼（fenghl → 风火轮）：
 混拼输入先转成简拼键（前缀音节取首字母 + 剩余声母 → fhl），
 再查这个索引，最后用 py 校验"前缀确实以全拼形式出现、且音节边界对齐"。
-不存 py 的话只能去 FST 上遍历整棵子树，实测 feng 前缀要 30~60ms。
+v3 不再逐条重复存 word / py / f32 权重（那三项占 18MB 里的 15MB），
+而是回指 candidates.bin + keys.bin（构建时按同一套词库排序算序号，
+读端按 ref 取词和拼音），整文件从 18.1MB 降到约 4.6MB。
 
-v1（magic 'ABBR'）没有 pylen/py 两个字段，读取端按 magic 兼容。
+旧布局 v1（magic 'ABBR'）与 v2（magic 'ABB2'）读取端仍兼容。
 
 用法:
   python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin
@@ -27,11 +30,11 @@ v1（magic 'ABBR'）没有 pylen/py 两个字段，读取端按 magic 兼容。
 import math
 import os
 import re
-import struct
 import sys
 from collections import defaultdict
 
-MAGIC = 0x32424241        # 'ABB2'（v1 是 'ABBR'，无 py 字段）
+import dictfmt
+
 MAX_PER_KEY = 64          # 每键候选上限：2 字母键歧义极大，全留没意义
 MIN_WORD_LEN = 2          # 单字不做简拼（一个字母要打什么？）
 MAX_WORD_LEN = 6          # 超过 6 字的长词由 extend_abbrev.py 追加，避免重排旧权重
@@ -144,6 +147,7 @@ def main():
         return lex_weight * 0.7
 
     groups = defaultdict(dict)   # abbrev -> {word: (weight, py)}
+    py_groups = defaultdict(list)  # 与 build_dict_v2.py 相同的候选表分组（算 ref 用）
     total = 0
     used = 0
     bad_split = 0
@@ -151,9 +155,20 @@ def main():
         if not line or line.startswith('#'):
             continue
         parts = line.rstrip('\n').split('\t')
-        if len(parts) < 3:
+        if len(parts) < 2:
             continue
         py, word = parts[0], parts[1]
+        # --- 候选表映射：与 build_dict_v2.py 完全相同的读法与默认值 ---
+        try:
+            freq = float(parts[2]) if len(parts) > 2 else 1.0
+        except ValueError:
+            freq = 1.0
+        if freq <= 0:
+            freq = 1.0
+        py_groups[py].append((word, freq))
+        # --- 简拼候选 ---
+        if len(parts) < 3:
+            continue
         total += 1
         if not (MIN_WORD_LEN <= len(word) <= MAX_WORD_LEN):
             continue
@@ -177,35 +192,22 @@ def main():
         if old is None or w > old[0]:
             slot[word] = (w, py)
 
+    sorted_pys = sorted(py_groups)
+    key_index = {py: i for i, py in enumerate(sorted_pys)}
+    block_words = []
+    for py in sorted_pys:
+        es = sorted(py_groups[py], key=lambda e: (-e[1], e[0]))
+        block_words.append([w for w, _ in es])
+
     kept = 0
-    blocks = []
-    for key in sorted(groups):
+    out_groups = {}
+    for key in groups:
         items = sorted(groups[key].items(), key=lambda kv: (-kv[1][0], kv[0]))[:MAX_PER_KEY]
         kept += len(items)
-        kb = key.encode()
-        blk = bytearray()
-        blk += struct.pack('<H', len(kb)) + kb
-        blk += struct.pack('<I', len(items))
-        for word, (w, py) in items:
-            wb = word.encode('utf-8')
-            pb = py.encode()
-            blk += struct.pack('<H', len(wb)) + wb + struct.pack('<f', w)
-            blk += struct.pack('<H', len(pb)) + pb
-        blocks.append(bytes(blk))
+        out_groups[key] = [(word, w, py) for word, (w, py) in items]
 
-    n = len(blocks)
-    header = struct.pack('<II', MAGIC, n)
-    offs = []
-    cur = 8 + n * 4
-    for b in blocks:
-        offs.append(cur)
-        cur += len(b)
-    with open(out_path, 'wb') as f:
-        f.write(header)
-        for o in offs:
-            f.write(struct.pack('<I', o))
-        for b in blocks:
-            f.write(b)
+    dictfmt.write_abbrev_v3(out_path, out_groups, key_index, block_words)
+    n = len(out_groups)
 
     size = os.path.getsize(out_path)
     print(f'词条: {total}, 参与简拼: {used}, 切分失败: {bad_split}')

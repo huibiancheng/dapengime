@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "generated_at": "2026-12-01",
+  "generated_at": "2026-12-21",
   "note": "运行时词库产物；仅在源料或生成工具变化时重建，日常构建直接复用",
   "generator": {
     "dict": "tools/build_dict_v2.py",
@@ -12,20 +12,20 @@
   },
   "files": {
     "base.fst": {
-      "size": 12551376,
-      "sha256": "14e84cdf1090beaebb8458284ccf489dfe985c0892094153baf3dd11c3699d83"
+      "size": 7172976,
+      "sha256": "5842cc129e84ba04bdab16b3538ac0a1a18c897a1d35e8a23a3f9b5f278a02ae"
     },
     "keys.bin": {
-      "size": 20466182,
-      "sha256": "850ab130550d625321f530b1931432d448cf1368a2120045df3bb38a9bba2127"
+      "size": 10399028,
+      "sha256": "fae365c0a1261c11a64f7009fdd8fe38a4c2e8a58a0579f6cbe2bf0bfa1bafda"
     },
     "candidates.bin": {
-      "size": 19821551,
-      "sha256": "8979b7b2ecab41d9c6744576368ab90b1de25529dbda772170a74c7b747609fa"
+      "size": 14397010,
+      "sha256": "9b4f0adb78148dbdf0ae925ef79c21e146a6cc1e3dd45fd59203d4f35db5189f"
     },
     "abbrev.bin": {
-      "size": 18106066,
-      "sha256": "439f84bd7a9021a617426eea85ff29ec7082f498806e319da613125348324237"
+      "size": 4741501,
+      "sha256": "aff24e35676d995b0509ff8baf5e6c0eadefe332ac61c3b92e3925182f22e159"
     },
     "initial.bin": {
       "size": 12782,
@@ -36,12 +36,13 @@
       "sha256": "ce8666fc9f78f7a811273262ad40d18a366bc25dd8cd958fdb329cb14e8c35e7"
     },
     "word_bigram.bin": {
-      "size": 1659900,
-      "sha256": "132d7ddce84e0724e7d044d4223a286df78047830df6b9977389539087c053b3"
+      "size": 1106604,
+      "sha256": "0b01fb458e3c564c29f405d044958c4fa5b22fde2e8cbe15d24fbc5ddd2e95e3"
     },
     "word_trigram.bin": {
-      "size": 1156380,
-      "sha256": "ecdcd65d62d83a8ea509b63d5551f0faa43d4d22d9d03139580061930fab05fd"
+      "size": 770924,
+      "sha256": "8da5e406a0cefb54bba9e0987bf8c617921e5d0eaf63ee000338712cbb2f1dbe"
     }
-  }
+  },
+  "format": "v3"
 }

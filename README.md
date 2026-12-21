@@ -69,11 +69,11 @@
 | 项 | 数值 |
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
-| 磁盘占用 | `base.fst` 12.0 MB + `candidates.bin` 18.9 MB + `keys.bin` 15.5 MB |
-| 简拼索引 | `abbrev.bin` 17.3 MB，18.1 万键 / 49.5 万候选（含混拼校验用的拼音，7~20 字长词已收录） |
+| 磁盘占用（v3） | `base.fst` 7.2 MB + `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 42.0 MB，v2 为 77.1 MB） |
+| 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
-| 词级搭配表 | `word_bigram.bin` 1.6 MB，13.8 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基，补"中国\|人民"这类多字词歧义） |
-| 三元搭配表 | `word_trigram.bin` 1.1 MB，9.6 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
+| 词级搭配表 | `word_bigram.bin` 1.1 MB，13.8 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基，补"中国\|人民"这类多字词歧义） |
+| 三元搭配表 | `word_trigram.bin` 0.77 MB，9.6 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
 
@@ -154,7 +154,7 @@ GitHub 直连不通时，用 `https://fastly.jsdelivr.net/gh/<owner>/<repo>@mast
 ime/
 ├── core/
 │   ├── include/ime_core.h      # C ABI 接口（跨平台唯一契约）
-│   ├── include/ime_fst.h       # FST 构建器与只读 reader (v2)
+│   ├── include/ime_fst.h       # FST 构建器与只读 reader (v3，兼容 v2/v1)
 │   ├── include/ime_config.h    # 用户配置：JSON 读取 + 跨平台数据目录
 │   └── src/
 │       ├── ime_fst.cpp         # DAWG 最小化 + mmap 加载 + 三种查询
@@ -164,9 +164,11 @@ ime/
 │       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
-│   ├── build_dict_v2.py        # 构建压缩 FST（Python，无需编译器）
-│   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin（nh -> 你好）
+│   ├── dictfmt.py              # v3 二进制格式的读写公共库（构建 / 迁移脚本共用）
+│   ├── build_dict_v2.py        # 构建压缩 FST v3（Python，无需编译器）
+│   ├── build_abbrev.py         # 构建简拼/混拼索引 abbrev.bin v3（nh -> 你好）
 │   ├── extend_abbrev.py        # 往已有索引追加 7~10 字长词，不动老权重
+│   ├── convert_abbrev_v3.py    # 把旧版 ABB2/ABBR 的 abbrev.bin 原地格式迁移到 ABB3
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI）
@@ -192,12 +194,14 @@ ime/
 │   ├── pinyin_full.txt         # 全量单字拼音表
 │   ├── essay.txt               # Rime 通用词库
 │   ├── lexicon.txt             # 转换后的统一格式词库
-│   ├── base.fst                # 压缩 FST 结构（6.7 MB）
-│   ├── keys.bin                # key -> 候选表偏移索引（5.5 MB）
-│   ├── candidates.bin          # 候选词表（6.1 MB）
+│   ├── base.fst                # 压缩 FST 结构 v3（7.2 MB）
+│   ├── keys.bin                # 哈希索引 + 前缀压缩块 v3（10.4 MB）
+│   ├── candidates.bin          # 候选词表 CAN3（14.4 MB）
+│   ├── abbrev.bin              # 简拼索引 ABB3，回指候选表（4.7 MB）
 │   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
-│   ├── word_bigram.bin         # 语料统计的词级搭配表（1.6 MB，13.8 万条）
-│   └── word_trigram.bin        # 语料统计的三元搭配表（1.1 MB，9.6 万条，n-best 重排用）
+│   ├── bigram_seed.bin         # 字级搭配种子（2.8 MB）
+│   ├── word_bigram.bin         # 语料统计的词级搭配表（1.1 MB，13.8 万条）
+│   └── word_trigram.bin        # 语料统计的三元搭配表（0.77 MB，9.6 万条，n-best 重排用）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -230,14 +234,16 @@ ime/
     └── build_windows.bat       # 构建并复制到 release/settings
 ```
 
-## FST v2：为什么压缩率从 0% 提到 75.9%
+## 词典格式：v2 结构压缩，v3 紧凑编码
+
+### v2：为什么压缩率从 0% 提到 75.9%
 
 v1 把候选表偏移当 value 存在终止节点上。因为每个拼音词的偏移都不同，终止态签名全不一样，DAWG 无法合并任何节点——117 万 trie 节点原样落盘（27 MB）。
 
 v2 的关键改动：**FST 只存结构（`is_final` + 转移），value 移到独立的排序 key 数组**。
 
 ```
-查询：拼音串 -> FST 走到终止态 -> DFS 重建完整 key -> 二分查 keys.bin 得候选表偏移
+查询：拼音串 -> FST 走到终止态 -> DFS 重建完整 key -> 查 keys.bin 得候选表偏移
 ```
 
 签名变成 `(is_final, 转移表)`，与具体 value 无关，结构相同的后缀可以合并：
@@ -246,37 +252,78 @@ v2 的关键改动：**FST 只存结构（`is_final` + 转移），value 移到�
 |---|---|---|
 | trie（未压缩） | 1,173,479 | — |
 | v1（value 在节点） | 1,173,479 | base.fst 27 MB |
-| **v2（结构 + 独立 value）** | **283,081（压缩 75.9%）** | **base.fst 6.7 MB** |
+| v2（结构 + 独立 value） | 283,081（压缩 75.9%） | base.fst 6.7 MB（旧口径） |
 
 `zhong` / `wang` / `zhang` 的 `ang` 后缀在 v2 里确实复用了同一条 `g→终态` 路径。
 
-## 二进制格式
+### v3：9 个运行时文件 77.1 MB → 42.0 MB（-46%）
+
+v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"。v3 把每份文件都换成按实际取值范围编码的紧凑布局，读端仍全部 mmap 零拷贝：
+
+| 文件 | v2 | v3 | 主要改动 |
+|---|---|---|---|
+| `base.fst` | 12.55 MB | 7.17 MB | 状态表拆成 `begin(u32)` + `flags(u16: 终止位 + 弧数)`；弧改 `target(u32)` 数组 + `label(u8)` 数组，去掉 3 字节对齐填充 |
+| `keys.bin` | 20.47 MB | 10.40 MB | 二分数组（key bytes + u64 value）改为开放定址哈希表（负载 75%（cap = n + n/3 + 1））+ 每 16 个相邻 key 一块的前缀压缩块；value 降为 u32 |
+| `candidates.bin` | 19.82 MB | 14.40 MB | `CAN3`：块头/词长 `u8`（255 转义 u32）、权重定点 `u16=round(w*32)`、偏移 24 位（文件 ≥16 MB 自动升 32 位） |
+| `abbrev.bin` | 18.11 MB | 4.74 MB | `ABB3`：不再重复存词和拼音，改为 `ref=(key 序号<<8)|ordinal` 回指候选表，权重同样定点 u16；499,618 条候选 100% 可回指 |
+| `word_bigram.bin` | 1.66 MB | 1.11 MB | `WDBG v2`：48 位 FNV-1a 哈希 + 定点 u16 分数（8192 倍），8 字节/条，二分查找 |
+| `word_trigram.bin` | 1.16 MB | 0.77 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI |
+| 合计（9 个运行时文件） | 77.1 MB | 42.0 MB | `tar.xz -9e` 约 17.9 MB（曾 23.5 MB），zip -9 约 23.4 MB |
+
+读端（`core/src/ime_fst.cpp`、`ime_core.cpp`）向后兼容：旧版 `IMEF v2`、`IKEY v1 / 无 magic`、`CAND`、`ABB1/ABB2`、`WDBG/WDTG v1` 仍可打开；新构建工具统一写 v3。权重/分数定点化对排序无可感知影响（`*32` 误差 ≤ 1/64，`*8192` 误差 ≤ 1/16384）。
+
+## 二进制格式（v3，小端，可 mmap）
 
 ### base.fst
 
 ```
-[FstHeader]  24 bytes: magic 'IMEF' / version=2 / num_states / num_arcs / start_state / reserved
-[FstState] x N, 12 bytes: arcs_begin(u32) / arcs_count(u32) / is_final(u32)
-[FstArc]   x M,  8 bytes: label(u8) / pad(3) / target(u32)
+[FstHeader 24B] magic 'IMEF' / version=3 / num_states / num_arcs / start_state / reserved
+[u32 state_begin[num_states]]   每条弧目标数组/标签数组的起始下标（弧紧密连续）
+[u16 state_flags[num_states]]   bit15=is_final，低 15 位=arcs_count
+[u32 arc_target[num_arcs]]
+[u8  arc_label[num_arcs]]
 ```
 
 ### keys.bin
 
 ```
-[u32 count] [u32 offsets[count]] [blob]
-blob 项 = [u16 key_len][key bytes][u64 value=候选表偏移]
+[u32 'IKEY'][u32 version=3][u32 n][u32 cap][u32 block_size=16][u32 nblocks]
+[u32 slots[cap]]              开放定址：0=空，否则 key 下标+1，fnv1a32(key) % cap 起线性探测
+[u32 block_offsets[nblocks]]
+blob: 每块 ≤16 条，每条 [u8 prefix_len][u8 suffix_len][suffix bytes][u32 value]
 ```
 
-key 按字典序排列，`FstReader::lookup()` 用二分查找。
+key 仍按字典序排列；`lookup()` 先哈希定位 slot，再在所属 16 条块内做前缀解码拿到 key bytes 与 value。`key_at_index()` 供 abbrev 回指按序号取拼音。
 
 ### candidates.bin
 
 ```
-[u32 magic 'CAND'] [u32 count] [u32 offsets[count]] [候选块...]
-候选块 = [u32 n] + n x { [u16 len][UTF-8 bytes][f32 weight] }
+[u32 'CAN3'][u32 count][u32 off_bytes(3|4)]
+[offsets: count x off_bytes]
+blob: 块 [u8 n]（n==255 时跟 u32），
+      每条 [u8 len]（len==255 时跟 u32）+ UTF-8 word + [u16 weight=round(w*32)]
 ```
 
-三份文件全是相对偏移、固定小端，可安全 mmap。
+偏移是文件内绝对字节偏移，块和词条都按权重降序排列，`ordinal` 即词条在块内的下标。
+
+### abbrev.bin
+
+```
+[u32 'ABB3'][u32 count][u32 off_bytes(3|4)]
+[offsets: count x off_bytes]  按简拼 key 字典序
+块: [u8 keylen][key][u8 n]（n==255 时跟 u32）
+    n x { [u32 ref], [u16 weight=round(w*32)] }
+ref = (keyidx << 8) | ordinal_in_candidates_block
+```
+
+### word_bigram.bin / word_trigram.bin
+
+```
+[u32 magic 'WDBG'/'WDTG'][u32 version=2][u32 count]
+count x { u8 hash48[6]（FNV-1a64 低 48 位，小端）; u16 qscore=round(score*8192) }
+```
+
+按 `hash48` 升序，二分查找；读端一次 8 字节加载同时取 hash 与分数，避免跨块解包开销。
 
 ## 查询模式（C ABI）
 
@@ -314,7 +361,7 @@ key 按字典序排列，`FstReader::lookup()` 用二分查找。
 ### 简拼（只打声母）
 
 `abbrev.bin` 是独立索引：`build_abbrev.py` 把词键 `nihao` 按音节切开、每音节取首字母
-得到 `nh`，再按词权降序每键存最多 64 条（17.3 MB / 18.1 万键 / 49.5 万候选）。
+得到 `nh`，再按词权降序每键存最多 64 条，v3 不再重复存词，用 `ref` 回指候选表（4.7 MB / 18.1 万键 / 49.5 万候选）。
 基础索引只收 2~6 字词；7~20 字的长专名（中华人民共和国、中国人民解放军）
 由 `extend_abbrev.py` 增量追加，**不重排老词权重**——全量重建会因词频语料不同
 让「你好」这类老词权重整体掉三成，排序回归。
@@ -511,7 +558,7 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **词级搭配**（`word_bigram.bin`，1.6 MB）：构建期用开源中文语料（LCCC 口语对话 +
+2. **词级搭配**（`word_bigram.bin`，1.1 MB）：构建期用开源中文语料（LCCC 口语对话 +
    AISHELL 语音转写 + 中文维基）统计相邻词对的 PMI（点互信息），按共现次数收缩后只保留
    正搭配（13.8 万条）。运行时 mmap + 二分查找，命中加分、未命中不加不减。它补的是
    字级种子管不到的地方——`zgrm` 的「中国\|人们」和「中国\|人民」都是合法切分，词频只差
@@ -520,7 +567,7 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。
-4. **三元搭配**（`word_trigram.bin`，1.1 MB，9.6 万条）：相邻三个词的条件 PMI
+4. **三元搭配**（`word_trigram.bin`，0.77 MB，9.6 万条）：相邻三个词的条件 PMI
    （`log10(c_abc·c_b/(c_ab·c_bc))` = `P(c|a,b)/P(c|b)`），**只给整句 n-best 重排用**。
    DP 每条边只看得到前一个词，「现在\|几点\|了」这种要看三个词才定的错，只能等整句
    解完再补分。文件缺失时重排退化成只用二元搭配。
@@ -636,16 +683,24 @@ python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的�
 python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
-python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引（2~6 字）
-python tools/extend_abbrev.py data/abbrev.bin data/lexicon.txt data/abbrev.bin  # 追加 7~10 字长词
+python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引 v3（2~6 字）
+python tools/extend_abbrev.py data/abbrev.bin data/lexicon.txt data/abbrev.bin  # 追加 7~10 字长词（v3）
+# 或者在已有 ABB2/ABBR 索引上原地做格式迁移（保留原权重，无需 zhconv）：
+python tools/convert_abbrev_v3.py data/abbrev.bin data/candidates.bin data/keys.bin data/abbrev.bin
 python tools/build_initial.py data/lexicon.txt data/initial.bin # 首字母单字表（声母整句）
 python tools/build_word_bigram.py --corpus <中文语料> --out data/word_bigram.bin --tri-out data/word_trigram.bin  # 词级搭配
 python tools/build_emoji.py                                     # 表情索引（需 python3-emoji）
 python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 ```
 
+> 数据文件格式统一为 v3；迁移老数据时，`build_dict_v2.py` 重建 `base.fst`/`keys.bin`/`candidates.bin`，
+> `build_word_bigram.py` 重建两张词搭配表，`convert_abbrev_v3.py` 把旧 `abbrev.bin` 原地升到 ABB3。
+> 引擎读端保留 v2/v1 兼容，混用旧文件也能打开，但 `abbrev.bin v3` 依赖同批 `keys.bin`/`candidates.bin`，必须成套替换。
+
 `abbrev.bin` 必须和 `candidates.bin` 放在同一目录：引擎按候选表的路径推导出
-`abbrev.bin`，文件缺失时简拼功能自动关闭，全拼照常可用。
+`abbrev.bin`，文件缺失时简拼功能自动关闭，全拼照常可用。v3 的 `abbrev.bin` 内部
+用 `ref` 回指 `keys.bin`/`candidates.bin`，三者必须同批生成（或一起用
+`convert_abbrev_v3.py` 迁移），不能只换其中一个。
 
 `initial.bin` 同样放在候选表同目录，只在声母整句里补"单字母 → 单字"这一跳；
 缺失时声母整句自动降级为多字词路径，不影响全拼和简拼。
@@ -682,8 +737,8 @@ python3 tools/build_word_bigram.py --corpus spoken_lccc.txt spoken_asr.txt wiki_
 ```
 
 口径：bigram 用 PMI（`log10(c_ab·N/(c_a·c_b))`）再按共现次数收缩，只留正搭配
-（13.8 万条，1.6 MB）；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`），只收
-词频前 1.5 万词参与的（9.6 万条，1.1 MB，`--tri-min-count 8`）。也可以 `--corpus`
+（13.8 万条，1.1 MB）；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`），只收
+词频前 1.5 万词参与的（9.6 万条，0.77 MB，`--tri-min-count 8`）。也可以 `--corpus`
 指向任意 UTF-8 纯文本（`--format text`，一行一段）或 JSONL（自动找
 `completion`/`text`/`content` 字段），换语料复现。整个统计过程只在构建期进行，
 运行时仍然完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
@@ -694,14 +749,14 @@ python3 tools/build_word_bigram.py --corpus spoken_lccc.txt spoken_asr.txt wiki_
 不转换的话「因为/现在/已经/他们」这类高频虚词拿不到真实词频，会被同音生僻词
 （淫威、易经）压到候选后面。
 
-实测：75.8 万词条 / 47.8 万拼音键，构建约 40 秒，三种查询全通过。
+实测：95.0 万词条 / 64.4 万拼音键，`build_dict_v2.py` 约 17 秒 / 1.3 GB 内存，`verify_format_v2.py` 三种查询全通过。
 
 ### 方式二：C++ 核心引擎（MinGW 已验证）
 
 本机已用 WinLibs MinGW-w64（GCC 16.2.0）编译通过。`build.bat` 也可在 PATH 有 `g++` 时直接使用。
 
 ```bash
-# C++ 构建器与 Python 版生成的三个二进制文件 MD5 字节级一致
+# C++ 构建器写 v3（base.fst/keys.bin/candidates.bin），与 Python 版格式一致；abbrev.bin 需另跑 Python 工具
 build/build_dict.exe data/lexicon.txt data/base.fst data/keys.bin data/candidates.bin
 build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 ```
@@ -710,7 +765,7 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、累积成词、候选脏数据闸门、接口参数契约，共 320 条）：
+声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 389 条）：
 
 ```bash
 test/run_tests.bat          # Windows：编译到 build/ 后直接跑
@@ -744,10 +799,22 @@ build_ts.bat
 
 - `ime_setup.exe` — 安装/卸载程序，双击显示菜单，自动弹 UAC 提权
 - `ime_tsf.dll` — TSF 输入法 COM 组件（全静态链接，除系统 DLL 外无额外依赖）
-- `base.fst` / `keys.bin` / `candidates.bin` — 词典，必须与 DLL 放同一目录
+- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 42 MB），必须与 DLL 放同一目录
 - `install.bat` / `uninstall.bat` — 命令行快捷方式
 
 把整个 `release/` 目录交给用户，双击 `ime_setup.exe` 安装，出现「设置 → 应用」里的卸载项；再次运行选「卸载」即可干净移除（注销 TSF 各类别、删文件、删注册表、清 HKCU 缓存）。`/dryrun` 参数只打印不改动。
+
+发布给用户的压缩包：
+
+```bash
+# Windows：build_ts.bat 之后运行，产物 dist\dapeng-ime-windows-<VERSION>.zip
+platforms\windows\pack_release.bat
+
+# Linux/macOS：同时产出 zip（通用，约 23 MB）和 tar.xz（LZMA2 最高压缩，约 18 MB）
+packaging/windows/make-release-archive.sh
+```
+
+> v3 词典本身已经把 77 MB 压到 42 MB；再套一层 `tar.xz -9e` 约 18 MB、zip -9 约 23 MB。Android APK 里 assets 默认走 deflate 压缩（只对 `onnx`/`txt` 关了压缩），APK 随词典缩小同步变小；Android 的 `ASSET_VERSION` 已升到 `.v6`，覆盖安装后会重新解压新格式。
 
 **`platforms/windows/build/` — 开发验证**：`test_tsf.exe`（COM 冒烟测试）、`test_setup.exe`（安装器逻辑回归测试）。
 
@@ -765,7 +832,7 @@ TSF 外壳已实现：
 | 组件 | 状态 |
 |---|---|
 | 开源词库下载 + 转换（95.0 万词条 / 64.4 万键） | ✅ 完成 |
-| FST v2 / DAWG 压缩（75.9%） | ✅ 已实现并通过 Python 验证 |
+| FST v3 / DAWG 压缩（结构压缩 75.9%，全套体积 -46%） | ✅ 已实现并通过 Python 验证与回归 |
 | 精确 / 前缀 / 模糊查询 | ✅ 全部验证通过 |
 | 简拼索引（`abbrev.bin`，18.1 万键） | ✅ 已实现，缺文件自动降级为全拼 |
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
@@ -773,7 +840,7 @@ TSF 外壳已实现：
 | 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
-| 磁盘二进制格式 + mmap | ✅ 格式验证通过 |
+| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，389 条回归全过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |

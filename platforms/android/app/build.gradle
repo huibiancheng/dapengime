@@ -7,7 +7,8 @@ def repoRoot = rootProject.file('../..')
 def repoData = new File(repoRoot, 'data')
 def imeAssetsDir = layout.buildDirectory.dir('generated/imeAssets').get().asFile
 
-// 只把运行时需要的二进制词典同步进 assets，避免把 lexicon.txt 等源料打进 APK
+// 只把运行时需要的二进制词典同步进 assets，避免把 lexicon.txt 等源料打进 APK。
+// .bin 不列入 noCompress，会按默认 deflate 压缩进 APK（安装后由 ensureAssets 解压到私有目录）
 def syncImeData = tasks.register('syncImeData', Copy) {
     from(repoData) {
         include 'base.fst'

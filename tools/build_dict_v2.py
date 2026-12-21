@@ -1,28 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-FST v2 构建器 — 真正可压缩的 DAWG
+FST v3 构建器 — 真正可压缩的 DAWG（紧凑布局）
 
 与 v1 的关键区别：
   v1: value(候选表偏移) 存在终止节点，每个词的偏移不同 → 终止态无法合并 → 压缩率 0%
-  v2: FST 只存结构 (is_final + 转移)，value 存到独立的排序 key-value 数组，
+  v2: FST 只存结构 (is_final + 转移)，value 存到独立的排序 key 数组，
       查询时重建 key 后二分查找 → 终止态可合并 → 压缩率 ~76%
+  v3: 在 v2 基础上紧凑化（体积再降近半，格式细节见 tools/dictfmt.py）：
+      - base.fst: 状态拆成 begin:u32[] + flags:u16[]（bit15=is_final），
+                  弧拆成 target:u32[] + label:u8[]，去掉 3 字节对齐 padding
+      - keys.bin: 哈希槽 4/3·n 取模；key 按 16 条一块前缀压缩；value 降 u32
+      - candidates.bin: 偏移 3 字节（文件 <16MB 时）；块内条数/词长 u8；
+                        权重 round(w*32) 存 u16
 
-磁盘格式（小端，全相对偏移，可 mmap）：
-  [Header 24B] magic/version=2/num_states/num_arcs/start_state/num_keys
-  [State 12B] x num_states   arcs_begin, arcs_count, is_final
-  [Arc 8B] x num_arcs        label:u8, pad:3, target:u32
-  [KeyOffset u32] x num_keys 按 key 字典序，指向 KeyBlob
-  [KeyBlob]                  [key_len:u16][key_bytes][value:u64]
-
-用法: python tools/build_dict_v2.py <lexicon.txt> <base.fst> <candidates.bin>
+用法: python tools/build_dict_v2.py <lexicon.txt> <base.fst> <candidates.bin> [keys.bin]
 """
 import struct
 import sys
 from collections import defaultdict
 
-FST_MAGIC = 0x46454D49  # 'IMEF'
-FST_VERSION = 2
-CAND_MAGIC = 0x444E4143  # 'CAND'
+import dictfmt
 
 
 class Node:
@@ -68,104 +65,13 @@ def minimize(root):
     return states, start
 
 
-def write_fst(path, states, start):
-    num_states = len(states)
-    num_arcs = sum(len(s[1]) for s in states)
-
-    buf = bytearray()
-    buf += struct.pack('<IIIIII', FST_MAGIC, FST_VERSION,
-                       num_states, num_arcs, start, 0)  # reserved = 0
-
-    arcs_blob = bytearray()
-    for is_final, children in states:
-        arcs_begin = len(arcs_blob) // 8
-        buf += struct.pack('<III', arcs_begin, len(children), 1 if is_final else 0)
-        for label, target in children:
-            arcs_blob += struct.pack('<B3xI', label, target)
-
-    buf += arcs_blob
-    with open(path, 'wb') as f:
-        f.write(buf)
-    return len(buf)
-
-
-KEYS_MAGIC = 0x59454B49  # 'IKEY'
-KEYS_VERSION = 1
-
-
-def fnv1a(data):
-    h = 2166136261
-    for c in data:
-        h ^= c
-        h = (h * 16777619) & 0xFFFFFFFF
-    return h
-
-
-def write_keyindex(path, key_values):
-    """写排序 key-value 数组 + 构建期算好的哈希槽，返回字节数。
-    key_values: [(key_bytes, offset_u64)] 已排序"""
-    n = len(key_values)
-    cap = 1
-    while cap < n + n // 2 + 1:
-        cap <<= 1
-    mask = cap - 1
-    slots = [0] * cap
-    for i, (key, _) in enumerate(key_values):
-        h = fnv1a(key) & mask
-        while slots[h] != 0:
-            h = (h + 1) & mask
-        slots[h] = i + 1
-
-    offsets = []
-    blob = bytearray()
-    for key, value in key_values:
-        offsets.append(len(blob))
-        blob += struct.pack('<H', len(key))
-        blob += key
-        blob += struct.pack('<Q', value)
-
-    with open(path, 'wb') as f:
-        f.write(struct.pack('<IIII', KEYS_MAGIC, KEYS_VERSION, cap, n))
-        f.write(struct.pack('<%dI' % cap, *slots))
-        f.write(struct.pack('<%dI' % n, *offsets))
-        f.write(blob)
-    return 16 + cap * 4 + n * 4 + len(blob)
-
-
-def write_candidates(path, groups):
-    """写 candidates.bin，返回 {拼音: 偏移}"""
-    n = len(groups)
-    header_size = 8 + n * 4
-    blob = bytearray()
-    offsets = {}
-
-    for py in sorted(groups):
-        entries = groups[py]
-        entries.sort(key=lambda e: (-e[1], e[0]))
-        offsets[py] = header_size + len(blob)
-        blob += struct.pack('<I', len(entries))
-        for word, weight in entries:
-            wb = word.encode('utf-8')
-            blob += struct.pack('<H', len(wb))
-            blob += wb
-            blob += struct.pack('<f', weight)
-
-    with open(path, 'wb') as f:
-        f.write(struct.pack('<II', CAND_MAGIC, n))
-        for py in sorted(groups):
-            f.write(struct.pack('<I', offsets[py]))
-        f.write(blob)
-    return offsets, header_size + len(blob)
-
-
 def main():
     if len(sys.argv) < 4:
-        print('用法: python build_dict_v2.py <lexicon.txt> <base.fst> <candidates.bin>')
+        print('用法: python build_dict_v2.py <lexicon.txt> <base.fst> <candidates.bin> [keys.bin]')
         return 1
 
-    lex_path, fst_path, cand_path, keyindex_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[3] + '.keys'
-    if len(sys.argv) > 4:
-        keyindex_path = sys.argv[4]
+    lex_path, fst_path, cand_path = sys.argv[1], sys.argv[2], sys.argv[3]
+    keyindex_path = sys.argv[4] if len(sys.argv) > 4 else cand_path + '.keys'
 
     groups = defaultdict(list)
     with open(lex_path, 'r', encoding='utf-8') as f:
@@ -189,13 +95,13 @@ def main():
         print('词库为空')
         return 1
 
-    offsets, cand_size = write_candidates(cand_path, groups)
+    offsets, cand_size = dictfmt.write_candidates_v3(cand_path, groups)
     key_values = sorted((py.encode('utf-8'), offsets[py]) for py in offsets)
 
     root = build_trie([py for py, _ in key_values])
     states, start = minimize(root)
-    fst_size = write_fst(fst_path, states, start)
-    ki_size = write_keyindex(keyindex_path, key_values)
+    fst_size = dictfmt.write_fst_v3(fst_path, states, start)
+    ki_size = dictfmt.write_keyindex_v3(keyindex_path, key_values)
 
     def count_nodes(node):
         return 1 + sum(count_nodes(c) for c in node.arcs.values())
@@ -206,7 +112,7 @@ def main():
           f'压缩率: {100 * (1 - len(states) / trie_nodes):.1f}%')
     print(f'base.fst: {fst_size} 字节')
     print(f'candidates.bin: {cand_size} 字节')
-    print(f'keyindex: {ki_size} 字节')
+    print(f'keys.bin: {ki_size} 字节')
     return 0
 
 

@@ -1,16 +1,23 @@
 /*
- * build_dict - 离线词典构建工具 (FST v2)
+ * build_dict - 离线词典构建工具 (FST v3 + 候选表 CAN3)
  *
  * 输入：词库文本，每行 "拼音<TAB>词<TAB>词频"
- * 输出：base.fst（压缩 FST 结构） + keys.bin（key->value 索引） + candidates.bin（候选表）
+ * 输出：base.fst（压缩 FST）+ keys.bin（key->value 索引）+ candidates.bin（候选表 v3）
  *
  * 用法：build_dict.exe lexicon.txt base.fst keys.bin candidates.bin
  * 编译：cl /EHsc /Icore/include build_dict.cpp core/src/ime_fst.cpp
+ *
+ * 说明：与 tools/build_dict_v2.py 输出的 base.fst / keys.bin / candidates.bin
+ *      v3 格式一致（base.fst/keys.bin 由 FstBuilder::save 写出，候选表在此
+ *      按 CAN3 布局写出）。abbrev.bin 需另行用 tools/build_abbrev.py 或
+ *      tools/convert_abbrev_v3.py 生成。
  */
 
 #include "ime_fst.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,12 +28,23 @@
 #include <utility>
 #include <vector>
 
-static const uint32_t kCandMagic = 0x444E4143u;  // 'CAND'
+static const uint32_t kCandMagicV3 = 0x334E4143u;  // 'CAN3'
+static const double kWeightScale = 32.0;
+static const uint32_t kWeightMax = 65535;
 
 struct Entry {
     std::string word;
     float weight;
 };
+
+static uint16_t quant_weight(float w) {
+    double q = std::floor((double)w * kWeightScale + 0.5);
+    if (q < 0 || q > (double)kWeightMax) {
+        std::fprintf(stderr, "权重 %f 超出 u16 定点范围（0~2047.97）\n", (double)w);
+        std::exit(1);
+    }
+    return (uint16_t)q;
+}
 
 int main(int argc, char** argv) {
     if (argc < 5) {
@@ -67,8 +85,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    /* 2. 生成候选表（groups 是 map，天然按拼音字典序） */
-    std::vector<uint32_t> offsets(groups.size());
+    /* 2. 生成候选表 CAN3（groups 是 map，天然按拼音字典序）：
+     *    [u32 'CAN3'][u32 count][u32 off_bytes(3|4)]
+     *    [offsets: count x off_bytes]
+     *    blob: 块 [u8 n]（n==255 时后跟 u32），
+     *          每条 [u8 len]（len==255 时后跟 u32）+ word + [u16 weight=round(w*32)]
+     */
+    std::vector<std::string> pys;
     std::vector<uint8_t> blob;
     auto append_u32 = [&](uint32_t v) {
         blob.push_back((uint8_t)v);
@@ -76,27 +99,65 @@ int main(int argc, char** argv) {
         blob.push_back((uint8_t)(v >> 16));
         blob.push_back((uint8_t)(v >> 24));
     };
+    auto append_u16 = [&](uint16_t v) {
+        blob.push_back((uint8_t)v);
+        blob.push_back((uint8_t)(v >> 8));
+    };
 
-    size_t gi = 0;
     for (auto& kv : groups) {
-        offsets[gi] = (uint32_t)(8 + groups.size() * 4 + blob.size());
+        pys.push_back(kv.first);
         auto& vec = kv.second;
         std::sort(vec.begin(), vec.end(),
                   [](const Entry& a, const Entry& b) {
                       if (a.weight != b.weight) return a.weight > b.weight;
                       return a.word < b.word;
                   });
-        append_u32((uint32_t)vec.size());
-        for (const auto& e : vec) {
-            uint16_t len = (uint16_t)std::min(e.word.size(), (size_t)65535);
-            blob.push_back((uint8_t)len);
-            blob.push_back((uint8_t)(len >> 8));
-            blob.insert(blob.end(), e.word.begin(), e.word.begin() + len);
-            uint32_t bits;
-            std::memcpy(&bits, &e.weight, 4);
-            append_u32(bits);
+        size_t n = vec.size();
+        if (n >= 255) {
+            blob.push_back(255);
+            append_u32((uint32_t)n);
+        } else {
+            blob.push_back((uint8_t)n);
         }
-        ++gi;
+        for (const auto& e : vec) {
+            if (e.word.size() >= 255) {
+                std::fprintf(stderr, "候选词超过 254 字节: %s\n", e.word.c_str());
+                return 1;
+            }
+            uint8_t len = (uint8_t)e.word.size();
+            blob.push_back(len);
+            blob.insert(blob.end(), e.word.begin(), e.word.end());
+            append_u16(quant_weight(e.weight));
+        }
+    }
+
+    const size_t nkeys = pys.size();
+    size_t off_bytes = 3;
+    size_t header = 12 + nkeys * off_bytes;
+    if (header + blob.size() >= (size_t)1 << 24) {
+        off_bytes = 4;
+        header = 12 + nkeys * off_bytes;
+    }
+    std::vector<uint32_t> offsets(nkeys);
+    size_t pos = 0;
+    size_t cur = header;
+    for (size_t i = 0; i < nkeys; ++i) {
+        if (cur >= ((size_t)1 << 32)) {
+            std::fprintf(stderr, "候选表偏移超出 u32\n");
+            return 1;
+        }
+        offsets[i] = (uint32_t)cur;
+        size_t n = blob[pos++];
+        if (n == 255) {
+            n = (size_t)blob[pos] | ((size_t)blob[pos + 1] << 8) |
+                ((size_t)blob[pos + 2] << 16) | ((size_t)blob[pos + 3] << 24);
+            pos += 4;
+        }
+        for (size_t k = 0; k < n; ++k) {
+            uint8_t ln = blob[pos];
+            pos += 1 + ln + 2;
+        }
+        cur = header + pos;
     }
 
     {
@@ -105,22 +166,28 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "无法写候选表: %s\n", cand_path);
             return 1;
         }
-        uint32_t magic = kCandMagic;
-        uint32_t count = (uint32_t)groups.size();
+        uint32_t magic = kCandMagicV3;
+        uint32_t count = (uint32_t)nkeys;
+        uint32_t ob = (uint32_t)off_bytes;
         fout.write((const char*)&magic, 4);
         fout.write((const char*)&count, 4);
-        fout.write((const char*)offsets.data(), offsets.size() * 4);
-        fout.write((const char*)blob.data(), blob.size());
+        fout.write((const char*)&ob, 4);
+        for (size_t i = 0; i < nkeys; ++i) {
+            uint32_t v = offsets[i];
+            fout.put((char)(v & 0xFF));
+            fout.put((char)((v >> 8) & 0xFF));
+            fout.put((char)((v >> 16) & 0xFF));
+            if (off_bytes == 4) fout.put((char)((v >> 24) & 0xFF));
+        }
+        fout.write((const char*)blob.data(), (std::streamsize)blob.size());
     }
 
-    /* 3. 构建 FST v2：key=拼音（无 value），value 存 keys.bin */
+    /* 3. 构建 FST v3：key=拼音（无 value），value 存 keys.bin（候选偏移） */
     ime::FstBuilder builder;
     std::vector<std::pair<std::string, uint64_t>> values;
-    gi = 0;
-    for (const auto& kv : groups) {
-        builder.insert(kv.first);
-        values.push_back({ kv.first, offsets[gi] });
-        ++gi;
+    for (size_t i = 0; i < nkeys; ++i) {
+        builder.insert(pys[i]);
+        values.push_back({ pys[i], (uint64_t)offsets[i] });
     }
     if (!builder.save(fst_path, keys_path, values)) {
         std::fprintf(stderr, "无法写 FST: %s\n", fst_path);
@@ -128,10 +195,9 @@ int main(int argc, char** argv) {
     }
 
     std::printf("词库: %d 行, %zu 个拼音键, %zu 个 DAWG 状态\n",
-                lineno, groups.size(), builder.state_count());
+                lineno, nkeys, builder.state_count());
     std::printf("已生成: %s\n", fst_path);
     std::printf("已生成: %s\n", keys_path);
-    std::printf("已生成: %s (%zu 字节)\n", cand_path,
-                8 + groups.size() * 4 + blob.size());
+    std::printf("已生成: %s (%zu 字节)\n", cand_path, header + blob.size());
     return 0;
 }

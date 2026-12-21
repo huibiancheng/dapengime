@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -1529,6 +1530,37 @@ static void TestWordBigram(const std::string& data, const std::string& dir) {
           "全拼整句不受影响：zhongguorenmin → 中国人民", Dump(full, 4));
 }
 
+/* 词典 v3 格式头：确保仓库里发的是紧凑布局，防止重建时漏改某个工具退回旧格式。 */
+static void TestDataFormat(const std::string& data) {
+    Section("词典 v3 文件头");
+    auto u32 = [](const std::string& s, size_t off) -> uint32_t {
+        if (s.size() < off + 4) return 0;
+        uint32_t v = 0;
+        std::memcpy(&v, s.data() + off, 4);
+        return v;
+    };
+    const std::string fst = ReadAll(data + "/base.fst");
+    Check(u32(fst, 0) == 0x46454D49u && u32(fst, 4) == 3u,
+          "base.fst 为 IMEF v3", fst.size() < 8 ? "文件缺失" : std::to_string(u32(fst, 4)));
+    const std::string keys = ReadAll(data + "/keys.bin");
+    Check(u32(keys, 0) == 0x59454B49u && u32(keys, 4) == 3u,
+          "keys.bin 为 IKEY v3", keys.size() < 8 ? "文件缺失" : std::to_string(u32(keys, 4)));
+    const std::string cand = ReadAll(data + "/candidates.bin");
+    Check(u32(cand, 0) == 0x334E4143u, "candidates.bin 为 CAN3",
+          cand.size() < 4 ? "文件缺失" : "");
+    const std::string abbr = ReadAll(data + "/abbrev.bin");
+    Check(u32(abbr, 0) == 0x33424241u, "abbrev.bin 为 ABB3",
+          abbr.size() < 4 ? "文件缺失" : "");
+    const std::string wb = ReadAll(data + "/word_bigram.bin");
+    Check(u32(wb, 0) == 0x47424457u && u32(wb, 4) == 2u,
+          "word_bigram.bin 为 WDBG v2",
+          wb.size() < 8 ? "文件缺失" : std::to_string(u32(wb, 4)));
+    const std::string wt = ReadAll(data + "/word_trigram.bin");
+    Check(u32(wt, 0) == 0x47544457u && u32(wt, 4) == 2u,
+          "word_trigram.bin 为 WDTG v2",
+          wt.size() < 8 ? "文件缺失" : std::to_string(u32(wt, 4)));
+}
+
 /* 统一入口的合并顺序：整串被一个词吃完时，词组候选必须排在整句拼接串前面。
    外壳现在只调 ime_query_unified，所以顺序断言必须打在 unified 上。
    曾经只测 Phrase，结果 unified 无条件先塞整句，lajixiang 的首位被
@@ -1914,6 +1946,7 @@ int main(int argc, char** argv) {
     std::printf("data=%s\nuser=%s\n", data.c_str(), user.c_str());
 
     TestSyllables();
+    TestDataFormat(data);
 
     {
         Eng eng(data, user);
