@@ -95,9 +95,144 @@ FstBuilder::MinResult FstBuilder::minimize() const {
     return res;
 }
 
+/* 构建期生成高频前缀索引（与 tools/dictfmt.py 的 build_prefix_index 同规则） */
+static std::vector<uint8_t> BuildPrefixIndex(
+        const std::vector<std::pair<std::string, uint64_t>>& values,
+        const std::vector<float>& best_w,
+        const std::vector<float>* single_w) {
+    static const size_t kThreshold = 256;
+    static const size_t kShortLen = 2;
+    static const size_t kMaxShort = 128;
+    static const size_t kMaxLong = 64;
+    static const size_t kSingleReserve = 64;
+
+    struct Entry { std::string prefix; std::vector<uint32_t> vals; };
+    std::vector<Entry> entries;
+    const size_t n = values.size();
+
+    auto topk = [&](size_t lo, size_t hi, size_t k, const std::vector<float>& w,
+                    const std::vector<size_t>* skip, bool positive_only) {
+        std::vector<size_t> ids;
+        ids.reserve(hi - lo);
+        for (size_t i = lo; i < hi; ++i) {
+            if (positive_only && w[i] <= 0.0f) continue;
+            if (skip && std::find(skip->begin(), skip->end(), i) != skip->end())
+                continue;
+            ids.push_back(i);
+        }
+        if (ids.size() > k) {
+            std::partial_sort(ids.begin(), ids.begin() + k, ids.end(),
+                [&](size_t a, size_t b) {
+                    if (w[a] != w[b]) return w[a] > w[b];
+                    return a < b;
+                });
+            ids.resize(k);
+        }
+        std::sort(ids.begin(), ids.end(), [&](size_t a, size_t b) {
+            if (w[a] != w[b]) return w[a] > w[b];
+            return a < b;
+        });
+        return ids;
+    };
+
+    auto walk = [&](auto&& self, const std::string& prefix,
+                    size_t lo, size_t hi) -> void {
+        const size_t k = prefix.size() <= kShortLen ? kMaxShort : kMaxLong;
+        std::vector<size_t> sel = topk(lo, hi, k, best_w, nullptr, false);
+        std::vector<size_t> chosen = sel;
+        if (prefix.size() <= kShortLen && single_w) {
+            std::vector<size_t> extra = topk(lo, hi, kSingleReserve,
+                                             *single_w, &chosen, true);
+            for (size_t i : extra) sel.push_back(i);
+        }
+        Entry e;
+        e.prefix = prefix;
+        bool has_exact = false;
+        for (size_t i : sel) {
+            uint32_t v = (uint32_t)values[i].second;
+            e.vals.push_back(v);
+            if (i == lo && values[i].first == prefix) has_exact = true;
+        }
+        if (values[lo].first == prefix && !has_exact)
+            e.vals.insert(e.vals.begin(), (uint32_t)values[lo].second);
+        entries.push_back(std::move(e));
+
+        const size_t plen = prefix.size();
+        size_t i = lo;
+        while (i < hi) {
+            const std::string& kb = values[i].first;
+            if (kb.size() > plen) {
+                const char ch = kb[plen];
+                size_t j = i + 1;
+                while (j < hi && values[j].first.size() > plen &&
+                       values[j].first[plen] == ch) ++j;
+                if (j - i > kThreshold)
+                    self(self, prefix + ch, i, j);
+                i = j;
+            } else {
+                ++i;
+            }
+        }
+    };
+
+    size_t i = 0;
+    while (i < n) {
+        const char ch = values[i].first.empty() ? 0 : values[i].first[0];
+        if (values[i].first.empty()) { ++i; continue; }
+        size_t j = i + 1;
+        while (j < n && !values[j].first.empty() && values[j].first[0] == ch) ++j;
+        if (j - i > kThreshold) walk(walk, std::string(1, ch), i, j);
+        i = j;
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) { return a.prefix < b.prefix; });
+
+    std::vector<uint8_t> buf;
+    auto put_u32 = [&](uint32_t v) {
+        buf.push_back((uint8_t)v); buf.push_back((uint8_t)(v >> 8));
+        buf.push_back((uint8_t)(v >> 16)); buf.push_back((uint8_t)(v >> 24));
+    };
+    const uint32_t cnt = (uint32_t)entries.size();
+    const size_t header_size = 16 + (size_t)cnt * 4;
+    put_u32(kPrefixMagic);
+    put_u32(kPrefixVersion);
+    put_u32(cnt);
+    put_u32(0);
+    std::vector<uint8_t> body;
+    uint32_t cur = (uint32_t)header_size;
+    for (const auto& e : entries) {
+        put_u32(cur);
+        body.push_back((uint8_t)e.prefix.size());
+        body.insert(body.end(), e.prefix.begin(), e.prefix.end());
+        body.push_back((uint8_t)e.vals.size());
+        for (uint32_t v : e.vals) {
+            body.push_back((uint8_t)v); body.push_back((uint8_t)(v >> 8));
+            body.push_back((uint8_t)(v >> 16)); body.push_back((uint8_t)(v >> 24));
+            cur += 4;
+        }
+        cur += 2 + (uint32_t)e.prefix.size();
+    }
+    buf.insert(buf.end(), body.begin(), body.end());
+    return buf;
+}
+
 bool FstBuilder::save(const char* fst_path, const char* keys_path,
-                      const std::vector<std::pair<std::string, uint64_t>>& values) {
+                      const std::vector<std::pair<std::string, uint64_t>>& values,
+                      const std::vector<float>* best_weights,
+                      const std::vector<float>* single_weights) {
     MinResult r = minimize();
+
+    /* 可选高频前缀索引：调用方给了权重（且与 values 等长）才生成 */
+    std::vector<uint8_t> prefix_index;
+    if (best_weights && best_weights->size() == values.size() &&
+        single_weights && single_weights->size() == values.size()) {
+        bool sorted = true;
+        for (size_t i = 1; i < values.size(); ++i) {
+            if (values[i - 1].first >= values[i].first) { sorted = false; break; }
+        }
+        if (sorted) prefix_index = BuildPrefixIndex(values, *best_weights,
+                                                   single_weights);
+    }
 
     /* 写 base.fst v3：状态分列 begin:u32 + flags:u16（bit15=is_final），
        弧分列 target:u32 + label:u8，去掉 3 字节对齐 padding */
@@ -107,6 +242,7 @@ bool FstBuilder::save(const char* fst_path, const char* keys_path,
         for (const auto& st : r.states) {
             if (st.arcs_count > 0x7FFFu) return false;   /* flags u16 放不下 */
         }
+        const uint32_t fst_size = 24u + ns * 6u + na * 5u;
         std::ofstream f(fst_path, std::ios::binary);
         if (!f) return false;
         FstHeader h;
@@ -115,7 +251,7 @@ bool FstBuilder::save(const char* fst_path, const char* keys_path,
         h.num_states = ns;
         h.num_arcs = na;
         h.start_state = r.start;
-        h.reserved = 0;
+        h.reserved = prefix_index.empty() ? 0u : fst_size;
         f.write((const char*)&h, sizeof(h));
         std::vector<uint32_t> begins(ns);
         std::vector<uint16_t> flags(ns);
@@ -137,6 +273,10 @@ bool FstBuilder::save(const char* fst_path, const char* keys_path,
         if (na) {
             f.write((const char*)targets.data(), (std::streamsize)(targets.size() * 4));
             f.write((const char*)labels.data(), (std::streamsize)(labels.size()));
+        }
+        if (!prefix_index.empty()) {
+            f.write((const char*)prefix_index.data(),
+                    (std::streamsize)prefix_index.size());
         }
         if (!f.good()) return false;
     }
@@ -216,6 +356,7 @@ void FstReader::reset() {
     }
     mapped_ = nullptr; mapped_size_ = 0;
     header_ = nullptr; fst_v3_ = false;
+    prefix_index_ = nullptr; prefix_count_ = 0;
     states_ = nullptr; arcs_ = nullptr;
     v3_begin_ = nullptr; v3_flags_ = nullptr;
     v3_targets_ = nullptr; v3_labels_ = nullptr;
@@ -352,6 +493,24 @@ bool FstReader::open_memory(const void* fst_data, size_t fst_size,
         arcs_ = (const FstArc*)((const char*)states_ + sizeof(FstState) * ns);
     }
     owns_mapping_ = false;
+
+    /* 可选高频前缀索引：v3 且 header.reserved != 0 时位于 FST 数据尾部。
+       校验魔法/长度；损坏则忽略（退回遍历子树 + 上限兜底）。 */
+    prefix_index_ = nullptr;
+    prefix_count_ = 0;
+    if (v3 && h->reserved != 0) {
+        const size_t off = h->reserved;
+        if (off >= need && off + 16 <= fst_size) {
+            const uint32_t* ph = (const uint32_t*)((const char*)fst_data + off);
+            const uint32_t cnt = ph[2];
+            if (ph[0] == kPrefixMagic && ph[1] == kPrefixVersion &&
+                cnt > 0 && cnt <= 65536 &&
+                off + 16 + (size_t)cnt * 4 <= fst_size) {
+                prefix_index_ = (const char*)ph;
+                prefix_count_ = cnt;
+            }
+        }
+    }
 
     keys_base_ = keys_data; keys_size_ = keys_size;
     owns_keys_ = false;
@@ -588,10 +747,12 @@ bool FstReader::exact(const std::string& key, uint64_t* out_value) const {
 }
 
 void FstReader::collect(uint32_t node, const std::string& path,
-                        std::vector<std::string>* out) const {
+                        std::vector<std::string>* out,
+                        size_t max_keys) const {
     std::vector<std::pair<uint32_t, std::string>> stack;
     stack.push_back({ node, path });
     while (!stack.empty()) {
+        if (max_keys && out->size() >= max_keys) return;
         auto item = stack.back();
         stack.pop_back();
         if (item.first >= header_->num_states) continue;
@@ -607,13 +768,52 @@ void FstReader::collect(uint32_t node, const std::string& path,
     }
 }
 
+/* 高频前缀索引条目：
+ *   [u8 plen][plen bytes prefix][u8 n][n * u32 候选偏移]
+ * 头部 16B 后跟 count 个相对索引起点的 u32 偏移，按前缀字典序排列。 */
+bool FstReader::prefix_index_lookup(const std::string& key,
+                                    std::vector<QueryResult>* out) const {
+    if (!prefix_index_ || prefix_count_ == 0) return false;
+    const uint32_t* offs = (const uint32_t*)(prefix_index_ + 16);
+    uint32_t lo = 0, hi = prefix_count_;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const char* e = prefix_index_ + offs[mid];
+        const uint8_t plen = (uint8_t)e[0];
+        const char* ps = e + 1;
+        const size_t common = key.size() < plen ? key.size() : plen;
+        int cmp = std::memcmp(key.data(), ps, common);
+        if (cmp == 0) cmp = (int)key.size() - (int)plen;
+        if (cmp < 0) {
+            hi = mid;
+        } else if (cmp > 0) {
+            lo = mid + 1;
+        } else {
+            const uint8_t n = (uint8_t)e[1 + plen];
+            const char* p = e + 2 + plen;
+            for (uint8_t i = 0; i < n; ++i) {
+                uint32_t v = 0;
+                std::memcpy(&v, p + (size_t)i * 4, 4);
+                if (v) out->push_back({ v, 0 });
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 未收录进前缀索引时的兜底遍历上限：正常数据里重前缀都已进索引，
+   这里只防旧数据 / 异常输入把整棵大子树扫穿。 */
+static const size_t kPrefixScanCap = 4096;
+
 void FstReader::prefix(const std::string& key,
                        std::vector<QueryResult>* out) const {
     if (!header_ || !out) return;
+    if (prefix_index_lookup(key, out)) return;
     uint32_t node = 0;
     if (!walk(key, &node)) return;
     std::vector<std::string> keys;
-    collect(node, key, &keys);
+    collect(node, key, &keys, kPrefixScanCap);
     for (const auto& k : keys) {
         uint64_t v = lookup(k);
         if (v) out->push_back({ v, 0 });
@@ -632,8 +832,10 @@ void FstReader::prefix(const std::string& key,
  */
 void FstReader::fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
                            const std::string& key, std::string& path,
-                           int m, int k, std::vector<QueryResult>* out) const {
-    if (node >= header_->num_states) return;
+                           int m, int k, std::vector<QueryResult>* out,
+                           uint32_t* budget) const {
+    if (node >= header_->num_states || *budget == 0) return;
+    --*budget;
     const uint32_t begin = state_begin(node);
     const uint32_t cnt = state_count(node);
 
@@ -648,6 +850,7 @@ void FstReader::fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
 
     uint8_t* nxt = dp[depth + 1];
     for (uint32_t i = 0; i < cnt; ++i) {
+        if (*budget == 0) return;
         const uint32_t idx = begin + i;
         if (idx >= header_->num_arcs) continue;
         const uint8_t label = arc_label(idx);
@@ -667,7 +870,7 @@ void FstReader::fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
         if (row_min > k) continue;       /* 这一整行都超标，整棵子树无解 */
 
         path.push_back((char)label);
-        fuzzy_walk(depth + 1, target, dp, key, path, m, k, out);
+        fuzzy_walk(depth + 1, target, dp, key, path, m, k, out, budget);
         path.pop_back();
     }
 }
@@ -687,7 +890,12 @@ void FstReader::fuzzy(const std::string& key, int max_edit,
 
     std::string path;
     path.reserve(m + k + 4);
-    fuzzy_walk(0, header_->start_state, dp, key, path, m, k, out);
+    /* 节点访问预算：每个节点都要做 O(m) 的 DP 行，极端串（长串 + k=3）
+       可能展开出百万级节点。预算耗尽即返回已找到的命中，最坏耗时封顶。
+       正常词长的模糊查询远用不到这个量级。 */
+    static const uint32_t kFuzzyNodeBudget = 300000;
+    uint32_t budget = kFuzzyNodeBudget;
+    fuzzy_walk(0, header_->start_state, dp, key, path, m, k, out, &budget);
 }
 
 }  // namespace ime

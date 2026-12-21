@@ -1526,6 +1526,11 @@ static int Utf8CharCount(const std::string& s) {
     return n;
 }
 
+/* 整串纠错核心实现；deep=false 时只做整串编辑距离 1 的整词查找，
+   跳过"相邻音节/补字母再整句解码"这类贵路径（正常句子词组阶段用）。 */
+static int QueryCorrect(ImeEngine* eng, const char* input,
+                        int max_results, ImeCandidate* out, bool deep);
+
 IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                              int max_results, ImeCandidate* out) {
     if (!eng || !pinyin || !out || max_results <= 0) return 0;
@@ -1636,6 +1641,7 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
        首音节单字，看着像排序错了，实际是中间那段根本没进列表。 */
     const int total = (int)prefixes[nunit].size();   /* 字母数，不含 ' */
     bool whole_covered = false;
+    bool has_multiword = false;   /* 精确/前缀段是否已给出多字词 */
 
     /* 统一排序：先分层（纠正 > 长段词 > 短段词 > 单字），
        同层内再按 log 词频 + 上下文 bigram + 最近使用打分。
@@ -1673,6 +1679,7 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
             if (Utf8CharCount(buf[i].word) != k) continue;
             ImeCandidate c = buf[i];
             c.pinyin_len = seg_len;
+            if (k >= 2) has_multiword = true;
             if (c.pinyin_len == total && Utf8CharCount(c.word) >= 2) {
                 whole_covered = true;
             }
@@ -1693,6 +1700,7 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
                 if (Utf8CharCount(buf[i].word) != match_k) continue;
                 ImeCandidate c = buf[i];
                 c.pinyin_len = -seg_len;
+                has_multiword = true;
                 add_ranked(c, 5000 + k * 10 + 1);
             }
         }
@@ -1702,12 +1710,19 @@ IME_API int ime_query_phrase(ImeEngine* eng, const char* pinyin,
        末尾 ling 还悬着），多半是某个音节的字母打错/漏打了。
        模糊纠正命中的整词置顶，原本的精确结果（部分词 + 单字）保留在后面。
        正常输入不会进来——kaifa→开发(5/5)、nihao→你好(5/5) 都算完整覆盖。 */
+    /* 注意：正常整句/半成品输入（已经有词段命中，如 xianzaijidianle 的
+       现在/几点）绝不能进整串纠错——那会跑编辑距离模糊搜索（10ms 级）。
+       只有"整串切出来的全是单字、没有任何多字词"（fenghangling、beijng、
+       haijeyia 这类真打错或漏字的串）才值得做一次整串纠正。 */
     if (!whole_covered && std::strchr(pinyin, '\'') == nullptr) {
         /* 只要 top5：d=1/2/3 一共能命中几十个近似词，全铺出来会把
-           用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。 */
+           用户真正的意图（第一个）淹掉，也挤掉后面的精确候选。
+           已经有词段命中（has_multiword）时只做整串 d=1 的整词纠正
+           （fenghangling→凤凰岭），不做贵的相邻音节/补字母整句重解。 */
         const int kCorrectTop = 5;
         ImeCandidate fixed[kCorrectTop];
-        const int fcn = ime_query_correct(eng, pinyin, kCorrectTop, fixed);
+        const int fcn = QueryCorrect(eng, pinyin, kCorrectTop, fixed,
+                                     !has_multiword);
         for (int i = 0; i < fcn; ++i) add_ranked(fixed[i], 100000);
     }
 
@@ -1766,13 +1781,19 @@ struct SyllableIndex {
                       return a < b;
                   });
     }
-    /* 判断 s[0..len) 是否为合法音节 */
+    /* 判断 s[pos..pos+len) 是否为合法音节。
+       原先逐条扫 401 个音节 + strlen，整句/声母解码里每个子串都要调
+       很多次，累计占了大头；改成 string_view 哈希集合 O(1) 查表。 */
     static bool IsSyllable(const std::string& s, size_t pos, size_t len) {
-        for (int i = 0; i < kImeSyllableCount; ++i) {
-            const char* sy = kImeSyllables[i];
-            if (std::strlen(sy) == len && s.compare(pos, len, sy) == 0) return true;
-        }
-        return false;
+        if (len == 0 || len > 6 || pos + len > s.size()) return false;
+        static const std::unordered_set<std::string_view> kSet = [] {
+            std::unordered_set<std::string_view> st;
+            st.reserve((size_t)kImeSyllableCount * 2);
+            for (int i = 0; i < kImeSyllableCount; ++i)
+                st.emplace(kImeSyllables[i]);
+            return st;
+        }();
+        return kSet.find(std::string_view(s.data() + pos, len)) != kSet.end();
     }
 };
 
@@ -3753,6 +3774,19 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     const int pn = ime_query_phrase(eng, input, max_results, ph.data());
     const bool whole_word = pn > 0 && ph[0].pinyin_len > 0 &&
                             ph[0].pinyin_len == in_letters;
+    /* 词组已经给了多字词（正常全拼句子/半成品输入，如 我不知道…）：
+       长串再跑深度纠错既慢（相邻音节/补字母重解 6-8ms）又会把
+       "我不知道他在想是"这类硬凑句顶到前面，所以长串只在词组连多字词
+       都没有时才纠错；短串（damoxng 漏字母、fenghangling 漏 u）保留
+       深度纠错，代价只有几十微秒到 1ms。 */
+    bool phrase_multiword = false;
+    for (int i = 0; i < pn; ++i) {
+        if (ph[(size_t)i].pinyin_len > 0 &&
+            Utf8CharCount(ph[(size_t)i].word) >= 2) {
+            phrase_multiword = true;
+            break;
+        }
+    }
 
     /* 1) 整串被一个词吃完：它就是答案，先放它 */
     if (whole_word) {
@@ -3788,8 +3822,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             }
         }
         if (abbrev_form) {
+            /* 长串（正常全拼句子打到一半、尾巴还是半音节）不做"整串
+               等于一个缩写整词"的声母解码：DecodeInitials 是 O(n²) 的，
+               长输入要 7ms+，而且这一步在下面 ime_query_abbrev_sentence
+               还会再做一次；只对短缩写串做整词判定即可。 */
             std::vector<DecodedInitials> ic;
-            if (DecodeInitials(eng, input, 4, &ic) && !ic.empty() &&
+            if (in.size() <= 12 &&
+                DecodeInitials(eng, input, 4, &ic) && !ic.empty() &&
                 ic[0].words.size() == 1) {
                 real_word = true;   /* 声母串整词命中 */
             }
@@ -3850,7 +3889,8 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     /* 整句不可信（全由单字拼成）时，模糊 top5 排最前；
        整句可信时让到整句后面，避免把正确拼音（mohusousuo → 模糊搜索）
        用变体垃圾（没和搜索）盖住。 */
-    if (do_correct && !sent_credible) {
+    if (do_correct && !sent_credible &&
+        (!phrase_multiword || in.size() <= 12)) {
         ImeCandidate fx[5];
         const int n = ime_query_correct(eng, input, 5, fx);
         /* 纠正候选只有明显优于原输入整句才排前。否则合法全拼会被相邻键
@@ -3955,12 +3995,6 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = FormatSentenceCandidates(sents, in_letters, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
     }
-    /* 4a) 整句可信时，纠正候选让到它后面 */
-    if (do_correct && sent_credible) {
-        ImeCandidate fx[5];
-        const int n = ime_query_correct(eng, input, 5, fx);
-        for (int i = 0; i < n; ++i) push(fx[i]);
-    }
     /* 5) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
     if (!whole_word) {
         for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);
@@ -3978,7 +4012,12 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        模糊结果补齐（含单字），超过 64 个候选词就停止加深，排序后取前 64。
        替换/插入/删除都算距离 1：shsng、shng 都能找回 shang。
        整串本身就是词条（neng→能）时不掺模糊结果，避免"完美命中还乱补"。 */
-    if (letters && (int)merged.size() < 10 && in.size() >= 4) {
+    /* 整句已经可信（能切出多字词、读起来像正常句子）时，缺的候选由整句/
+       词组/缩写去补，不再对整串跑编辑距离 1-3 的全库模糊——正常长句和
+       打了一半的拼音就是因为这条 1→3 递进把单键耗时推到 15-40ms。
+       只有"整句不可信"的畸形/打错串才补模糊，并且按长度限制最大距离：
+       长串整串差 2-3 个字母的模糊命中价值很低，代价却随长度和距离暴涨。 */
+    if (letters && (int)merged.size() < 10 && in.size() >= 4 && !sent_credible) {
         uint64_t off = 0;
         bool exact_hit = false;
         if (eng->fst.exact(in, &off)) {
@@ -3995,8 +4034,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             return s;
         };
         /* 与 IME_QUERY_FUZZY 同一套策略：1→2→3 递进、>64 停止加深、排序后截 64 */
+        const int fuzzy_edit = in.size() <= 6 ? 3 : (in.size() <= 10 ? 2 : 1);
         std::vector<FuzzyPick> fp;
-        FuzzyProgressive(eng, in, 3, &fp);
+        FuzzyProgressive(eng, in, fuzzy_edit, &fp);
         struct FP { std::string w; float wt; int dist; int kc; float score; };
         std::vector<FP> picks;
         picks.reserve(fp.size());
@@ -4035,8 +4075,8 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     return n;
 }
 
-IME_API int ime_query_correct(ImeEngine* eng, const char* input,
-                              int max_results, ImeCandidate* out) {
+static int QueryCorrect(ImeEngine* eng, const char* input,
+                        int max_results, ImeCandidate* out, bool deep) {
     if (!eng || !input || !out || max_results <= 0) return 0;
     const std::string py(input);
     if (py.size() < 4 || py.size() > 32) return 0;
@@ -4077,7 +4117,7 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
        不是任何单词条的键。回到音节层：每个音节允许改一个字母，
        拼回去交给整句解码，得到"模糊搜索"这类短语。
        只在整串 fuzzy 无命中且音节全合法时做，变体数封顶防慢。 */
-    if (picked.empty()) {
+    if (picked.empty() && deep) {
         std::vector<std::string> units;
         if (SplitUnits(py, units) && units.size() >= 2 && units.size() <= 6) {
             bool whole_ok = true;
@@ -4114,7 +4154,7 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
        往这个音节里补一个字母凑成合法音节，再整句解码。
        大模型 不是词库里的单词条（damoxing 在 fst 里没有键），
        整串 fst.fuzzy 和按音节改键都找不到它，只能靠补字母还原。 */
-    if (picked.empty()) {
+    if (picked.empty() && deep) {
         std::vector<std::string> units;
         if (SplitUnits(py, units) && units.size() >= 2 && units.size() <= 8) {
             int bad = -1, bad_count = 0;
@@ -4181,6 +4221,11 @@ IME_API int ime_query_correct(ImeEngine* eng, const char* input,
         ++n;
     }
     return n;
+}
+
+IME_API int ime_query_correct(ImeEngine* eng, const char* input,
+                              int max_results, ImeCandidate* out) {
+    return QueryCorrect(eng, input, max_results, out, true);
 }
 
 IME_API void ime_learn(ImeEngine* eng, const char* pinyin,

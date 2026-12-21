@@ -26,6 +26,10 @@
  *     [u16 state_flags[num_states]]   bit15=is_final, 低 15 位=arcs_count
  *     [u32 arc_target[num_arcs]]
  *     [u8  arc_label[num_arcs]]
+ *     [可选] 高频前缀索引 IPFX（header.reserved 指向其起点；0=无）：
+ *           头部 [magic 'IPFX'][version=1][count][reserved]
+ *           [u32 offsets[count]]（相对索引起点，条目按前缀字典序）
+ *           条目 [u8 prefix_len][prefix bytes][u8 n][u32 候选偏移 x n]
  *     （version=2 旧布局：[FstState 12B] x N + [FstArc 8B] x M，仍可读）
  *
  *   keys.bin:
@@ -75,6 +79,8 @@ struct FstArc {
 static const uint32_t kFstMagic   = 0x46454D49u;  // 'IMEF'
 static const uint32_t kFstVersionV2 = 2u;         // 旧布局（只读兼容）
 static const uint32_t kFstVersion = 3u;           // 当前写出布局
+static const uint32_t kPrefixMagic = 0x58465049u;  // 'IPFX' 高频前缀索引（可选段）
+static const uint32_t kPrefixVersion = 1u;
 static const uint32_t kKeysMagic  = 0x59454B49u;  // 'IKEY'
 static const uint32_t kKeysVersion = 3u;          // IKEY 内部版本（v1 指旧的 1.5n 幂次槽布局）
 static const uint32_t kKeysVersionLegacy = 1u;
@@ -92,8 +98,13 @@ struct BuildNode {
 class FstBuilder {
 public:
     void insert(const std::string& key);
+    /* values 必须按 key 字典序。传入 best_weights / single_weights（与 values
+       等长）时，额外把高频前缀索引（IPFX）追加到 base.fst 尾部；不传则只写
+       FST 主体，读端自动退回遍历子树 + 上限兜底。 */
     bool save(const char* fst_path, const char* keys_path,
-              const std::vector<std::pair<std::string, uint64_t>>& values);
+              const std::vector<std::pair<std::string, uint64_t>>& values,
+              const std::vector<float>* best_weights = nullptr,
+              const std::vector<float>* single_weights = nullptr);
     size_t state_count() const { return nodes_.size(); }
 
 private:
@@ -127,7 +138,10 @@ public:
     ~FstReader();
 
     bool exact(const std::string& key, uint64_t* out_value) const;
+    /* 前缀查询：高扇出前缀（base.fst 里带 IPFX 索引时）直接返回构建期
+       截断好的高频 key；其余前缀才遍历 FST 子树（带 4096 key 上限兜底）。 */
     void prefix(const std::string& key, std::vector<QueryResult>* out) const;
+    /* 模糊查询：Levenshtein DFS 带节点访问预算，极端长串不会无限膨胀 */
     void fuzzy(const std::string& key, int max_edit,
                std::vector<QueryResult>* out) const;
 
@@ -208,15 +222,22 @@ private:
 
     bool walk(const std::string& key, uint32_t* out_state) const;
 
-    /* DFS 收集子树内所有终止态的完整 key */
+    /* DFS 收集子树内终止态的完整 key；max_keys>0 时提前截断 */
     void collect(uint32_t node, const std::string& path,
-                 std::vector<std::string>* out) const;
+                 std::vector<std::string>* out, size_t max_keys = 0) const;
+
+    /* 高频前缀索引（IPFX）：命中返回 true 并直接填入候选表偏移 */
+    bool prefix_index_lookup(const std::string& key,
+                             std::vector<QueryResult>* out) const;
+    const char* prefix_index_ = nullptr;   /* 指向 IPFX 头部 */
+    uint32_t    prefix_count_ = 0;
 
     /* 模糊匹配的 Levenshtein DFS：dp[depth][j] 存放"走到当前深度、匹配前 j 个
      * 字符"的最小编辑距离。逐层写自己的行，天然支持回溯，无需拷贝向量。 */
     void fuzzy_walk(int depth, uint32_t node, uint8_t (*dp)[40],
                     const std::string& key, std::string& path,
-                    int m, int k, std::vector<QueryResult>* out) const;
+                    int m, int k, std::vector<QueryResult>* out,
+                    uint32_t* budget) const;
 };
 
 }  // namespace ime

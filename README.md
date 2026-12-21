@@ -69,13 +69,13 @@
 | 项 | 数值 |
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
-| 磁盘占用（v3） | `base.fst` 7.2 MB + `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 42.0 MB，v2 为 77.1 MB） |
+| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 42.3 MB，v2 为 77.1 MB） |
 | 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
 | 词级搭配表 | `word_bigram.bin` 1.1 MB，13.8 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基，补"中国\|人民"这类多字词歧义） |
 | 三元搭配表 | `word_trigram.bin` 0.77 MB，9.6 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
-| 查询延迟 | 前缀查询亚毫秒；模糊搜索 d=3 约 3 ms、d=5 约 12 ms |
+| 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.9 ms / p95 6.6 ms / p99 8.1 ms；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
 
 ## 设计原则
 
@@ -177,7 +177,7 @@ ime/
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── dict_query.cpp          # 命令行查询：--exact / --phrase / --sentence / --split
-│   ├── bench_*.cpp             # 性能基准：模糊、整句、启动
+│   ├── bench_*.cpp             # 性能基准：模糊、整句、启动、逐键输入（ImeSession）
 │   └── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
 ├── test/
 │   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言
@@ -194,7 +194,7 @@ ime/
 │   ├── pinyin_full.txt         # 全量单字拼音表
 │   ├── essay.txt               # Rime 通用词库
 │   ├── lexicon.txt             # 转换后的统一格式词库
-│   ├── base.fst                # 压缩 FST 结构 v3（7.2 MB）
+│   ├── base.fst                # 压缩 FST 结构 v3 + 前缀热点索引（7.5 MB）
 │   ├── keys.bin                # 哈希索引 + 前缀压缩块 v3（10.4 MB）
 │   ├── candidates.bin          # 候选词表 CAN3（14.4 MB）
 │   ├── abbrev.bin              # 简拼索引 ABB3，回指候选表（4.7 MB）
@@ -256,19 +256,19 @@ v2 的关键改动：**FST 只存结构（`is_final` + 转移），value 移到�
 
 `zhong` / `wang` / `zhang` 的 `ang` 后缀在 v2 里确实复用了同一条 `g→终态` 路径。
 
-### v3：9 个运行时文件 77.1 MB → 42.0 MB（-46%）
+### v3：9 个运行时文件 77.1 MB → 42.3 MB（-45%）
 
 v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"。v3 把每份文件都换成按实际取值范围编码的紧凑布局，读端仍全部 mmap 零拷贝：
 
 | 文件 | v2 | v3 | 主要改动 |
 |---|---|---|---|
-| `base.fst` | 12.55 MB | 7.17 MB | 状态表拆成 `begin(u32)` + `flags(u16: 终止位 + 弧数)`；弧改 `target(u32)` 数组 + `label(u8)` 数组，去掉 3 字节对齐填充 |
+| `base.fst` | 12.55 MB | 7.50 MB | 状态表拆成 `begin(u32)` + `flags(u16: 终止位 + 弧数)`；弧改 `target(u32)` 数组 + `label(u8)` 数组，去掉 3 字节对齐填充；尾部可选 IPFX 前缀热点索引（0.33 MB，见下） |
 | `keys.bin` | 20.47 MB | 10.40 MB | 二分数组（key bytes + u64 value）改为开放定址哈希表（负载 75%（cap = n + n/3 + 1））+ 每 16 个相邻 key 一块的前缀压缩块；value 降为 u32 |
 | `candidates.bin` | 19.82 MB | 14.40 MB | `CAN3`：块头/词长 `u8`（255 转义 u32）、权重定点 `u16=round(w*32)`、偏移 24 位（文件 ≥16 MB 自动升 32 位） |
 | `abbrev.bin` | 18.11 MB | 4.74 MB | `ABB3`：不再重复存词和拼音，改为 `ref=(key 序号<<8)|ordinal` 回指候选表，权重同样定点 u16；499,618 条候选 100% 可回指 |
 | `word_bigram.bin` | 1.66 MB | 1.11 MB | `WDBG v2`：48 位 FNV-1a 哈希 + 定点 u16 分数（8192 倍），8 字节/条，二分查找 |
 | `word_trigram.bin` | 1.16 MB | 0.77 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI |
-| 合计（9 个运行时文件） | 77.1 MB | 42.0 MB | `tar.xz -9e` 约 17.9 MB（曾 23.5 MB），zip -9 约 23.4 MB |
+| 合计（9 个运行时文件） | 77.1 MB | 42.3 MB | `tar.xz -9e` 约 18.0 MB（曾 23.5 MB），zip -9 约 23.5 MB |
 
 读端（`core/src/ime_fst.cpp`、`ime_core.cpp`）向后兼容：旧版 `IMEF v2`、`IKEY v1 / 无 magic`、`CAND`、`ABB1/ABB2`、`WDBG/WDTG v1` 仍可打开；新构建工具统一写 v3。权重/分数定点化对排序无可感知影响（`*32` 误差 ≤ 1/64，`*8192` 误差 ≤ 1/16384）。
 
@@ -282,7 +282,23 @@ v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"�
 [u16 state_flags[num_states]]   bit15=is_final，低 15 位=arcs_count
 [u32 arc_target[num_arcs]]
 [u8  arc_label[num_arcs]]
+[IPFX 前缀热点索引，可选]        偏移存在 reserved 里（0 = 无，旧文件照常可读）
 ```
+
+IPFX 只覆盖子树 key 数 > 256 的高频前缀（当前 1109 个，深度 ≤ 8），
+`FstReader::prefix` 命中时二分索引直接取候选、不再 DFS 整棵子树；
+索引缺失或未收录的前缀回退 DFS，并截断到 `kPrefixScanCap = 4096` 个 key：
+
+```
+[u32 magic 'IPFX'=0x58465049][u32 version=1][u32 count][u32 reserved=0]
+[u32 entry_offset[count]]        相对 IPFX 起点，按前缀字典序升序
+entry: [u8 plen][prefix bytes][u8 n][u32 candidate_offsets[n]]
+```
+
+每个前缀取权重最高的 128 个 key（前缀长 ≤ 2）或 64 个 key（更长），
+短前缀额外保留 64 个「单字权重最高」的 key（否则 `zh` 的 中/这/着 会被
+`zhongguo` 这类高频整词挤出榜单），再确保精确 key 自身在列。
+Python（`dictfmt.py`）与 C++（`FstBuilder::save`）构建器产出字节级一致。
 
 ### keys.bin
 
@@ -642,6 +658,47 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
    配合 `string_view` 做 map 键，省掉每条候选一次 `std::string` 构造。
 3. **命中截断 + partial_sort**：d = 4/5 的命中可达 6 万条，按编辑距离升序先取前 6000 条；
    最终只输出 256 条，用 `partial_sort` 把排序从 O(N log N) 降成 O(N log K)。
+4. **节点访问预算**：`FstReader::fuzzy_walk` 每个节点扣一次预算，`fuzzy()` 起步
+   `kFuzzyNodeBudget = 300000`；极端串（32 个相同字母、键盘乱按）最坏 8.7 ms 内返回，
+   不会在 DAWG 上无限展开。
+
+### 逐键输入性能（ImeSession，39 段 × 5 轮 = 2615 次按键）
+
+`tools/bench_session.cpp` 模拟真实逐键输入：每 `insert` 一个字母立即 `query`，
+统计所有按键的延迟分布。修复前常规打字 p99 到 65.9 ms（单键最坏 98.7 ms：
+
+`z` / `zh` 走 `FstReader::prefix` 扫全库几万个 key；正常整句被当拼错跑全库纠错；
+候选不足 10 条就触发编辑距离 1~3 的模糊搜索）：
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| p50 | 2689.8 µs | 915.8 µs |
+| p90 | 30234.3 µs | 5386.9 µs |
+| p95 | 40779.0 µs | 6620.0 µs |
+| p99 | 65933.5 µs | 8099.2 µs |
+| max | 98702.8 µs（`z`） | 8991.6 µs（`wobuzhidaotazaixiangsh`） |
+
+四处改动：
+
+1. **前缀截断 + 高频热点索引**：`base.fst` 尾部内嵌 IPFX（见上），`z`/`zh`/`sh`/`ch`
+   这类短前缀直接二分取候选（~50 µs）；索引未收录的前缀 DFS 截断到 4096 个 key。
+2. **纠错与模糊按可信度分流**：`ime_query_unified` 整句已可信时不再跑
+   `ime_query_correct`；`ime_query_phrase` 只要已经展开出多字词就只走浅层纠错
+   （跳过邻音节 / 补字母重解码）；`FuzzyProgressive` 只在 `!sent_credible` 时触发，
+   编辑距离按长度收紧（≤6 → 3，≤10 → 2，更长 → 1）。
+3. **`SyllableIndex::IsSyllable` 改 O(1)**：原来线性扫 401 个音节还带 `strlen`，
+   是 `DecodeInitials` / `DecodeSentence` 的主要开销。
+4. **`FstReader::fuzzy` 节点预算**：见上一节第 4 条。
+
+构建与运行（与其它 bench 相同方式，只需核心源文件）：
+
+```bash
+g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
+    core/src/ime_fst.cpp core/src/ime_core.cpp core/src/ime_session.cpp \
+    core/src/ime_t9.cpp core/src/ime_emoji.cpp core/src/ime_user_trie.cpp \
+    core/src/ime_config.cpp -o build/bench_session -lpthread
+./build/bench_session data 5
+```
 
 ## 权重覆盖规则
 
@@ -799,7 +856,7 @@ build_ts.bat
 
 - `ime_setup.exe` — 安装/卸载程序，双击显示菜单，自动弹 UAC 提权
 - `ime_tsf.dll` — TSF 输入法 COM 组件（全静态链接，除系统 DLL 外无额外依赖）
-- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 42 MB），必须与 DLL 放同一目录
+- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 42.3 MB），必须与 DLL 放同一目录
 - `install.bat` / `uninstall.bat` — 命令行快捷方式
 
 把整个 `release/` 目录交给用户，双击 `ime_setup.exe` 安装，出现「设置 → 应用」里的卸载项；再次运行选「卸载」即可干净移除（注销 TSF 各类别、删文件、删注册表、清 HKCU 缓存）。`/dryrun` 参数只打印不改动。
@@ -814,7 +871,7 @@ platforms\windows\pack_release.bat
 packaging/windows/make-release-archive.sh
 ```
 
-> v3 词典本身已经把 77 MB 压到 42 MB；再套一层 `tar.xz -9e` 约 18 MB、zip -9 约 23 MB。Android APK 里 assets 默认走 deflate 压缩（只对 `onnx`/`txt` 关了压缩），APK 随词典缩小同步变小；Android 的 `ASSET_VERSION` 已升到 `.v6`，覆盖安装后会重新解压新格式。
+> v3 词典本身已经把 77 MB 压到 42.3 MB；再套一层 `tar.xz -9e` 约 18 MB、zip -9 约 23.5 MB。Android APK 里 assets 默认走 deflate 压缩（只对 `onnx`/`txt` 关了压缩），APK 随词典缩小同步变小；Android 的 `ASSET_VERSION` 已升到 `.v6`，覆盖安装后会重新解压新格式。
 
 **`platforms/windows/build/` — 开发验证**：`test_tsf.exe`（COM 冒烟测试）、`test_setup.exe`（安装器逻辑回归测试）。
 
@@ -832,7 +889,7 @@ TSF 外壳已实现：
 | 组件 | 状态 |
 |---|---|
 | 开源词库下载 + 转换（95.0 万词条 / 64.4 万键） | ✅ 完成 |
-| FST v3 / DAWG 压缩（结构压缩 75.9%，全套体积 -46%） | ✅ 已实现并通过 Python 验证与回归 |
+| FST v3 / DAWG 压缩（结构压缩 75.9%，全套体积 -45%） | ✅ 已实现并通过 Python 验证与回归 |
 | 精确 / 前缀 / 模糊查询 | ✅ 全部验证通过 |
 | 简拼索引（`abbrev.bin`，18.1 万键） | ✅ 已实现，缺文件自动降级为全拼 |
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |

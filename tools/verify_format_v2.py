@@ -14,6 +14,8 @@ import time
 
 FST_MAGIC = 0x46454D49
 FST_VERSION = 3
+PREFIX_MAGIC = 0x58465049
+PREFIX_VERSION = 1
 CAND_MAGIC = 0x334E4143
 KEYS_MAGIC = 0x59454B49
 KEYS_VERSION = 3
@@ -25,10 +27,10 @@ class FstV3:
         with open(path, 'rb') as f:
             self.data = f.read()
         d = self.data
-        magic, ver, ns, na, start, _ = struct.unpack_from('<IIIIII', d, 0)
+        magic, ver, ns, na, start, reserved = struct.unpack_from('<IIIIII', d, 0)
         assert magic == FST_MAGIC and ver == FST_VERSION, '不是 IMEF v3'
         need = 24 + ns * 6 + na * 5
-        assert len(d) == need, f'文件长度 {len(d)} != 期望 {need}'
+        assert len(d) >= need, f'文件长度 {len(d)} < 最小长度 {need}'
         off = 24
         self.begins = struct.unpack_from(f'<{ns}I', d, off); off += ns * 4
         self.flags = struct.unpack_from(f'<{ns}H', d, off); off += ns * 2
@@ -36,6 +38,39 @@ class FstV3:
         self.labels = d[off:off + na]
         self.start = start
         self.ns = ns
+        self.reserved = reserved
+        # 可选高频前缀索引（IPFX）：追加在 FST 数据之后，reserved 指向起点
+        self.prefix_entries = []   # [(prefix_bytes, [candidate_offset, ...])]
+        self.prefix_count = 0
+        if reserved != 0:
+            assert reserved == need, f'reserved={reserved} 应紧接 FST 数据（{need}）'
+            assert len(d) >= reserved + 16, '前缀索引头越界'
+            pm, pv, pcnt, pres = struct.unpack_from('<4I', d, reserved)
+            assert pm == PREFIX_MAGIC and pv == PREFIX_VERSION and pres == 0, \
+                '前缀索引头非法'
+            end_offs = reserved + 16 + pcnt * 4
+            assert end_offs <= len(d), '前缀索引偏移表越界'
+            offs = struct.unpack_from(f'<{pcnt}I', d, reserved + 16)
+            prev = None
+            for eo in offs:
+                p = reserved + eo
+                assert reserved <= p < len(d), f'前缀条目越界 {eo}'
+                plen = d[p]
+                assert 1 <= plen <= 255, f'前缀长度非法 {plen}'
+                pref = d[p + 1:p + 1 + plen]
+                p += 1 + plen
+                assert p < len(d), '前缀条目截断'
+                n = d[p]; p += 1
+                assert n > 0, f'空前缀条目 {pref}'
+                assert p + n * 4 <= len(d), '前缀值数组越界'
+                vals = list(struct.unpack_from(f'<{n}I', d, p))
+                if prev is not None:
+                    assert prev < pref, f'前缀条目未按字典序: {prev} -> {pref}'
+                prev = pref
+                self.prefix_entries.append((pref, vals))
+            self.prefix_count = pcnt
+        elif len(d) != need:
+            raise AssertionError(f'文件长度 {len(d)} != 期望 {need}（无前缀索引却有多余字节）')
         for i in range(ns):
             cnt = self.flags[i] & 0x7FFF
             assert self.begins[i] + cnt <= na, f'状态 {i} 弧越界'
@@ -245,7 +280,24 @@ def main():
 
     print(f'FST: {fst.ns} 状态, {len(fst.targets)} 弧')
     print(f'KeyIndex: {len(ki.keys)} 个 key')
-    print(f'候选表: {cand.n} 个拼音键 ({cand.off_bytes} 字节偏移)\n')
+    print(f'候选表: {cand.n} 个拼音键 ({cand.off_bytes} 字节偏移)')
+    if fst.prefix_count:
+        # 高频前缀索引校验：条目值必须是合法候选偏移、属于该前缀下的 key，
+        # 前缀本身是 key 时必须包含精确 key 的值（保留精确匹配置顶语义）。
+        val_to_key = {v: k for k, v in zip(ki.keys, ki.values)}
+        nvals = 0
+        for pref, vals in fst.prefix_entries:
+            lo, hi = ki.find_prefix(pref)
+            assert hi - lo > 256, f'前缀 {pref!r} 子树只有 {hi - lo} 个 key，不该进索引'
+            for v in vals:
+                assert v in val_to_key, f'前缀 {pref!r} 指向不存在的候选偏移 {v}'
+                assert val_to_key[v].startswith(pref), \
+                    f'前缀 {pref!r} 的值 {val_to_key[v]!r} 不属于该前缀'
+                nvals += 1
+            if pref in ki.keys:
+                assert ki.get(pref) in vals, f'前缀 {pref!r} 缺少精确 key 的值'
+        print(f'前缀索引: {fst.prefix_count} 个高扇出前缀, {nvals} 条高权重 key')
+    print()
 
     # 精确查询
     for key in [b'zhongwen', b'zhongguo', b'fazhan', b'chongqing']:
@@ -266,6 +318,19 @@ def main():
     print(f'[OK] 前缀 zhong -> {len(keys)} 个拼音键, {len(words)} 个词 '
           f'(前8: {words[:8]}) [{1000 * (time.time() - t):.0f}ms]')
     assert '中国' in words and '中文' in words
+
+    # 前缀索引查询（模拟运行时：命中索引的前缀直接返回条目里的候选偏移）
+    if fst.prefix_entries:
+        pref_map = {p: vals for p, vals in fst.prefix_entries}
+        for q in [b'zh', b'sh', b'zhong', b'zhongguo']:
+            vals = pref_map.get(q)
+            assert vals is not None, f'高扇出前缀 {q!r} 未进索引'
+            words = sorted({w for v in vals for w, _ in cand.get(v)})
+            print(f'[OK] 前缀索引 {q.decode():10} -> {len(vals)} 条 key, '
+                  f'{len(words)} 个词 (含 中={("中" in words)})')
+            assert len(words) > 0
+        assert any('中国' in {w for v in pref_map[b'zhongguo']
+                              for w, _ in cand.get(v)} for _ in [0])
 
     # 模糊查询
     for q, k, expect in [(b'zhog', 1, '中'), (b'zhongwe', 1, '中文')]:

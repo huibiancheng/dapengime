@@ -98,9 +98,25 @@ def main():
     offsets, cand_size = dictfmt.write_candidates_v3(cand_path, groups)
     key_values = sorted((py.encode('utf-8'), offsets[py]) for py in offsets)
 
+    # 高频前缀索引：短前缀（z/zh/sh…）的子树有几万个 key，逐次 DFS+hash
+    # 会扫全库造成几十毫秒卡顿。构建期按 key 最高权重预存一批截断结果，
+    # 运行期 prefix() 命中索引即可 O(log n) 返回，未收录的小前缀照常遍历。
+    def _single(w):
+        return len(w) == 1 and '\u4e00' <= w <= '\u9fff'
+    best_weights = []
+    single_weights = []
+    for py, _ in key_values:
+        entries = groups.get(py.decode('utf-8'), [])
+        best_weights.append(max((freq for _, freq in entries), default=0.0))
+        single_weights.append(max((freq for w, freq in entries if _single(w)),
+                                  default=0.0))
+    pf_items, pf_stats = dictfmt.build_prefix_index(key_values, best_weights,
+                                                    single_weights)
+    prefix_index = dictfmt.write_prefix_index_v1(pf_items)
+
     root = build_trie([py for py, _ in key_values])
     states, start = minimize(root)
-    fst_size = dictfmt.write_fst_v3(fst_path, states, start)
+    fst_size = dictfmt.write_fst_v3(fst_path, states, start, prefix_index)
     ki_size = dictfmt.write_keyindex_v3(keyindex_path, key_values)
 
     def count_nodes(node):
@@ -110,7 +126,9 @@ def main():
     print(f'拼音键: {len(key_values)}')
     print(f'trie 节点: {trie_nodes}, DAWG 状态: {len(states)}, '
           f'压缩率: {100 * (1 - len(states) / trie_nodes):.1f}%')
-    print(f'base.fst: {fst_size} 字节')
+    print(f'base.fst: {fst_size} 字节（含高频前缀索引 {len(prefix_index)} 字节: '
+          f'{pf_stats["prefixes"]} 个前缀 / {pf_stats["values"]} 条 key，'
+          f'最大深度 {pf_stats["max_depth"]}）')
     print(f'candidates.bin: {cand_size} 字节')
     print(f'keys.bin: {ki_size} 字节')
     return 0

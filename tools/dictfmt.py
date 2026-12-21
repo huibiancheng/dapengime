@@ -4,10 +4,15 @@
 v3 文件一览（小端，可 mmap）：
   base.fst
     [FstHeader 24B] magic='IMEF', version=3, num_states, num_arcs, start_state, reserved
+    reserved = 前缀索引在文件中的绝对偏移（0=无该可选段）
     [u32 state_begin[num_states]]
     [u16 state_flags[num_states]]   bit15=is_final，低 15 位=arcs_count
     [u32 arc_target[num_arcs]]
     [u8  arc_label[num_arcs]]
+    [可选] 高频前缀索引（reserved 指向此处，见 write_prefix_index_v1）:
+      [u32 magic='IPFX'][u32 version=1][u32 count][u32 reserved=0]
+      [u32 entry_offsets[count]]      相对索引起点的偏移，按前缀字典序
+      entry: [u8 plen][prefix bytes][u8 n][u32 values[n]]   (候选表偏移)
   keys.bin
     [u32 magic='IKEY'][u32 version=3][u32 n][u32 cap][u32 block_size][u32 nblocks]
     [u32 slots[cap]]                 fnv1a32(key) % cap，0=空，否则 key 下标+1
@@ -24,6 +29,7 @@ v3 文件一览（小端，可 mmap）：
     块: [u8 keylen][key][u8 n]（n==255 后跟 u32）
         n x { [u32 ref], [u16 weight=round(w*32)] }，ref=(keyidx<<8)|ordinal
 """
+import heapq
 import os
 import struct
 
@@ -38,6 +44,14 @@ KEYS_BLOCK = 16
 
 CAND_MAGIC_V2 = 0x444E4143  # 'CAND'
 CAND_MAGIC_V3 = 0x334E4143  # 'CAN3'
+
+PREFIX_MAGIC = 0x58465049    # 'IPFX'
+PREFIX_VERSION = 1
+PREFIX_THRESHOLD = 256       # 子树 key 数超过该值的前缀进入索引（截断保护基准）
+PREFIX_SHORT_LEN = 2         # 前缀长度 <= 2 用大上限，其余用小上限
+PREFIX_MAX_SHORT = 128
+PREFIX_MAX_LONG = 64
+PREFIX_SINGLE_RESERVE = 64   # 短前缀额外保留的高频单字 key（zh→中/这/只…）
 
 ABBREV_MAGIC_V1 = 0x52424241  # 'ABBR'
 ABBREV_MAGIC_V2 = 0x32424241  # 'ABB2'
@@ -69,8 +83,9 @@ def quant_weight(w):
 # 写出：base.fst / keys.bin / candidates.bin / abbrev.bin
 # --------------------------------------------------------------------------
 
-def write_fst_v3(path, states, start):
-    """states: [(is_final, [(label, target), ...]), ...]，nodes 顺序即状态号。"""
+def write_fst_v3(path, states, start, prefix_index=b''):
+    """states: [(is_final, [(label, target), ...]), ...]，nodes 顺序即状态号。
+    prefix_index 非空时追加在 FST 数据之后，header.reserved 指向其起点。"""
     ns = len(states)
     na = sum(len(s[1]) for s in states)
     begins = []
@@ -89,12 +104,16 @@ def write_fst_v3(path, states, start):
                 raise ValueError('arc target 超出 u32')
             labels.append(label & 0xFF)
             targets.append(target)
+    fst_size = 24 + ns * 6 + na * 5
+    reserved = fst_size if prefix_index else 0
     buf = bytearray()
-    buf += struct.pack('<IIIIII', FST_MAGIC, FST_VERSION_V3, ns, na, start, 0)
+    buf += struct.pack('<IIIIII', FST_MAGIC, FST_VERSION_V3, ns, na, start, reserved)
     buf += struct.pack('<%dI' % ns, *begins)
     buf += struct.pack('<%dH' % ns, *flags)
     buf += struct.pack('<%dI' % na, *targets) if na else b''
     buf += labels
+    if prefix_index:
+        buf += prefix_index
     with open(path, 'wb') as f:
         f.write(buf)
     return len(buf)
@@ -184,6 +203,112 @@ def write_candidates_v3(path, groups):
         f.write(offs_arr)
         f.write(blob)
     return offsets, header + len(blob)
+
+
+def build_prefix_index(key_values, best_weights, single_weights=None,
+                       threshold=PREFIX_THRESHOLD,
+                       max_short=PREFIX_MAX_SHORT,
+                       max_long=PREFIX_MAX_LONG,
+                       single_reserve=PREFIX_SINGLE_RESERVE):
+    """为高扇出前缀构建"高频优先"截断索引。
+
+    key_values: 已按 key 字典序的 [(key_bytes, value), ...]
+    best_weights: 与 key_values 等长，每个 key 候选块里的最高权重
+    single_weights: 与 key_values 等长，每个 key 候选块里单字候选的最高权重
+    返回 (items, stats)；items 为按前缀字典序的 [(prefix_bytes, [value, ...])]。
+    只收录子树 key 数 > threshold 的前缀；每个前缀保留权重最高的
+    max_short/max_long 个 key（按 key 最高权重降序），长度 <= 2 的前缀
+    额外保留 single_reserve 个单字权重最高的 key（否则像 zhong 这种
+    "整块最高词权不如一堆长词"的音节 key 会被挤出 zh 的截断结果，
+    短前缀下看不到 中/这/只 等常用字），并强制包含前缀本身对应的精确
+    key（如果存在），以保留精确匹配置顶语义。
+    """
+    n = len(key_values)
+    if n == 0:
+        return [], {'prefixes': 0, 'values': 0, 'max_depth': 0}
+    items = []
+    max_depth = [0]
+
+    def topk(lo, hi, k, weights=None):
+        w = best_weights if weights is None else weights
+        # heapq.nlargest 的 key 取 (权重, -下标)：权重大优先，同权重 key 小优先
+        sel = heapq.nlargest(k, range(lo, hi), key=lambda i: (w[i], -i))
+        sel.sort(key=lambda i: (-w[i], i))
+        return sel
+
+    def walk(prefix, lo, hi):
+        k = max_short if len(prefix) <= PREFIX_SHORT_LEN else max_long
+        sel = topk(lo, hi, k)
+        if len(prefix) <= PREFIX_SHORT_LEN and single_weights is not None:
+            chosen = set(sel)
+            extra = [i for i in range(lo, hi)
+                     if single_weights[i] > 0.0 and i not in chosen]
+            extra.sort(key=lambda i: (-single_weights[i], i))
+            sel = sel + extra[:single_reserve]
+        vals = [key_values[i][1] for i in sel]
+        # 精确 key 即使词频不够高也要带上
+        if key_values[lo][0] == prefix and lo not in set(sel):
+            vals.insert(0, key_values[lo][1])
+        items.append((prefix, vals))
+        if len(prefix) > max_depth[0]:
+            max_depth[0] = len(prefix)
+        plen = len(prefix)
+        i = lo
+        while i < hi:
+            kb = key_values[i][0]
+            if len(kb) > plen:
+                ch = kb[plen]
+                j = i + 1
+                while (j < hi and len(key_values[j][0]) > plen and
+                       key_values[j][0][plen] == ch):
+                    j += 1
+                if j - i > threshold:
+                    walk(prefix + bytes((ch,)), i, j)
+                i = j
+            else:
+                i += 1   # 前缀本身这个精确 key
+
+    i = 0
+    while i < n:
+        ch = key_values[i][0][0]
+        j = i + 1
+        while j < n and key_values[j][0][0] == ch:
+            j += 1
+        if j - i > threshold:
+            walk(bytes((ch,)), i, j)
+        i = j
+
+    items.sort(key=lambda kv: kv[0])
+    nvals = sum(len(v) for _, v in items)
+    return items, {'prefixes': len(items), 'values': nvals,
+                   'max_depth': max_depth[0]}
+
+
+def write_prefix_index_v1(items):
+    """序列化高频前缀索引（布局见模块头注释）。返回 bytes。"""
+    items = [(p, v) for p, v in items if v]
+    cnt = len(items)
+    header_size = 16
+    base = header_size + cnt * 4
+    entries = bytearray()
+    offs = []
+    for prefix, values in items:
+        if len(prefix) == 0 or len(prefix) > 255:
+            raise ValueError('前缀长度非法: %r' % (prefix,))
+        if len(values) >= 255:
+            raise ValueError('前缀候选数超出 u8: %r (%d)' % (prefix, len(values)))
+        offs.append(base + len(entries))
+        entries += bytes((len(prefix),)) + prefix + bytes((len(values),))
+        for v in values:
+            if v >= 1 << 32:
+                raise ValueError('候选偏移超出 u32: %r' % (v,))
+            entries += struct.pack('<I', v)
+    buf = bytearray()
+    buf += struct.pack('<IIII', PREFIX_MAGIC, PREFIX_VERSION, cnt, 0)
+    if cnt:
+        buf += struct.pack('<%dI' % cnt, *offs)
+    buf += entries
+    return bytes(buf)
 
 
 def write_abbrev_v3(path, groups, key_index, block_words):

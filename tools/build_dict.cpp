@@ -182,14 +182,30 @@ int main(int argc, char** argv) {
         fout.write((const char*)blob.data(), (std::streamsize)blob.size());
     }
 
-    /* 3. 构建 FST v3：key=拼音（无 value），value 存 keys.bin（候选偏移） */
+    /* 3. 构建 FST v3：key=拼音（无 value），value 存 keys.bin（候选偏移）。
+       同时传每个拼音键的最高词权 / 最高单字权重，写出高频前缀索引（IPFX），
+       与 tools/build_dict_v2.py 产出对齐。 */
     ime::FstBuilder builder;
     std::vector<std::pair<std::string, uint64_t>> values;
+    std::vector<float> best_weights, single_weights;
     for (size_t i = 0; i < nkeys; ++i) {
         builder.insert(pys[i]);
         values.push_back({ pys[i], (uint64_t)offsets[i] });
+        float bw = 0.0f, sw = 0.0f;
+        for (const auto& e : groups[pys[i]]) {
+            if (e.weight > bw) bw = e.weight;
+            /* 单字（一个 UTF-8 汉字，3 字节）最高权重 */
+            if (e.word.size() == 3 &&
+                (unsigned char)e.word[0] >= 0xE4 &&
+                (unsigned char)e.word[0] <= 0xE9 && e.weight > sw) {
+                sw = e.weight;
+            }
+        }
+        best_weights.push_back(bw);
+        single_weights.push_back(sw);
     }
-    if (!builder.save(fst_path, keys_path, values)) {
+    if (!builder.save(fst_path, keys_path, values, &best_weights,
+                      &single_weights)) {
         std::fprintf(stderr, "无法写 FST: %s\n", fst_path);
         return 1;
     }
