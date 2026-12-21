@@ -1,5 +1,13 @@
 # 构建产物与临时文件
 data/*.old
+
+# 词库数据（运行时二进制 + 构建源料 + THUOCL 原始 CSV）不进仓库，
+# 以 GitHub Release 附件分发（当前：dicts-v0.1.21）。
+# clone 后运行 python tools/fetch_dict.py 下载并解压到 data/。
+data/*
+!data/dicts.json
+!data/manifest.json
+!data/.gitkeep
 platforms/android/tools/icon_preview.png
 platforms/windows/assets/_*.png
 

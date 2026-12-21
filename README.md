@@ -106,7 +106,7 @@ score = log10(词频 + 1)
 只选过一次的用户词是 10200 左右的中频词位置，压不过常见词；
 上下文和最近使用只在同层近分候选之间翻转顺序。
 
-## 词库来源（已下载到本地）
+## 词库来源（数据经 Release 附件分发，获取方式见「构建」一节）
 
 | 数据源 | 内容 | 规模 | 许可 |
 |---|---|---|---|
@@ -750,6 +750,12 @@ g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
 - 文件缺失、字段缺失、类型不对、JSON 损坏，一律回落默认值，不会让输入法起不来。
 
 ## 构建
+
+> **词库数据不在 git 仓库里**：`data/` 下的运行时二进制、构建源料和 THUOCL 原始
+> CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.21](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.21)）。
+> clone 仓库后先运行 `python tools/fetch_dict.py` 下载并解压到 `data/`，
+> 测试、构建和各端打包脚本都依赖这些文件。仓库里只保留 `data/dicts.json`
+> （词库清单与专业词库下载源）和 `data/manifest.json`（产物 sha256 明细）。
 
 ### 方式一：纯 Python，从原始词库完整重建（当前可用）
 
