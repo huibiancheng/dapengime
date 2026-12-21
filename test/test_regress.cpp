@@ -1194,6 +1194,28 @@ static void TestT9Learn(const std::string& data, const std::string& dir) {
         auto after = T9Query(eng.e, "7464486", 8);
         Check(First(after) == "苹果醋", "学一次后 7464486 首位=苹果醋",
               Dump(after));
+
+        /* 数字键必须落在各自的分支：学 7464486 不能污染其他数字串 */
+        auto other = T9Query(eng.e, "94664486", 8);
+        Check(First(other) == "中国" && Find(other, "苹果醋") < 0,
+              "学 7464486 不污染 94664486（首位仍=中国）", Dump(other));
+        auto pref = T9Query(eng.e, "7464", 8);
+        Check(Find(pref, "苹果醋") < 0, "短数字键 7464 不会带出 7464486 的词",
+              Dump(pref));
+
+        /* 再学另一个数字键，两边互不干扰 */
+        ime_learn(eng.e, "7426", "偏爱者", 1.0f);
+        auto again = T9Query(eng.e, "7464486", 8);
+        Check(First(again) == "苹果醋", "再学 7426 后 7464486 仍首位=苹果醋",
+              Dump(again));
+        auto p2 = T9Query(eng.e, "7426", 8);
+        Check(First(p2) == "偏爱者", "7426 首位=偏爱者", Dump(p2));
+
+        /* 防呆：非法键（没有可编码字符）不能写到根节点上污染全库 */
+        ime_learn(eng.e, "!!!", "脏数据", 1.0f);
+        auto clean = T9Query(eng.e, "94664486", 8);
+        Check(First(clean) == "中国" && Find(clean, "脏数据") < 0,
+              "非法键学词不污染数字串", Dump(clean));
     }
     {
         /* 数字键学词也要落盘：重开引擎仍置顶。用户在词库里的键是 "7464486"，
@@ -1202,6 +1224,11 @@ static void TestT9Learn(const std::string& data, const std::string& dir) {
         if (!eng.ok()) { Check(false, "重开九宫格学词引擎", ""); return; }
         auto v = T9Query(eng.e, "7464486", 8);
         Check(First(v) == "苹果醋", "重启后 苹果醋 仍置顶", Dump(v));
+        auto v2 = T9Query(eng.e, "94664486", 8);
+        Check(First(v2) == "中国" && Find(v2, "苹果醋") < 0,
+              "重启后数字键仍互不污染", Dump(v2));
+        auto v3 = T9Query(eng.e, "7426", 8);
+        Check(First(v3) == "偏爱者", "重启后 7426 仍首位=偏爱者", Dump(v3));
     }
 }
 

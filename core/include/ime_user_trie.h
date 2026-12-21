@@ -116,7 +116,7 @@ private:
     int32_t Traverse(const char* key, size_t len, bool create);
     int32_t FindBaseFor(int32_t self, const std::vector<int>& labels,
                         int32_t forbid_state);
-    bool Relocate(int32_t s, int32_t must_free);
+    bool Relocate(int32_t s, int32_t must_free, int extra_label = 0);
     bool Grow();
     void Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const;
     std::string WordOf(const Entry& e) const;

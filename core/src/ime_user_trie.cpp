@@ -20,22 +20,32 @@ namespace {
 const uint32_t kDatMagic = 0x54414455u;  /* 'UDAT' */
 const uint32_t kDatVersion = 2;          /* v2：表头 5 个 u32（第 5 个预留给 WAL 偏移） */
 const uint32_t kDatVersionOld = 1;
-const int      kAlphabet = 26;           /* 拼音只含 a-z */
+/* 标签：1..26 = a-z，27..36 = 0-9。九宫格的键是数字串，必须有自己的
+   分支；旧版数字返回 0 被跳过，所有数字键都落到根节点 u_[0] 互相污染。 */
+const int      kAlphabet = 36;
 const size_t   kMaxSlots = (size_t)1 << 26;
 
 inline int Label(char ch) {
-    /* a-z → 1..26，其余字符由调用方过滤 */
+    /* a-z → 1..26，0-9 → 27..36，其余字符由调用方忽略 */
     unsigned char c = (unsigned char)ch;
-    if (c < 'a' || c > 'z') return 0;
-    return (int)(c - 'a') + 1;
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 1;
+    if (c >= '0' && c <= '9') return (int)(c - '0') + 27;
+    return 0;
 }
 
-/* 只保留 a-z，与 Traverse 的过滤规则保持一致 */
+/* 标签还原成字符，Dfs 重建键时用 */
+inline char LabelChar(int c) {
+    if (c >= 1 && c <= 26) return (char)('a' + c - 1);
+    if (c >= 27 && c <= 36) return (char)('0' + c - 27);
+    return 0;
+}
+
+/* 只保留 a-z 与 0-9，与 Traverse 的过滤规则保持一致 */
 std::string CleanKey(const std::string& s) {
     std::string out;
     out.reserve(s.size());
     for (char c : s) {
-        if (c >= 'a' && c <= 'z') out.push_back(c);
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
     }
     return out;
 }
@@ -127,20 +137,26 @@ int32_t UserTrie::Child(int32_t s, int c) const {
     if (s < 0 || s >= n) return -1;
     int32_t b = u[s].base;
     if (b <= 0) return -1;
-    int32_t t = b + c;   /* c 已由调用方保证落在 1..26 */
+    int32_t t = b + c;   /* c 已由调用方保证落在 1..kAlphabet（a-z / 0-9） */
     if (t <= 0 || t >= n) return -1;
     if (u[t].check != s + 1) return -1;
     return t;
 }
 
 int32_t UserTrie::Find(const std::string& key) const {
+    if (key.empty()) return -1;
     int32_t s = 0;
+    int valid = 0;
     for (char ch : key) {
         int c = Label(ch);
         if (c == 0) continue;
+        ++valid;
         s = Child(s, c);
         if (s < 0) return -1;
     }
+    /* 防呆：整串没有可编码字符（纯标点/中文等）时不能返回根节点 0，
+       否则会读到挂在根上的条目。空前缀由 Prefix 单独放行。 */
+    if (valid == 0) return -1;
     return s;
 }
 
@@ -183,10 +199,19 @@ bool UserTrie::Grow() {
 }
 
 /* 把 s 的所有子节点整体搬到一个新 base，并保证 must_free 这个槽被让出来。
- * 先摘除全部子节点（check 清零），再找新 base，最后重放。失败回滚。 */
-bool UserTrie::Relocate(int32_t s, int32_t must_free) {
+ * extra_label > 0 时表示马上还要在 s 下挂这个标签，新 base 要同时给
+ * 它留出空位（且不能落在 s 自己身上）。先摘除全部子节点（check 清零），
+ * 再找新 base，最后重放。失败回滚。 */
+bool UserTrie::Relocate(int32_t s, int32_t must_free, int extra_label) {
     int32_t ob = u_[s].base;
-    if (ob <= 0) return true;
+    if (ob <= 0) {
+        if (extra_label <= 0) return true;
+        std::vector<int> one(1, extra_label);
+        int32_t nb = FindBaseFor(s, one, must_free);
+        if (nb < 0) return false;
+        u_[s].base = nb;
+        return true;
+    }
 
     struct Item { int c; DatUnit unit; };
     struct Grand { int32_t state; int32_t new_parent; };
@@ -200,10 +225,15 @@ bool UserTrie::Relocate(int32_t s, int32_t must_free) {
         items.push_back(Item{c, u_[ot]});
         labels.push_back(c);
     }
-    if (items.empty()) { u_[s].base = 0; return true; }
+    if (items.empty() && extra_label <= 0) { u_[s].base = 0; return true; }
+    if (extra_label > 0 &&
+        std::find(labels.begin(), labels.end(), extra_label) == labels.end()) {
+        labels.push_back(extra_label);
+    }
 
     int32_t nb = FindBaseFor(s, labels, must_free);
     if (nb < 0) return false;
+    if (items.empty()) { u_[s].base = nb; return true; }
 
     /* 必须在改动数组之前把"孙节点 → 新父位置"的关系记下来。
        重放阶段会覆盖槽位，届时再读 check 会读到已被污染的值，
@@ -241,9 +271,11 @@ bool UserTrie::Relocate(int32_t s, int32_t must_free) {
 int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
     if (create && !Materialize()) return -1;
     int32_t s = 0;
+    int valid = 0;
     for (size_t i = 0; i < len; ++i) {
         int c = Label(key[i]);
         if (c == 0) continue;
+        ++valid;
 
         int32_t t = Child(s, c);
         if (t >= 0) { s = t; continue; }
@@ -260,7 +292,14 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
             if (t >= (int32_t)u_.size()) {
                 if (!Grow()) return -1;
             }
-            if (u_[t].check != 0) {
+            if (t == s) {
+                /* 新标签的槽正好是 s 自己：把 s 的子节点整体搬走，并给 c 留位 */
+                if (!Relocate(s, -1, c)) return -1;
+                t = u_[s].base + c;
+                if (t >= (int32_t)u_.size() || t == s || u_[t].check != 0) {
+                    return -1;
+                }
+            } else if (u_[t].check != 0) {
                 /* 位置被别人的子节点占了：把占用者整体搬走 */
                 int32_t owner = u_[t].check - 1;
                 if (owner < 0 || owner == s) return -1;
@@ -287,6 +326,10 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
         ++used_;
         s = t;
     }
+    /* 防呆：整串没有可编码字符时拒绝写入，绝不能把词挂到根 u_[0] 上。
+       旧版九宫格数字键一路跳过全部字符，所有数字键的词条都堆在根上，
+       学一个 "7464486" 会让任意数字串都带出它。 */
+    if (create && valid == 0) return -1;
     return s;
 }
 
@@ -352,7 +395,7 @@ void UserTrie::MaybeCompact() {
 
 void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const {
     int32_t s = Find(pinyin);
-    if (s < 0) return;
+    if (s <= 0) return;
     const DatUnit* u = U();
     if (u[s].term < 0) return;
     std::string key = CleanKey(pinyin);
@@ -369,8 +412,13 @@ void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const
 }
 
 void UserTrie::Prefix(const std::string& pinyin, std::vector<UserHit>& out) const {
-    int32_t s = Find(pinyin);
-    if (s < 0) return;
+    int32_t s;
+    if (pinyin.empty()) {
+        s = 0;                      /* 空前缀 = 遍历全库（重建声母索引用） */
+    } else {
+        s = Find(pinyin);
+        if (s < 0) return;
+    }
     std::string cur = CleanKey(pinyin);
     Dfs(s, cur, out);
 }
@@ -380,13 +428,16 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
     int32_t un = USize();
     const Entry* w = W();
     int32_t wn = WSize();
-    for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
-        UserHit h;
-        h.pinyin = cur;
-        h.word = WordOf(w[e]);
-        if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
-        h.count = w[e].count;
-        out.push_back(h);
+    /* 根节点不该挂词条：旧版本九宫格把数字键都学到根上，这里一律不再吐出 */
+    if (s != 0) {
+        for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
+            UserHit h;
+            h.pinyin = cur;
+            h.word = WordOf(w[e]);
+            if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
+            h.count = w[e].count;
+            out.push_back(h);
+        }
     }
     int32_t b = u[s].base;
     if (b <= 0) return;
@@ -394,7 +445,9 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
         int32_t t = b + c;
         if (t <= 0 || t >= un) continue;
         if (u[t].check != s + 1) continue;
-        cur.push_back((char)('a' + c - 1));
+        const char ch = LabelChar(c);
+        if (ch == 0) continue;
+        cur.push_back(ch);
         Dfs(t, cur, out);
         cur.pop_back();
     }

@@ -111,6 +111,85 @@ static void TestPrefix(const char* dat, const char* log) {
     Check(hits.size() == 5, "空前缀遍历全库");
 }
 
+/* 数字键（九宫格）与非法键：各有独立分支，绝不落到根节点 u_[0] */
+static void TestDigitKeysAndGuard(const char* dat, const char* log) {
+    std::printf("[九宫格数字键与防呆]\n");
+    std::remove(dat);
+    std::remove(log);
+
+    {
+        UserTrie t;
+        t.Open(dat, log);
+        t.Add("7464486", "苹果醋", 1.0f);
+        t.Add("7426", "偏爱", 2.0f);
+        t.Add("94664486", "中国城", 1.0f);
+        t.Add("pingguo", "苹果", 3.0f);
+
+        std::vector<UserHit> hits;
+        t.Exact("7464486", hits);
+        Check(hits.size() == 1 && CountOf(hits, "苹果醋") == 1.0f,
+              "数字键 7464486 精确命中 苹果醋");
+        hits.clear();
+        t.Exact("7426", hits);
+        Check(hits.size() == 1 && CountOf(hits, "偏爱") == 2.0f,
+              "数字键 7426 只命中自己的词");
+        hits.clear();
+        t.Exact("7464", hits);
+        Check(hits.empty(), "短数字键 7464 不会带出别的数字键的词");
+        hits.clear();
+        t.Exact("94664486", hits);
+        Check(hits.size() == 1 && CountOf(hits, "中国城") == 1.0f,
+              "数字键 94664486 只命中自己的词");
+
+        hits.clear();
+        t.Prefix("7464", hits);
+        Check(hits.size() == 1 && CountOf(hits, "苹果醋") == 1.0f,
+              "数字前缀 7464 只扩展到 7464486");
+        hits.clear();
+        t.Prefix("7426", hits);
+        Check(hits.size() == 1 && CountOf(hits, "偏爱") == 2.0f,
+              "数字前缀 7426 不混入其他数字键");
+
+        /* 防呆：无任何可编码字符的键必须被拒绝，不能挂到根上 */
+        t.Add("!!!", "脏数据", 9.0f);
+        t.Add("。。。", "脏数据2", 9.0f);
+        hits.clear();
+        t.Exact("!!!", hits);
+        Check(hits.empty(), "非法键 Exact 返回空");
+        hits.clear();
+        t.Exact("???", hits);
+        Check(hits.empty(), "另一个非法键查不到任何东西");
+        hits.clear();
+        t.Prefix("", hits);
+        bool polluted = false;
+        for (const auto& h : hits) {
+            if (h.word == "脏数据" || h.word == "脏数据2") polluted = true;
+        }
+        Check(!polluted && hits.size() == 4, "全库遍历只有 4 条合法词");
+        hits.clear();
+        t.Exact("pingguo", hits);
+        Check(hits.size() == 1 && CountOf(hits, "苹果") == 3.0f,
+              "数字键与字母键互不干扰");
+        Check(t.Save(), "数字键快照写入成功");
+    }
+    {
+        UserTrie t;
+        t.Open(dat, log);
+        std::vector<UserHit> hits;
+        t.Exact("7464486", hits);
+        Check(hits.size() == 1 && CountOf(hits, "苹果醋") == 1.0f,
+              "重启后数字键 7464486 仍独立");
+        hits.clear();
+        t.Exact("7426", hits);
+        Check(hits.size() == 1 && CountOf(hits, "偏爱") == 2.0f,
+              "重启后数字键 7426 仍独立");
+        hits.clear();
+        t.Prefix("7464", hits);
+        Check(hits.size() == 1 && CountOf(hits, "苹果醋") == 1.0f,
+              "重启后数字前缀不串键");
+    }
+}
+
 /* 构造容易撞车的数据：大量共享前缀，强制触发节点搬迁 */
 static void TestRelocation(const char* dat, const char* log) {
     std::printf("[节点搬迁]\n");
@@ -335,6 +414,7 @@ int main() {
     std::printf("==== 用户词库 DAT 单元测试 ====\n");
     TestBasics(dat, log);
     TestPrefix(dat, log);
+    TestDigitKeysAndGuard(dat, log);
     TestRelocation(dat, log);
     TestPersistence(dat, log);
     TestScale(dat, log);
