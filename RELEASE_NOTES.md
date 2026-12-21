@@ -1,3 +1,22 @@
+# 大鹏输入法 v0.1.21
+
+纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
+
+## 本次发布内容
+
+- Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.21_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.21.apk`（arm64-v8a）
+- 校验和：`SHA256SUMS`
+
+## 0.1.21 更新（Android 异步查询 + 代码收口）
+
+- **Android 候选查询移出主线程**：输入法服务新增串行查询线程（`HandlerThread`），按键处理只更新 preedit，候选排序/过滤/整句组句全部在后台算完再回主线程刷新候选栏，快速连打时 UI 不再掉帧。
+  - **新输入到来即取消旧查询**：每次按键递增查询代号并清掉队列里尚未开始的旧任务，后台任务开始前、写结果前、回填 UI 前三处核对代号，过期结果直接丢弃，只保留最新一次输入的结果。
+  - 新结果回来前候选栏保留上一批内容避免闪空；按空格或点候选时若最新查询尚未完成，最多等待 150 ms，超时则由主线程同步兜底一次，确保不会按旧候选上屏。
+  - 核心层新增只读快照查询 `ime_session_query_state(eng, pinyin, mode, max, out)` 和候选装回接口 `ime_session_set_candidates`，后台查询与主线程编辑缓冲互不阻塞；JNI 同步新增 `nativeQueryState` / `nativeSetCandidates`（正确处理 emoji 代理对）。
+- **只读文件映射统一收口**：新增 `core/include/ime_filemap.h`（`ime::MappedFile` RAII + `ime::UnmapFile` + `MapError`），把 `ime_core.cpp`、`ime_fst.cpp`、`ime_user_trie.cpp` 中 7 处重复的 `mmap` / `CreateFileMapping` 与 `#ifdef _WIN32` 分支统一到一个头文件，净删约 260 行；顺手修复 `FstReader::open_memory` 失败路径可能残留悬空指针的问题。
+- **回归测试 389 → 405 条**：新增快照查询与 `ime_session_set_candidates` 等价性、不改会话状态等 16 条用例，全部通过。
+
 # 大鹏输入法 v0.1.20
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
