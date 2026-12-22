@@ -8,7 +8,8 @@
     "initial": "tools/build_initial.py",
     "bigram": "tools/build_bigram.py",
     "word_bigram": "tools/ngram_builder.cpp",
-    "word_trigram": "tools/ngram_builder.cpp"
+    "word_trigram": "tools/ngram_builder.cpp",
+    "word_unigram": "tools/ngram_builder.cpp"
   },
   "files": {
     "base.fst": {
@@ -42,6 +43,10 @@
     "word_trigram.bin": {
       "size": 3200012,
       "sha256": "f0470622884ca21df0b1c0a4236831b4afc3477f66d9077d5e6da1b2f0d5542a"
+    },
+    "word_unigram.bin": {
+      "size": 2288076,
+      "sha256": "7dac63ccf992d674e5805d9723e59e9a9874314e65df97d2ab2b8f672c4eb947"
     }
   },
   "format": "v3"

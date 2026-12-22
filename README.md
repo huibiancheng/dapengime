@@ -70,11 +70,12 @@
 | 项 | 数值 |
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
-| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 48.4 MB（2026-12-22 扩充 ngram 后），v2 为 77.1 MB） |
+| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（10 个运行时文件合计 50.5 MB（2026-12-22 加入词频 unigram 后），v2 为 77.1 MB） |
 | 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
 | 词级搭配表 | `word_bigram.bin` 4.8 MB，60 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基 + 新闻/小说/社区长文，共 4.83 亿字，补"中国\|人民"这类多字词歧义） |
 | 三元搭配表 | `word_trigram.bin` 3.2 MB，40 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
+| 词频 unigram | `word_unigram.bin` 2.2 MB，28.6 万词（4.83 亿字语料重统，整句解码按 20% 权重折入词典词频） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.9 ms / p95 6.6 ms / p99 8.1 ms；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
 
@@ -209,7 +210,8 @@ ime/
 │   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
 │   ├── bigram_seed.bin         # 字级搭配种子（2.8 MB）
 │   ├── word_bigram.bin         # 语料统计的词级搭配表（4.8 MB，60 万条）
-│   └── word_trigram.bin        # 语料统计的三元搭配表（3.2 MB，40 万条，n-best 重排用）
+│   ├── word_trigram.bin        # 语料统计的三元搭配表（3.2 MB，40 万条，n-best 重排用）
+│   └── word_unigram.bin        # 语料统计的词频表（2.2 MB，28.6 万词，整句解码用）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -264,7 +266,7 @@ v2 的关键改动：**FST 只存结构（`is_final` + 转移），value 移到�
 
 `zhong` / `wang` / `zhang` 的 `ang` 后缀在 v2 里确实复用了同一条 `g→终态` 路径。
 
-### v3：9 个运行时文件 77.1 MB → 42.3 MB（-45%；2026-12-22 扩充 ngram 后为 48.4 MB）
+### v3：9 个运行时文件 77.1 MB → 42.3 MB（-45%；2026-12-22 扩充 ngram 并加入 unigram 后为 50.5 MB）
 
 v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"。v3 把每份文件都换成按实际取值范围编码的紧凑布局，读端仍全部 mmap 零拷贝：
 
@@ -274,9 +276,10 @@ v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"�
 | `keys.bin` | 20.47 MB | 10.40 MB | 二分数组（key bytes + u64 value）改为开放定址哈希表（负载 75%（cap = n + n/3 + 1））+ 每 16 个相邻 key 一块的前缀压缩块；value 降为 u32 |
 | `candidates.bin` | 19.82 MB | 14.40 MB | `CAN3`：块头/词长 `u8`（255 转义 u32）、权重定点 `u16=round(w*32)`、偏移 24 位（文件 ≥16 MB 自动升 32 位） |
 | `abbrev.bin` | 18.11 MB | 4.74 MB | `ABB3`：不再重复存词和拼音，改为 `ref=(key 序号<<8)|ordinal` 回指候选表，权重同样定点 u16；499,618 条候选 100% 可回指 |
-| `word_bigram.bin` | 1.66 MB | 1.11 MB | `WDBG v2`：48 位 FNV-1a 哈希 + 定点 u16 分数（8192 倍），8 字节/条，二分查找 |
-| `word_trigram.bin` | 1.16 MB | 0.77 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI |
-| 合计（9 个运行时文件） | 77.1 MB | 42.3 MB | `tar.xz -9e` 约 18.0 MB（曾 23.5 MB），zip -9 约 23.5 MB |
+| `word_bigram.bin` | 1.66 MB | 4.58 MB | `WDBG v2`：48 位 FNV-1a 哈希 + 定点 u16 分数（8192 倍），8 字节/条，二分查找；60 万条 |
+| `word_trigram.bin` | 1.16 MB | 3.05 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI；40 万条 |
+| `word_unigram.bin` | — | 2.18 MB | `WUNI v2`：同上格式，score = log10(语料出现次数)；28.6 万词，整句解码折入词典词频 |
+| 合计（10 个运行时文件） | 77.1 MB | 50.5 MB | `tar.xz -9e` 约 20.5 MB，zip -9 约 27.0 MB |
 
 读端（`core/src/ime_fst.cpp`、`ime_core.cpp`）向后兼容：旧版 `IMEF v2`、`IKEY v1 / 无 magic`、`CAND`、`ABB1/ABB2`、`WDBG/WDTG v1` 仍可打开；新构建工具统一写 v3。权重/分数定点化对排序无可感知影响（`*32` 误差 ≤ 1/64，`*8192` 误差 ≤ 1/16384）。
 
@@ -340,10 +343,10 @@ blob: 块 [u8 n]（n==255 时跟 u32），
 ref = (keyidx << 8) | ordinal_in_candidates_block
 ```
 
-### word_bigram.bin / word_trigram.bin
+### word_bigram.bin / word_trigram.bin / word_unigram.bin
 
 ```
-[u32 magic 'WDBG'/'WDTG'][u32 version=2][u32 count]
+[u32 magic 'WDBG'/'WDTG'/'WUNI'][u32 version=2][u32 count]
 count x { u8 hash48[6]（FNV-1a64 低 48 位，小端）; u16 qscore=round(score*8192) }
 ```
 
@@ -538,6 +541,8 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 `ime_query_phrase` 负责把候选按「从开头起能成词的段」排好——段越长越靠前，`lajixiang`
 给的是 垃圾箱 / 垃圾 / 啦拉喇辣…，剩下的交给用户一段段选。整句组句把这个
 决策一次做完：**切分和选词放进同一个 Viterbi，一次给出整句**，按一次空格就上屏。
+输入上限从 32 字母放宽到 **64 字母**（约 20~30 字整句），词组 DP 的 `kNunitMax`
+同步放宽；词频取 `word_unigram.bin`（语料重统）与词典权重的 20/80 折中。
 
 难点在于拼音串本身的切分歧义——`women` 可以是 `wo|men`（我们），也可以是 `wo|meng`
 （我猛）；`zhejianshi` 可以是 `zhe|jian|shi`（这件事），也可以是 `zhe|ji|an|shi`
@@ -770,7 +775,7 @@ Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页
 ## 构建
 
 > **词库数据不在 git 仓库里**：`data/` 下的运行时二进制、构建源料和 THUOCL 原始
-> CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.22](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.22)）。
+> CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.23](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.23)）。
 > clone 仓库后先运行 `python tools/fetch_dict.py` 下载并解压到 `data/`，
 > 测试、构建和各端打包脚本都依赖这些文件。仓库里只保留 `data/dicts.json`
 > （词库清单与专业词库下载源）和 `data/manifest.json`（产物 sha256 明细）。
@@ -841,6 +846,7 @@ mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.
     corpus_wiki.txt corpus_webtext.txt --lexicon data/lexicon.txt \
     --max-chars 500000000 --vocab-top 150000 --min-count 12 --max-pairs 600000 \
     --out data/word_bigram.bin --tri-out data/word_trigram.bin \
+    --uni-out data/word_unigram.bin \
     --tri-top 30000 --tri-min-count 6 --max-triples 400000
 ```
 
@@ -848,12 +854,15 @@ mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.
 正搭配；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`）。4.83 亿字分词后
 2.785 亿 token / 28.6 万种词，观察到 3519 万种词对、7332 万种三元组；正搭配词对
 160.8 万条，按共现次数保留前 **60 万条**（4.8 MB）；正条件搭配三元组 215.2 万条，
-保留前 **40 万条**（3.2 MB）。想换覆盖率/体积可调 `--max-pairs` / `--max-triples`
+保留前 **40 万条**（3.2 MB）。同一遍分词还输出 `word_unigram.bin`（28.6 万词，score =
+log10 出现次数）；运行时按 20% 折入词典词频——语料单字因分词口径比词典高约 1 个
+log10，直接替换会打乱按词典标定的单字惩罚与句尾纠错，折中后 415 条回归全过。
+想换覆盖率/体积可调 `--max-pairs` / `--max-triples`
 （例如 120 万对 + 80 万三元组约 16 MB，留出集 bigram 60.1% / trigram 21.7%）。
 
 `tools/ngram_builder.cpp` 是 C++ 加速版，统计口径与 Python 参考实现
 `tools/build_word_bigram.py` 一致；在 2703 万字子集上两份实现产出的
-`word_bigram.bin` / `word_trigram.bin` SHA-256 完全相同。`--corpus` 也可以指向任意
+`word_bigram.bin` / `word_trigram.bin` SHA-256 完全相同（unigram 表同口径）。`--corpus` 也可以指向任意
 UTF-8 纯文本（`--format text`，一行一段）或 JSONL。整个统计只在构建期进行，运行时
 完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
 
@@ -944,7 +953,7 @@ build_ts.bat
 
 - `ime_setup.exe` — 安装/卸载程序，双击显示菜单，自动弹 UAC 提权
 - `ime_tsf.dll` — TSF 输入法 COM 组件（全静态链接，除系统 DLL 外无额外依赖）
-- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 48.4 MB），必须与 DLL 放同一目录
+- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` / `word_unigram.bin` — v3 词典（10 个运行时文件共 50.5 MB），必须与 DLL 放同一目录
 - `install.bat` / `uninstall.bat` — 命令行快捷方式
 
 把整个 `release/` 目录交给用户，双击 `ime_setup.exe` 安装，出现「设置 → 应用」里的卸载项；再次运行选「卸载」即可干净移除（注销 TSF 各类别、删文件、删注册表、清 HKCU 缓存）。`/dryrun` 参数只打印不改动。

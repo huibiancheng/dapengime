@@ -46,6 +46,7 @@ pair_hash = FNV-1a 64(前词 UTF-8 + 0x01 + 后词 UTF-8)，取低 48 位（4.9 
 import argparse
 import io
 import json
+import math
 import os
 import struct
 import sys
@@ -54,6 +55,7 @@ from collections import Counter
 
 WDBG_MAGIC = 0x47424457          # 小端写出即 "WDBG"（词级 bigram）
 WDTG_MAGIC = 0x47544457          # 小端写出即 "WDTG"（词级 trigram）
+WUNI_MAGIC = 0x494E5557          # 小端写出即 "WUNI"（词频 unigram）
 WDBG_VERSION = 2                 # 6 字节 hash48 + u16 量化分数
 HASH48_MASK = (1 << 48) - 1
 SCORE_SCALE = 8192.0
@@ -389,6 +391,18 @@ def write_bin_tri(path, items, max_triples):
     return n, len(ranked)
 
 
+def write_bin_uni(path, words, counts):
+    """词频 unigram：hash48 = FNV-1a64(词 UTF-8)，score = log10(出现次数)。
+
+    与 word_bigram.bin 同款紧凑格式，整句解码优先用它替代词典里的旧词频；
+    查不到的词回退到词典权重。
+    """
+    recs = [(fnv1a64(w.encode("utf-8")), math.log10(c))
+            for w, c in zip(words, counts) if c > 0]
+    n = _write_compact(path, WUNI_MAGIC, recs)
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="从中文语料构建词级 bigram（word_bigram.bin）")
@@ -418,6 +432,8 @@ def main():
                     help="最多保留多少个词对（默认 120 万）")
     ap.add_argument("--tri-out", default="",
                     help="三元搭配表输出（word_trigram.bin）；留空则不构建")
+    ap.add_argument("--uni-out", default="",
+                    help="词频 unigram 输出（word_unigram.bin）；留空则不构建")
     ap.add_argument("--tri-top", type=int, default=15000,
                     help="三元组只统计词频前 N 的词（默认 1.5 万，比 bigram 严）")
     ap.add_argument("--tri-min-count", type=int, default=8,
@@ -447,6 +463,12 @@ def main():
         args.max_chars, args.seg_cost, args.single_pen)
     total_tokens = len(seq) - sum(1 for x in seq if x < 0)
     sys.stdout.write("token %d，不同词 %d\n" % (total_tokens, len(words)))
+
+    if args.uni_out:
+        nrec_u = write_bin_uni(args.uni_out, words, counts)
+        sys.stdout.write("已生成: %s（%d 词，%.1f MB）\n"
+                         % (args.uni_out, nrec_u,
+                            os.path.getsize(args.uni_out) / 1048576.0))
 
     sys.stdout.write("第二遍统计词对（前 %d 词）%s...\n"
                      % (args.vocab_top,

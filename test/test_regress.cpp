@@ -1538,6 +1538,11 @@ static void TestWordBigram(const std::string& data, const std::string& dir) {
           "word_trigram.bin 存在且文件头为 WDTG",
           tri.empty() ? "文件缺失" : "");
 
+    const std::string uni = ReadAll(data + "/word_unigram.bin");
+    Check(uni.size() > 12 && uni.compare(0, 4, "WUNI") == 0,
+          "word_unigram.bin 存在且文件头为 WUNI",
+          uni.empty() ? "文件缺失" : "");
+
     const std::string ctx = dir + "/word_bigram";
     MAKE_DIR(ctx.c_str());
     const std::string up = ctx + "/user.txt";
@@ -1547,6 +1552,17 @@ static void TestWordBigram(const std::string& data, const std::string& dir) {
 
     Eng eng(data, up);
     if (!eng.ok()) { Check(false, "打开词级 bigram 测试引擎", ""); return; }
+
+    /* 整句解码上限从 32 字母放宽到 64：超过 32 字母仍要出整句 */
+    {
+        const char* long_py =
+            "womenmingtianxiawusandiankaihuiwomenmingtianxiawusandiankaihui";
+        Check(std::strlen(long_py) > 32 && std::strlen(long_py) <= 64,
+              "长句测试输入落在 33~64 字母区间",
+              std::to_string(std::strlen(long_py)));
+        auto v = Sentence(eng.e, long_py);
+        Check(!v.empty(), "64 字母上限：长整句能解码", Dump(v, 2));
+    }
 
     auto zgrm = AbbrevSentence(eng.e, "zgrm", 4);
     Check(Find(zgrm, "中国人民") == 0,

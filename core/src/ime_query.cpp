@@ -313,9 +313,9 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     return n;
 }
 
-/* 分阶段候选的规模上限。拼音最长 32 字符，单位数不会超过它；
+/* 分阶段候选的规模上限。整句解码放宽到 64 字母，词组 DP 也要跟上；
    单段最多长到 6 个字（成语 4 字，够覆盖绝大多数常用词）。 */
-static const int kNunitMax = 32;
+static const int kNunitMax = 64;
 static const int kMaxSegChars = 20;   /* 单个词最多 20 字（长专名要能整词命中） */
 
 /* 整串纠错核心实现；deep=false 时只做整串编辑距离 1 的整词查找，

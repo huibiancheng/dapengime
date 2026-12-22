@@ -94,6 +94,14 @@ std::string WordTrigramPathOf(const char* cand_path) {
     return p.substr(0, sep + 1) + "word_trigram.bin";
 }
 
+/* 词频 unigram 同样同目录，固定叫 word_unigram.bin（缺失时退回词典权重） */
+std::string WordUnigramPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "word_unigram.bin";
+    return p.substr(0, sep + 1) + "word_unigram.bin";
+}
+
 /* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
 std::string BigramPathOf(const std::string& user_path) {
     size_t sep = user_path.find_last_of("\\/");
@@ -159,6 +167,8 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     eng->word_bin.open(WordBigramPathOf(cand_path).c_str());
     /* 三元搭配表：只给整句 n-best 重排用，缺失时重排退化成只用 bigram */
     eng->word_tri.open(WordTrigramPathOf(cand_path).c_str(), kWordTriMagic);
+    /* 词频 unigram：整句解码优先用新语料词频，缺失时退回词典权重 */
+    eng->word_uni.open(WordUnigramPathOf(cand_path).c_str(), kWordUniMagic);
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     eng->abbrev.attach(&eng->fst, &eng->cand);

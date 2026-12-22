@@ -393,6 +393,7 @@ private:
 
 static const uint32_t kWordBiMagic = 0x47424457u;  // 'WDBG'
 static const uint32_t kWordTriMagic = 0x47544457u; // 'WDTG'
+static const uint32_t kWordUniMagic = 0x494E5557u; // 'WUNI'：词频 unigram
 static const uint32_t kWordBiVersionLegacy = 1u;
 static const uint32_t kWordBiVersion = 2u;         // 6 字节 hash48 + u16 量化分数
 static const size_t kWordBiEntrySizeV1 = 12;
@@ -407,6 +408,13 @@ public:
         for (unsigned char c : a) { h ^= c; h *= 1099511628211ull; }
         h ^= 0x01u; h *= 1099511628211ull;
         for (unsigned char c : b) { h ^= c; h *= 1099511628211ull; }
+        return h;
+    }
+
+    /* 词频 unigram：hash = FNV-1a64(词 UTF-8)，score = log10(出现次数)。 */
+    static uint64_t hash_word(const std::string& w) {
+        uint64_t h = 14695981039346656037ull;
+        for (unsigned char c : w) { h ^= c; h *= 1099511628211ull; }
         return h;
     }
 
@@ -441,6 +449,11 @@ public:
     bool lookup(const std::string& a, const std::string& b, float* out) const {
         if (!valid() || a.empty() || b.empty()) return false;
         return find(hash_pair(a, b), out);
+    }
+
+    bool lookup_word(const std::string& w, float* out) const {
+        if (!valid() || w.empty()) return false;
+        return find(hash_word(w), out);
     }
 
     /* 三元组：只看前两个词 + 当前词，用于 n-best 重排（不进 DP） */
@@ -570,6 +583,7 @@ struct ImeEngine {
     SeedBigram seed_bin;     /* 预编译种子（优先），缺失时退回文本 seed_bi */
     WordBigram word_bin;     /* 语料统计的词级搭配，缺失时只靠用户/字级 */
     WordBigram word_tri;     /* 语料统计的三元搭配，只用于 n-best 重排 */
+    WordBigram word_uni;     /* 语料统计的词频 unigram，整句解码优先取它 */
     std::string bigram_path;
     bool has_bigram_path = false;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */

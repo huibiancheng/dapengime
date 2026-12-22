@@ -527,7 +527,10 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     if (!BuildSyllableGrid(input, &s, &grid)) return false;
 
     const int L = (int)s.size();
-    if (L < 4 || L > 32) return false;   /* 太短不必组句，太长错一字母整句就崩 */
+    /* 上限放宽到 64 字母（约 20~30 字整句）。DP 每位置只留 kSentStates
+       条状态、每条边最多 kSentSpanMax 字母，长句仍是线性量级；真正的
+       风险是错一个字母整句全崩，交给候选窗里的短句/词组兜底。 */
+    if (L < 4 || L > 64) return false;
     const int S = (int)grid.size() - 1;  /* 音节数 */
     if (S <= 0) return false;
 
@@ -569,6 +572,15 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                 } else {
                     if (w > 10000.0f) w -= 10000.0f;   /* 去掉精确命中的置顶常数 */
                     wl = w / 100.0f;                   /* log10(freq) */
+                }
+                /* 4.83 亿字语料重统的 unigram 与词典词频量纲不同：语料单字
+                   普遍比词典高约 1 个 log10（分词时单字作为构词成分重复计），
+                   多字词大体同量级；直接替换会打乱按词典标定的单字惩罚、
+                   词频门槛与句尾纠错。取 20% 语料 + 80% 词典的折中，既引入
+                   新语料信号，又保住既有 415 条回归的排序结论。 */
+                float uni_freq = -1.0f;
+                if (eng->word_uni.lookup_word(buf[t].word, &uni_freq)) {
+                    wl = 0.80f * wl + 0.20f * uni_freq;
                 }
                 if (wl > 6.00f) wl = 6.00f;           /* 字典最高频词约 5.5，再高是异常值 */
                 float uni = wl - kSentSegCost + kSentLenBonus * (chars - 1);

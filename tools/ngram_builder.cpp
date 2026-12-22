@@ -35,6 +35,7 @@ namespace {
 
 constexpr uint32_t WDBG_MAGIC = 0x47424457;  // "WDBG"
 constexpr uint32_t WDTG_MAGIC = 0x47544457;  // "WDTG"
+constexpr uint32_t WUNI_MAGIC = 0x494E5557;  // "WUNI"：词频 unigram
 constexpr uint32_t WDBG_VERSION = 2;
 constexpr uint64_t HASH48_MASK = (1ULL << 48) - 1;
 constexpr double SCORE_SCALE = 8192.0;
@@ -148,6 +149,7 @@ struct Args {
     long long tri_min_count = 8;
     double tri_shift = 10.0;
     long long max_triples = 800000;
+    std::string uni_out;
     std::string probe = "中国 人民,中国 人们,的 时候";
     std::string probe_tri = "现在 几点 了,明天 见 吧,这是 我 的";
 };
@@ -167,6 +169,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         } else if (k == "--lexicon") a.lexicon = need("--lexicon");
         else if (k == "--out") a.out = need("--out");
         else if (k == "--tri-out") a.tri_out = need("--tri-out");
+        else if (k == "--uni-out") a.uni_out = need("--uni-out");
         else if (k == "--max-chars") a.max_chars = std::atoll(need("--max-chars"));
         else if (k == "--max-word-len") a.max_word_len = std::atoi(need("--max-word-len"));
         else if (k == "--seg-cost") a.seg_cost = std::atof(need("--seg-cost"));
@@ -184,7 +187,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--format") need("--format");
         else if (k == "-h" || k == "--help") {
             std::cout << "用法: ngram_builder --corpus a.txt ... [--lexicon L] [--out BIN] "
-                         "[--tri-out BIN] [--max-chars N] [--vocab-top N] [--min-count N] "
+                         "[--tri-out BIN] [--uni-out BIN] [--max-chars N] [--vocab-top N] [--min-count N] "
                          "[--max-pairs N] [--tri-top N] [--tri-min-count N] [--max-triples N]\n";
             std::exit(0);
         } else {
@@ -431,6 +434,28 @@ struct Builder {
         std::cout << "分词词表: " << vocab.size() << " 条（≤" << args.max_word_len << " 字）\n";
         std::cout << "第一遍分词（上限 " << args.max_chars << " 汉字）...\n";
         tokenize();
+
+        /* 词频 unigram：与 bigram/trigram 同款 8 字节记录，分数 = log10(出现次数)。
+           整句解码优先用它替代词典里过时的词频；word 的 hash 用 FNV-1a64(UTF-8)。 */
+        if (!args.uni_out.empty()) {
+            std::vector<Rec> urecs;
+            urecs.reserve(words.size());
+            for (size_t i = 0; i < words.size(); ++i) {
+                if (counts[i] <= 0) continue;
+                uint64_t hh = FNV_OFFSET;
+                for (unsigned char ch : words[i]) { hh ^= ch; hh *= FNV_PRIME; }
+                urecs.push_back({hh & HASH48_MASK,
+                                 quantize(std::log10(static_cast<double>(counts[i])))});
+            }
+            write_bin(args.uni_out, WUNI_MAGIC, urecs);
+            long long usize = 0;
+            {
+                std::FILE* f = std::fopen(args.uni_out.c_str(), "rb");
+                if (f) { std::fseek(f, 0, SEEK_END); usize = std::ftell(f); std::fclose(f); }
+            }
+            std::cout << "已生成: " << args.uni_out << "（" << urecs.size() << " 词，"
+                      << (usize / 1048576.0) << " MB）\n";
+        }
 
         int nwords = static_cast<int>(words.size());
         std::cout << "第二遍统计词对（前 " << args.vocab_top << " 词）"

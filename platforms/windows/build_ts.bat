@@ -81,6 +81,8 @@ rem the initial-letter sentence decoder. Optional: core skips it when absent.
 if exist "%ROOT%\data\word_bigram.bin" copy /Y "%ROOT%\data\word_bigram.bin" "%PKG%\word_bigram.bin" >nul
 rem Trigram collocations for sentence n-best rerank; optional (core falls back to bigram only)
 if exist "%ROOT%\data\word_trigram.bin" copy /Y "%ROOT%\data\word_trigram.bin" "%PKG%\word_trigram.bin" >nul
+rem Corpus unigram frequencies for sentence decoding; optional (core falls back to dictionary weights)
+if exist "%ROOT%\data\word_unigram.bin" copy /Y "%ROOT%\data\word_unigram.bin" "%PKG%\word_unigram.bin" >nul
 rem Ship precompiled seed (.bin): mmap at startup, ime_open 0.3 ms vs 42 ms text parse
 if exist "%ROOT%\data\bigram_seed.bin" copy /Y "%ROOT%\data\bigram_seed.bin" "%PKG%\bigram_seed.bin" >nul
 if exist "%ROOT%\data\bigram_seed.bin" if exist "%PKG%\bigram_seed.txt" del "%PKG%\bigram_seed.txt" >nul
