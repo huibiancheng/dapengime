@@ -2,12 +2,14 @@ package com.dapeng.ime;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.Switch;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,29 +49,54 @@ public class SettingsActivity extends Activity {
         root.addView(hint, matchWrap());
         root.addView(clear, matchWrap());
 
-        /* 键盘布局：全键盘 / 九宫格。九宫格是移动端专属——
-           一个键压四个字母，靠引擎把数字串展开成所有可能拼音再出候选。 */
+        /* 键盘布局：26 键全键盘 / 9 键九宫格 / 声韵双拼。
+           九宫格一个键压四个字母，靠引擎把数字串展开成所有可能拼音再出候选；
+           声韵双拼是「声母页 → 只列可拼韵母的第二页」，两键出一个音节，不背字母映射。 */
         TextView layoutTitle = new TextView(this);
         layoutTitle.setText("键盘布局");
         layoutTitle.setTextSize(16);
         layoutTitle.setPadding(0, dp(28), 0, dp(6));
         root.addView(layoutTitle, matchWrap());
 
-        Switch t9 = new Switch(this);
-        t9.setText("九宫格（拼音九键）");
-        t9.setTextSize(15);
-        t9.setChecked(getSharedPreferences("dapeng_ime", MODE_PRIVATE)
-                .getBoolean("t9_layout", false));
-        t9.setOnCheckedChangeListener((b, checked) ->
-                getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
-                        .putBoolean("t9_layout", checked).apply());
-        root.addView(t9, matchWrap());
+        SharedPreferences sp = getSharedPreferences("dapeng_ime", MODE_PRIVATE);
+        int layoutMode = sp.getInt("layout_mode", -1);
+        if (layoutMode < KeyboardLayout.LAYOUT_26 || layoutMode > KeyboardLayout.LAYOUT_SY) {
+            layoutMode = sp.getBoolean("t9_layout", false)
+                    ? KeyboardLayout.LAYOUT_T9 : KeyboardLayout.LAYOUT_26;
+        }
+        RadioGroup layoutGroup = new RadioGroup(this);
+        layoutGroup.setOrientation(RadioGroup.VERTICAL);
+        String[] layoutNames = {
+                "26 键全键盘",
+                "9 键九宫格（拼音九键）",
+                "声韵双拼（声母 + 韵母两页）"
+        };
+        for (int i = 0; i < layoutNames.length; ++i) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(100 + i);
+            rb.setText(layoutNames[i]);
+            rb.setTextSize(15);
+            layoutGroup.addView(rb);
+        }
+        layoutGroup.check(100 + layoutMode);
+        layoutGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            int mode = checkedId - 100;
+            if (mode < KeyboardLayout.LAYOUT_26 || mode > KeyboardLayout.LAYOUT_SY) return;
+            getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
+                    .putInt("layout_mode", mode)
+                    .putBoolean("t9_layout", mode == KeyboardLayout.LAYOUT_T9)
+                    .apply();
+        });
+        root.addView(layoutGroup, matchWrap());
 
         TextView layoutHint = new TextView(this);
-        layoutHint.setText("键盘上长按左下角「中/英」就能随时切 26 键 / 九宫格，不必进这里；"
-                + "这个开关只用来定默认布局，改完收起键盘再点输入框生效。"
-                + "九宫格里 2~9 是字母键（标着 ABC/DEF），1 是标点，空格长按说话，"
-                + "打数字走「符」→「123」。");
+        layoutHint.setText("键盘上长按左下角「中/英」也能随时切布局；这里定默认布局，"
+                + "改完收起键盘再点输入框生效。\n"
+                + "· 九宫格：2~9 是字母键（标着 ABC/DEF），1 是标点，空格长按说话，"
+                + "打数字走「符」→「123」。\n"
+                + "· 声韵双拼：第一页按声母（b p m f…zh ch sh…）或零声母成字韵母"
+                + "（a o e ai ang…），点声母后第二页只列它能拼的韵母，两键出一个音节，"
+                + "不用背字母映射；英文模式自动退回 26 键字母。");
         layoutHint.setTextSize(13);
         layoutHint.setPadding(0, 0, 0, dp(20));
         root.addView(layoutHint, matchWrap());

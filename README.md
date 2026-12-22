@@ -20,6 +20,7 @@
 | **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，再用 bigram/trigram 做 n-best 重排，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
 | **声母整句** | 整串只打声母，按词格 + beam 搜索直接解出一句话；全拼正常出词时不会抢占 | `wsm` → 为什么、`jintiantq` → 今天天气、`weishenm` → 为什么 |
 | **表情输入** | 输入 `:` 进入表情检索，拼音/英文关键词匹配，空格上屏；数据来自 CLDR | `:weixiao` → ☺️、`:meigui` → 🌹 |
+| **声韵双拼（Android）** | 两页显式键盘，不用背字母映射：第一页 3 行声母 + 10 个零声母成字韵母，点声母后第二页只列它能拼的韵母 | `w`→`o` → 我、`zh`→`ang` → 张、点 `ai` → 爱 |
 
 ### 中文排版
 
@@ -704,6 +705,15 @@ g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
 ./build/bench_session data 5
 ```
 
+### Android 外壳：声韵双拼两页键盘
+
+Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页 3×11 是 23 个声母 +
+10 个零声母成字韵母，点声母切到第二页只列该声母可拼韵母，选完把「声母+韵母」整串
+通过 `KeyboardLayout.Listener.onSyllable` 一次 `session.insert` 进会话，再自动回第一页
+连续组句。对照表在纯 Java 类 `SyllableLayout` 里，由 `data/keys.bin` 中至少有一个
+单字候选的 404 个音节反推（没有单字候选的跨音节伪组合不会出现），`SyllableLayoutTest`
+校验 404 总数与代表组合；布局偏好存 `layout_mode`（0/1/2），兼容旧版 `t9_layout`。
+
 ### Android 外壳：查询放到后台串行线程
 
 `session.query` 不再跑在主线程：`DapengImeService` 用一个 `HandlerThread`
@@ -864,18 +874,19 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 ```bash
 test/run_tests.bat          # Windows：编译并跑上面全部
 test/run_tests.sh           # Linux / macOS（含 Android 侧 Java 用例）
-test/run_android_tests.sh   # 只跑 Android 侧纯 Java 逻辑；BackspacePlannerTest 只需 JDK，
-                            # VoicePackTest 另需 android.jar（ANDROID_JAR 环境变量可指定）
+test/run_android_tests.sh   # 只跑 Android 侧纯 Java 逻辑；BackspacePlannerTest、
+                            # SyllableLayoutTest 只需 JDK；VoicePackTest 另需 android.jar
 ```
 
 GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时自动跑：Windows runner 装
 MinGW、从 Release 拉取词库附件后执行 `run_tests.bat` 全套；Ubuntu runner 编译运行
-Android 侧两个 Java 用例。
+Android 侧三个 Java 用例。
 
 Android 侧的按键行为放在 `BackspacePlanner`（纯 Java，不引用 Android 类型）里决策，
 由 `test/android/BackspacePlannerTest.java` 守住——比如「整串拼音选完、中文已上屏
-后再按回退键，必须只是删一个字，不能把中文变回拼音」；`VoicePackTest.java` 守住
-语音包解压 / manifest 校验 / zip-slip 防护。
+后再按回退键，必须只是删一个字，不能把中文变回拼音」；`SyllableLayoutTest.java`
+守住声韵双拼的 23 声母 + 10 零声母韵母、394 个声母韵母音节与 ü 映射；
+`VoicePackTest.java` 守住语音包解压 / manifest 校验 / zip-slip 防护。
 
 失败会打印该条的实际候选列表（`词(消耗拼音数)`）并以退出码 1 结束，适合挂到提交前。
 用户词库写到临时目录（Windows `%TEMP%\dapeng_test_regress`），不碰真实词库。

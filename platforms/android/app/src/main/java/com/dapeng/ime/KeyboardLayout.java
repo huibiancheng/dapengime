@@ -33,6 +33,8 @@ public class KeyboardLayout extends LinearLayout {
 
     public interface Listener {
         void onLetter(char c);
+        /** 声韵双拼：一次送入一个完整拼音音节（声母 + 韵母，或零声母韵母） */
+        void onSyllable(String ascii);
         void onBackspace();
         void onSpace();
         void onEnter();
@@ -42,10 +44,10 @@ public class KeyboardLayout extends LinearLayout {
         void onShiftLong();
         void onToggleLang();
         /**
-         * 长按中/英弹出的布局菜单里选了某个布局（true=九宫格）。
+         * 长按中/英弹出的布局菜单里选了某个布局（LAYOUT_26 / LAYOUT_T9 / LAYOUT_SY）。
          * 外壳负责持久化并重建键位——键盘自己不写偏好，免得两处状态打架。
          */
-        void onLayoutPicked(boolean t9Mode);
+        void onLayoutPicked(int layoutMode);
         /** 长按空格：开始语音输入（松手时回调 onSpaceLongEnd） */
         void onSpaceLongStart();
         void onSpaceLongEnd();
@@ -124,6 +126,7 @@ public class KeyboardLayout extends LinearLayout {
     private final LinearLayout layoutPicker;
     private TextView picker26Key;
     private TextView picker9Key;
+    private TextView pickerSyKey;
     private boolean pickerShown = false;
     private final ScrollView expandScroll;
     private final CandidateGrid expandGrid;
@@ -140,16 +143,24 @@ public class KeyboardLayout extends LinearLayout {
     private final List<TextView> letterViews = new ArrayList<>();
     private TextView shiftKey;
     private String composing = "";
-    /** 当前页：0 字母 / 1 符号 / 2 数字 / 3 九宫格 */
+    /** 布局模式：26 键全键盘 / 9 键九宫格 / 声韵双拼（声母 + 韵母两页） */
+    public static final int LAYOUT_26 = 0;
+    public static final int LAYOUT_T9 = 1;
+    public static final int LAYOUT_SY = 2;
+
+    /** 当前页：0 字母 / 1 符号 / 2 数字 / 3 九宫格 / 4 符号第二屏 / 5 声韵双拼 */
     private static final int PAGE_LETTERS = 0;
     private static final int PAGE_SYMBOLS = 1;
     private static final int PAGE_NUMBERS = 2;
     private static final int PAGE_T9 = 3;
     /** 符号页第二屏：在符号页左滑进入，右滑回第一屏 */
     private static final int PAGE_SYMBOLS2 = 4;
+    /** 声韵双拼页：syInitial == null 显示声母 + 零声母韵母；否则显示该声母可拼韵母 */
+    private static final int PAGE_SY = 5;
     private int page = PAGE_LETTERS;
-    /** 九宫格模式：字母页换成 3×4 的数字键，键上带 ABC/DEF 角标 */
-    private boolean t9Mode = false;
+    private int layoutMode = LAYOUT_26;
+    /** 声韵双拼：已经点下、正在等韵母的声母；null 表示第一页（选声母） */
+    private String syInitial = null;
 
     /** 九宫格键位：2..9 键上的字母；0/1 是标点位 */
     private static final String[] T9_LETTERS = {
@@ -336,6 +347,9 @@ public class KeyboardLayout extends LinearLayout {
             keyArea.addView(buildT9Row(4, 5, 6), rowParams());
             keyArea.addView(buildT9Row(7, 8, 9), rowParams());
             keyArea.addView(buildT9BottomRow(), rowParams());
+        } else if (page == PAGE_SY && chinese) {
+            if (syInitial == null) buildSyInitialKeys();
+            else buildSyFinalKeys();
         } else {
             /* 与百度输入法同构：数字并进 Q-P 行的角标，不再单独占一行。
                A-L 行只有 9 个键，左右各留半格空位，键宽才和上下两行一致，
@@ -349,17 +363,31 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     /**
-     * 切换键盘布局。九宫格只在中文下有意义——英文要直接上屏字母，
-     * 一个键压四个字母没法区分，所以英文模式下数字键退化成打数字。
+     * 切换键盘布局：26 键全键盘 / 九宫格 / 声韵双拼。
+     * 九宫格与声韵双拼在英文模式下都退回 26 键字母（英文要直接上屏字母，
+     * 数字键和声母韵母键都没法区分大小写），切回中文自动恢复原布局。
      */
-    public void setT9Mode(boolean on) {
-        if (t9Mode == on) return;
-        t9Mode = on;
-        page = on ? PAGE_T9 : PAGE_LETTERS;
+    public void setLayoutMode(int mode) {
+        if (mode < LAYOUT_26 || mode > LAYOUT_SY) mode = LAYOUT_26;
+        if (layoutMode == mode) return;
+        layoutMode = mode;
+        syInitial = null;
+        page = mode == LAYOUT_T9 ? PAGE_T9
+                : mode == LAYOUT_SY ? PAGE_SY : PAGE_LETTERS;
         buildKeys();
     }
 
-    public boolean isT9Mode() { return t9Mode; }
+    public int getLayoutMode() { return layoutMode; }
+
+    /** 声韵双拼：清掉还没选韵母的声母，回到第一页（缓冲清空/切换页面时调用） */
+    public void resetSyllablePending() {
+        if (syInitial == null) return;
+        syInitial = null;
+        if (page == PAGE_SY) buildKeys();
+    }
+
+    /** 声韵双拼等韵母页当前选中的声母；null 表示第一页（测试/外壳查询用） */
+    public String pendingInitial() { return syInitial; }
 
     /** 候选栏内容；index 与传入列表下标一致 */
     public void setCandidates(List<ImeEngine.Candidate> candidates) {
@@ -605,17 +633,171 @@ public class KeyboardLayout extends LinearLayout {
         return row;
     }
 
+    /* ---------------- 声韵双拼（声母页 / 韵母页） ---------------- */
+
+    /** 声韵双拼键帽字号：单字最大，四字母韵母（iang/iong/uang）缩小避免挤出键外 */
+    private static float syKeyTextSize(String label) {
+        int n = label.length();
+        if (n <= 1) return 20f;
+        if (n == 2) return 17f;
+        if (n == 3) return 15f;
+        return 13f;
+    }
+
+    /**
+     * 第一页：四行 = 声母 23 个 + 零声母成字韵母 10 个（3 行，每行 11 键）+ 功能底行。
+     * 零声母韵母用淡蓝底、深蓝字与声母区分，点一下直接把这个音节送进会话。
+     */
+    private void buildSyInitialKeys() {
+        String[][] rows = {SyllableLayout.ROW1, SyllableLayout.ROW2, SyllableLayout.ROW3};
+        for (String[] keys : rows) {
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(HORIZONTAL);
+            for (final String key : keys) {
+                final boolean initial = SyllableLayout.isInitial(key);
+                TextView tv = newKeyView(key);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, syKeyTextSize(key));
+                if (!initial) {
+                    tv.setTextColor(Color.rgb(28, 68, 148));
+                    tv.setBackground(keyBg(Color.rgb(232, 241, 255),
+                            Color.rgb(203, 221, 252), 8));
+                }
+                bindKey(tv, () -> onSyInitialKey(key), null);
+                row.addView(tv, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+            }
+            keyArea.addView(row, rowParams());
+        }
+        keyArea.addView(buildSyBottomRow(), rowParams());
+    }
+
+    private void onSyInitialKey(String key) {
+        if (SyllableLayout.isInitial(key)) {
+            syInitial = key;
+            buildKeys();
+        } else {
+            listener.onSyllable(key);   /* 零声母：一键出一个完整音节 */
+        }
+    }
+
+    /**
+     * 第二页：顶部「声母 x · 选韵母 + 取消」，下面只列这个声母真正能拼的韵母。
+     * 固定 3 行，列数按韵母数量取 3..9，键宽均匀、页面高度稳定；选完拼成
+     * 「声母+韵母」整串送进会话并切回第一页，方便连续打下一个音节。
+     */
+    private void buildSyFinalKeys() {
+        final String initial = syInitial;
+        if (initial == null) {
+            buildSyInitialKeys();
+            return;
+        }
+        String[] finals = SyllableLayout.finalsFor(initial);
+        keyArea.addView(buildSyHeader(initial), rowParams(30));
+        final int cols = Math.min(9, Math.max(1, (finals.length + 2) / 3));
+        final int rows = (finals.length + cols - 1) / cols;
+        for (int r = 0; r < rows; ++r) {
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(HORIZONTAL);
+            int from = r * cols;
+            int to = Math.min(finals.length, from + cols);
+            for (int i = from; i < to; ++i) {
+                final String finalKey = finals[i];
+                String label = SyllableLayout.label(finalKey);
+                TextView tv = newKeyView(label);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, syKeyTextSize(label));
+                tv.setTextColor(Color.rgb(28, 60, 120));
+                tv.setBackground(keyBg(Color.rgb(240, 245, 255),
+                        Color.rgb(212, 226, 252), 8));
+                bindKey(tv, () -> chooseSyFinal(initial, finalKey), null);
+                row.addView(tv, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+            }
+            for (int i = to - from; i < cols; ++i) row.addView(makeSpacer(1f));
+            keyArea.addView(row, rowParams(54));
+        }
+        keyArea.addView(buildSyBottomRow(), rowParams());
+    }
+
+    private View buildSyHeader(final String initial) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(8), 0, px(4), 0);
+        TextView title = new TextView(getContext());
+        title.setText("声母 " + initial + "  ·  选韵母");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTextColor(Color.rgb(54, 88, 160));
+        title.setSingleLine(true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+
+        TextView cancel = new TextView(getContext());
+        cancel.setText("取消");
+        cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cancel.setTextColor(Color.rgb(74, 124, 255));
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(px(14), 0, px(14), 0);
+        cancel.setClickable(true);
+        cancel.setFocusable(true);
+        cancel.setOnClickListener(v -> cancelSyInitial());
+        row.addView(cancel, new LayoutParams(LayoutParams.WRAP_CONTENT,
+                LayoutParams.MATCH_PARENT));
+        return row;
+    }
+
+    private void chooseSyFinal(String initial, String finalKey) {
+        if (initial == null) return;
+        syInitial = null;
+        buildKeys();                          /* 立刻回第一页，准备下一个音节 */
+        listener.onSyllable(initial + finalKey);
+    }
+
+    private void cancelSyInitial() {
+        if (syInitial == null) return;
+        syInitial = null;
+        buildKeys();
+    }
+
+    /** 声韵双拼底行：符(1) 123(1) ，(1) 空格(2.5) 。(1) 中/英(1) 退格(1.5) 回车(1) = 10 */
+    private LinearLayout buildSyBottomRow() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
+        row.addView(makeFuncKey("123", 1f, () -> showPage(PAGE_NUMBERS)));
+        String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
+        row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
+        TextView space = newKeyView("空格");
+        space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 2.5f));
+        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
+        space.setCompoundDrawablePadding(px(6));
+        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
+                listener::onSpaceLongEnd);
+        row.addView(space);
+        row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
+        TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
+        lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bindKey(lang, listener::onToggleLang, this::showLayoutPicker);
+        row.addView(lang);
+        if (syInitial != null) {
+            /* 等韵母时退格 = 退回第一页重选声母，不会删掉已有拼音 */
+            row.addView(makeFuncKey("⌫", 1.5f, this::cancelSyInitial));
+        } else {
+            row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
+        }
+        row.addView(makeAccentKey("↵", 1f, listener::onEnter));
+        return row;
+    }
+
     /** 中英文模式：字母行为由外壳决定，键盘这边同步换掉标点键 */
     public void setChineseMode(boolean chinese) {
         if (this.chinese == chinese) return;
         this.chinese = chinese;
+        syInitial = null;
         buildKeys();
     }
 
     /* ---------------- 布局菜单（长按中/英） ---------------- */
 
     /**
-     * 布局菜单：占候选栏那一行，左「26 键」右「9 键」，当前布局高亮。
+     * 布局菜单：占候选栏那一行，左起「26 键 / 9 键 / 声韵双拼」，当前布局高亮。
      * 按钮不登记进 keyActions —— buildKeys() 会清空那张表，而菜单属于
      * 候选栏、不随键区重建；不登记就由 View 自己的 click 分发，反而更稳。
      */
@@ -626,16 +808,19 @@ public class KeyboardLayout extends LinearLayout {
         row.setPadding(px(6), px(4), px(6), px(4));
         row.setVisibility(GONE);
 
-        picker26Key = pickerButton("26 键全键盘", 1.35f);
-        picker9Key = pickerButton("9 键九宫格", 1.35f);
+        picker26Key = pickerButton("26 键", 1.0f);
+        picker9Key = pickerButton("9 键", 1.0f);
+        pickerSyKey = pickerButton("声韵双拼", 1.35f);
         TextView close = pickerButton("✕", 0.45f);
 
-        picker26Key.setOnClickListener(v -> pickLayout(false));
-        picker9Key.setOnClickListener(v -> pickLayout(true));
+        picker26Key.setOnClickListener(v -> pickLayout(LAYOUT_26));
+        picker9Key.setOnClickListener(v -> pickLayout(LAYOUT_T9));
+        pickerSyKey.setOnClickListener(v -> pickLayout(LAYOUT_SY));
         close.setOnClickListener(v -> hideLayoutPicker());
 
         row.addView(picker26Key);
         row.addView(picker9Key);
+        row.addView(pickerSyKey);
         row.addView(close);
         return row;
     }
@@ -677,10 +862,11 @@ public class KeyboardLayout extends LinearLayout {
         setCandidates(lastCandidates);
     }
 
-    /** 当前布局的按钮描蓝，另一个白底 —— 一眼能看出现在在哪一档 */
+    /** 当前布局的按钮描蓝，其余白底 —— 一眼能看出现在在哪一档 */
     private void paintPicker() {
-        paintPickerKey(picker26Key, !t9Mode);
-        paintPickerKey(picker9Key, t9Mode);
+        paintPickerKey(picker26Key, layoutMode == LAYOUT_26);
+        paintPickerKey(picker9Key, layoutMode == LAYOUT_T9);
+        paintPickerKey(pickerSyKey, layoutMode == LAYOUT_SY);
     }
 
     private void paintPickerKey(TextView tv, boolean current) {
@@ -689,10 +875,10 @@ public class KeyboardLayout extends LinearLayout {
                 current ? Color.rgb(54, 104, 235) : Color.rgb(226, 231, 240), 8));
     }
 
-    private void pickLayout(boolean t9) {
+    private void pickLayout(int mode) {
         hideLayoutPicker();
-        if (t9 == t9Mode) return;   /* 选的就是当前布局，菜单关掉即可 */
-        listener.onLayoutPicked(t9);
+        if (mode == layoutMode) return;   /* 选的就是当前布局，菜单关掉即可 */
+        listener.onLayoutPicked(mode);
     }
 
     /* ---------------- 九宫格（T9） ---------------- */
@@ -788,9 +974,8 @@ public class KeyboardLayout extends LinearLayout {
     private LinearLayout buildSymbolBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
-        /* 从九宫格进来的要回九宫格，否则用户按完一个标点就被踢回全键盘 */
-        row.addView(makeKey("ABC", 1.5f,
-                () -> showPage(t9Mode ? PAGE_T9 : PAGE_LETTERS)));
+        /* 从九宫格/声韵双拼进来的要回原布局，否则用户按完一个标点就被踢回全键盘 */
+        row.addView(makeKey("ABC", 1.5f, () -> showPage(rootPage())));
         row.addView(makeKey("空格", 4f, listener::onSpace));
         row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
         row.addView(makeKey("↵", 3f, listener::onEnter));
@@ -816,12 +1001,18 @@ public class KeyboardLayout extends LinearLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
         row.addView(makeFuncKey("符", 1f, () -> showPage(PAGE_SYMBOLS)));
-        row.addView(makeFuncKey("返回", 1f,
-                () -> showPage(t9Mode ? PAGE_T9 : PAGE_LETTERS)));
+        row.addView(makeFuncKey("返回", 1f, () -> showPage(rootPage())));
         row.addView(makeKey("0", 1f, () -> listener.onPunct("0")));
         row.addView(makeKey("空格", 2f, listener::onSpace));
         row.addView(makeAccentKey("↵", 1f, listener::onEnter));
         return row;
+    }
+
+    /** 当前布局的根页面（符号页 / 数字页返回用） */
+    private int rootPage() {
+        if (layoutMode == LAYOUT_T9) return PAGE_T9;
+        if (layoutMode == LAYOUT_SY) return PAGE_SY;
+        return PAGE_LETTERS;
     }
 
     private void showPage(int target) {

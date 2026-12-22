@@ -6,6 +6,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
@@ -58,8 +59,8 @@ public class DapengImeService extends InputMethodService
     private volatile ImeEngine engine;
     private volatile boolean destroyed = false;
     private boolean chineseMode = true;
-    /** 九宫格键盘：设置页写 t9_layout，onCreate 读进来，onCreateInputView 生效 */
-    private boolean t9Mode = false;
+    /** 键盘布局：设置页写 layout_mode，onCreate 读进来，onCreateInputView 生效 */
+    private int layoutMode = KeyboardLayout.LAYOUT_26;
     /** 当前服务实例，供设置页触发「清空词库后重建引擎」 */
     private static volatile DapengImeService sInstance;
 
@@ -135,9 +136,8 @@ public class DapengImeService extends InputMethodService
         /* 上次粘贴过的内容跨服务重建也要记住，否则重新聚焦时又会挂出来 */
         lastPastedClip = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
                 .getString("last_pasted_clip", "");
-        /* 键盘布局：全键盘 / 九宫格。设置页写，这里读；改了布局回键盘时生效 */
-        t9Mode = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
-                .getBoolean("t9_layout", false);
+        /* 键盘布局：26 键 / 九宫格 / 声韵双拼。设置页写，这里读；改了布局回键盘时生效 */
+        layoutMode = readLayoutMode();
         /* 复制了新内容时，如果用户还没开始打字，立刻把剪贴板挂到候选栏 */
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
@@ -162,7 +162,7 @@ public class DapengImeService extends InputMethodService
         keyboard = new KeyboardLayout(this, this);
         /* 视图重建时可能正处于英文模式：标点键要跟着恢复成 ASCII */
         keyboard.setChineseMode(chineseMode);
-        keyboard.setT9Mode(t9Mode);
+        keyboard.setLayoutMode(layoutMode);
         keyboard.setComposing(buffer.toString());
         keyboard.setCandidates(candidates);
         updateShiftUi();
@@ -198,13 +198,26 @@ public class DapengImeService extends InputMethodService
         if (e != null) e.breakContext();
     }
 
+    /**
+     * 读当前布局偏好。新版本写 layout_mode（0 26 键 / 1 九宫格 / 2 声韵双拼）；
+     * 没写过时回退旧版 t9_layout 布尔，老用户升级后原有九宫格选择不丢。
+     */
+    private int readLayoutMode() {
+        SharedPreferences sp = getSharedPreferences("dapeng_ime", MODE_PRIVATE);
+        int mode = sp.getInt("layout_mode", -1);
+        if (mode < KeyboardLayout.LAYOUT_26 || mode > KeyboardLayout.LAYOUT_SY) {
+            mode = sp.getBoolean("t9_layout", false)
+                    ? KeyboardLayout.LAYOUT_T9 : KeyboardLayout.LAYOUT_26;
+        }
+        return mode;
+    }
+
     /** 设置页改了键盘布局后，键盘再次弹出时按最新的偏好重建键位 */
     private void syncLayoutMode() {
-        boolean on = getSharedPreferences("dapeng_ime", MODE_PRIVATE)
-                .getBoolean("t9_layout", false);
-        if (on == t9Mode) return;
-        t9Mode = on;
-        if (keyboard != null) keyboard.setT9Mode(on);
+        int mode = readLayoutMode();
+        if (mode == layoutMode) return;
+        layoutMode = mode;
+        if (keyboard != null) keyboard.setLayoutMode(mode);
     }
 
     /**
@@ -425,6 +438,26 @@ public class DapengImeService extends InputMethodService
     }
 
     @Override
+    public void onSyllable(String ascii) {
+        if (ascii == null || ascii.isEmpty()) return;
+        if (!chineseMode) {
+            /* 声韵双拼页只在中文下出现；兜底当普通文本上屏，避免丢键 */
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.commitText(ascii, 1);
+            return;
+        }
+        if (session == null) return;
+        session.setCursor(composingCursor);
+        session.insert(ascii);
+        SyncFromCore();
+        if (shiftOneShot) {
+            shiftOneShot = false;
+            updateShiftUi();
+        }
+        refresh();
+    }
+
+    @Override
     public void onToggleLang() {
         commitRaw();
         chineseMode = !chineseMode;
@@ -435,12 +468,14 @@ public class DapengImeService extends InputMethodService
     }
 
     @Override
-    public void onLayoutPicked(boolean t9) {
-        if (t9Mode == t9) return;
-        t9Mode = t9;
-        /* 和设置页共用同一个 key，两边状态不会打架 */
+    public void onLayoutPicked(int mode) {
+        if (layoutMode == mode) return;
+        layoutMode = mode;
+        /* 和设置页共用同一组 key（layout_mode 为主，t9_layout 兼容旧版），两边状态不会打架 */
         getSharedPreferences("dapeng_ime", MODE_PRIVATE).edit()
-                .putBoolean("t9_layout", t9).apply();
+                .putInt("layout_mode", mode)
+                .putBoolean("t9_layout", mode == KeyboardLayout.LAYOUT_T9)
+                .apply();
         /* 未上屏的内容跨布局没法续用：九宫格那边是数字串、这边是拼音，留着只会
            变成一批查不到候选的死键。直接丢掉，已上屏的字不受影响。 */
         buffer.setLength(0);
@@ -448,7 +483,7 @@ public class DapengImeService extends InputMethodService
         candidates = Collections.emptyList();
         if (session != null) session.reset();
         if (keyboard != null) {
-            keyboard.setT9Mode(t9);
+            keyboard.setLayoutMode(mode);
             keyboard.setComposing("");
             keyboard.setCandidates(candidates);
         }
@@ -787,6 +822,7 @@ public class DapengImeService extends InputMethodService
                 ic.finishComposingText();
             }
             if (keyboard != null && !voiceListening) {
+                keyboard.resetSyllablePending();   /* 缓冲清空：停在韵母页的话回第一页 */
                 keyboard.setComposing((engine == null) ? "词库初始化中…"
                         : (chineseMode ? "" : "EN"));
                 keyboard.setCandidates(candidates, !pendingClip.isEmpty());
@@ -988,6 +1024,7 @@ public class DapengImeService extends InputMethodService
                 ic.finishComposingText();
             }
             if (keyboard != null) {
+                keyboard.resetSyllablePending();
                 keyboard.setComposing("");
                 keyboard.setCandidates(candidates);
             }
