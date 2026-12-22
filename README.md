@@ -776,7 +776,9 @@ Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页
 
 > **词库数据不在 git 仓库里**：`data/` 下的运行时二进制、构建源料和 THUOCL 原始
 > CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.23](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.23)）。
-> clone 仓库后先运行 `python tools/fetch_dict.py` 下载并解压到 `data/`，
+> clone 仓库后先运行词库获取脚本下载并解压到 `data/`（三选一：
+> `python tools/fetch_dict.py`、`tools\fetch_dict.bat`（Windows，免 Python）、
+> `tools/fetch_dict.sh`（Linux/macOS，免 Python）），
 > 测试、构建和各端打包脚本都依赖这些文件。仓库里只保留 `data/dicts.json`
 > （词库清单与专业词库下载源）和 `data/manifest.json`（产物 sha256 明细）。
 
