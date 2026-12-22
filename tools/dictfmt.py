@@ -22,14 +22,15 @@ v3 文件一览（小端，可 mmap）：
     [u32 magic='CAN3'][u32 count][u32 off_bytes(3/4)]
     [offsets: count x off_bytes]
     blob: 块 [u8 n]（n==255 时后跟 u32），
-          每条 [u8 len]（len==255 时后跟 u32）+ word + [u16 weight=round(w*32)]
+          每条 [u8 len]（len==255 时后跟 u32）+ word + [u16 weight=floor(w*32+0.5)]
   abbrev.bin
     [u32 magic='ABB3'][u32 count][u32 off_bytes(3/4)]
     [offsets: count x off_bytes]     按 key 字典序，指向块
     块: [u8 keylen][key][u8 n]（n==255 后跟 u32）
-        n x { [u32 ref], [u16 weight=round(w*32)] }，ref=(keyidx<<8)|ordinal
+        n x { [u32 ref], [u16 weight=floor(w*32+0.5)] }，ref=(keyidx<<8)|ordinal
 """
 import heapq
+import math
 import os
 import struct
 
@@ -72,8 +73,10 @@ def fnv1a(data):
 
 
 def quant_weight(w):
-    """权重定点化 round(w*32)；越界直接报错，不静默截断。"""
-    q = int(round(w * WEIGHT_SCALE))
+    """权重定点化：先收窄到 float32，再 floor(w*32+0.5)（四舍五入、恰好 0.5 进位），
+    与 tools/build_dict.cpp 的 quant_weight 逐位一致。越界直接报错，不静默截断。"""
+    w32 = struct.unpack('<f', struct.pack('<f', w))[0]
+    q = int(math.floor(w32 * WEIGHT_SCALE + 0.5))
     if q < 0 or q > WEIGHT_MAX:
         raise ValueError('权重 %r 超出 u16 定点范围（0~2047.97）' % (w,))
     return q

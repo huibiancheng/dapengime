@@ -1,8 +1,18 @@
-/* 用户词验证：learn 之后 ime_query_phrase 能不能把它置顶（开发用） */
+/* 用户词学习链路测试（带断言）：learn 之后，学过的词必须出现在候选里。
+ * 用法: test_learn <base.fst> <keys.bin> <candidates.bin> <user.txt>
+ * 退出码 0 = 全部通过；1 = 有断言失败。dump 输出保留，便于肉眼检查候选变化。
+ */
 #include <cstdio>
 #include <cstring>
 
 #include "ime_core.h"
+
+static int g_fail = 0;
+
+static void check(bool cond, const char* what) {
+    std::printf("%s %s\n", cond ? "[OK]  " : "[FAIL]", what);
+    if (!cond) g_fail++;
+}
 
 static void dump(const char* tag, ImeEngine* eng, const char* py) {
     ImeCandidate out[12];
@@ -33,6 +43,17 @@ int main(int argc, char** argv) {
     ime_learn(eng, "wukai", "五开", 1.0f);
     dump("成词后再打", eng, "wukai");
 
+    /* 断言：整词学习后，"wukai" 的候选里必须有「五开」 */
+    ImeCandidate out[12];
+    const int n = ime_query_phrase(eng, "wukai", 12, out);
+    bool found = false;
+    for (int i = 0; i < n; ++i) {
+        if (std::strcmp(out[i].word, "五开") == 0) { found = true; break; }
+    }
+    check(n > 0, "学习后 wukai 仍有候选");
+    check(found, "学习后 wukai 候选包含 五开");
+
     ime_close(eng);
-    return 0;
+    std::printf("==== %s（失败 %d 项）====\n", g_fail == 0 ? "全部通过" : "存在失败", g_fail);
+    return g_fail == 0 ? 0 : 1;
 }

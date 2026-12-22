@@ -11,7 +11,7 @@ FST v3 构建器 — 真正可压缩的 DAWG（紧凑布局）
                   弧拆成 target:u32[] + label:u8[]，去掉 3 字节对齐 padding
       - keys.bin: 哈希槽 4/3·n 取模；key 按 16 条一块前缀压缩；value 降 u32
       - candidates.bin: 偏移 3 字节（文件 <16MB 时）；块内条数/词长 u8；
-                        权重 round(w*32) 存 u16
+                        权重 floor(w*32+0.5) 存 u16（与 tools/build_dict.cpp 一致）
 
 用法: python tools/build_dict_v2.py <lexicon.txt> <base.fst> <candidates.bin> [keys.bin]
 """
@@ -87,6 +87,9 @@ def main():
                 freq = float(parts[2]) if len(parts) > 2 else 1.0
             except ValueError:
                 freq = 1.0
+            # 与 tools/build_dict.cpp 对齐：词频先收窄到 float32 再参与
+            # 比较/排序/量化，否则 f64 下「权重相等」的判定和排序会和 C++ 端不一致
+            freq = struct.unpack('<f', struct.pack('<f', freq))[0]
             if freq <= 0:
                 freq = 1.0
             groups[py].append((word, freq))
@@ -102,7 +105,9 @@ def main():
     # 会扫全库造成几十毫秒卡顿。构建期按 key 最高权重预存一批截断结果，
     # 运行期 prefix() 命中索引即可 O(log n) 返回，未收录的小前缀照常遍历。
     def _single(w):
-        return len(w) == 1 and '\u4e00' <= w <= '\u9fff'
+        # 与 build_dict.cpp 一致：UTF-8 编码后 3 字节且首字节 0xE4~0xE9
+        b = w.encode('utf-8')
+        return len(b) == 3 and 0xE4 <= b[0] <= 0xE9
     best_weights = []
     single_weights = []
     for py, _ in key_values:

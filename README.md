@@ -176,18 +176,21 @@ ime/
 │   ├── prep_corpus_text.py     # 把 LCCC / AISHELL / MagicData 口语转写转成一行一段的纯文本
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
+│   ├── check_builders.py       # Python/C++ 双构建器输出逐字节一致性检查（内置 .5 舍入边界用例）
+│   ├── verify_manifest.py      # 校验 data/ 与 manifest.json 逐文件一致（size + sha256）
 │   ├── build_dict.cpp          # C++ 构建器（与 Python 格式一致）
 │   ├── dict_query.cpp          # 命令行查询：--exact / --phrase / --sentence / --split
 │   ├── bench_*.cpp             # 性能基准：模糊、整句、启动、逐键输入（ImeSession）
 │   └── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
-├── test/
-│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言
-│   ├── run_tests.bat           # 一键编译并运行回归测试
-│   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java）
-│   ├── android/                # 平台侧用例，目前守住回退键行为
-│   ├── test_core.cpp           # 命令行交互测试
-│   ├── test_learn.cpp          # 学词与 bigram 记录
-│   ├── test_user_trie.cpp      # 用户词库快照/WAL
+ ├── test/
+│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言（412 条）
+│   ├── run_tests.bat           # Windows 一键：编译并跑全部 C++ 测试 + 清单/构建器检查
+│   ├── run_tests.sh            # Linux / macOS 同上（含 Android 侧 Java 用例）
+│   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java，不需要模拟器）
+│   ├── android/                # 平台侧用例：回退键行为 + 语音包解压
+│   ├── test_core.cpp           # 命令行交互工具（也作引擎冒烟测试跑）
+│   ├── test_learn.cpp          # 学词链路测试（带断言）
+│   ├── test_user_trie.cpp      # 用户词库快照/WAL 测试
 │   └── test_config.cpp         # 配置模块自检
 ├── data/
 │   ├── thuocl/*.csv            # THUOCL 原始词库（11 个分类）
@@ -846,17 +849,33 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 412 条）：
+声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 412 条）。
+`run_tests.bat` / `run_tests.sh` 编译到 `build/` 后把下面各项依次跑完，收集齐全部
+失败再退出（退出码 0 = 全过）：
+
+| 步骤 | 内容 |
+| --- | --- |
+| `test_regress` | 上述 412 条回归断言 |
+| `test_config` / `test_user_trie` / `test_learn` | 配置自检、用户词库快照/WAL、学词链路（均带断言） |
+| `test_core` | 交互工具；runner 里以空输入做引擎冒烟（崩溃即失败） |
+| `tools/verify_manifest.py` | `data/` 与 `manifest.json` 逐文件核对 size + sha256，确保「测的就是要发的」 |
+| `tools/check_builders.py` | Python/C++ 双构建器输出逐字节比对；内置词库覆盖 .5 舍入边界与 float32 精度用例，`--real data/lexicon.txt` 可对真实词库加测 |
 
 ```bash
-test/run_tests.bat          # Windows：编译到 build/ 后直接跑
-test/run_tests.sh           # Linux / macOS（顺带跑 Android 侧纯 Java 用例）
-test/run_android_tests.sh   # 只跑 Android 侧纯 Java 逻辑（javac + java，不需要模拟器）
+test/run_tests.bat          # Windows：编译并跑上面全部
+test/run_tests.sh           # Linux / macOS（含 Android 侧 Java 用例）
+test/run_android_tests.sh   # 只跑 Android 侧纯 Java 逻辑；BackspacePlannerTest 只需 JDK，
+                            # VoicePackTest 另需 android.jar（ANDROID_JAR 环境变量可指定）
 ```
+
+GitHub Actions（`.github/workflows/ci.yml`）在 push / PR 时自动跑：Windows runner 装
+MinGW、从 Release 拉取词库附件后执行 `run_tests.bat` 全套；Ubuntu runner 编译运行
+Android 侧两个 Java 用例。
 
 Android 侧的按键行为放在 `BackspacePlanner`（纯 Java，不引用 Android 类型）里决策，
 由 `test/android/BackspacePlannerTest.java` 守住——比如「整串拼音选完、中文已上屏
-后再按回退键，必须只是删一个字，不能把中文变回拼音」。
+后再按回退键，必须只是删一个字，不能把中文变回拼音」；`VoicePackTest.java` 守住
+语音包解压 / manifest 校验 / zip-slip 防护。
 
 失败会打印该条的实际候选列表（`词(消耗拼音数)`）并以退出码 1 结束，适合挂到提交前。
 用户词库写到临时目录（Windows `%TEMP%\dapeng_test_regress`），不碰真实词库。

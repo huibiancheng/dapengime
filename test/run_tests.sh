@@ -1,32 +1,94 @@
 #!/bin/sh
-# Dapeng IME regression suite (POSIX)
-#   build test_regress from test/ and run every assertion.
-#   exit code 0 = all pass, 1 = something broke.
-set -e
+# Dapeng IME 全套测试 runner（Linux / macOS，与 run_tests.bat 同构）
+#   编译全部 core 源码与 test/ 下每个测试，然后依次跑：
+#     [3] data/ 与 manifest.json 清单核对（需要 python >= 3.8）
+#     [4] test_regress    412 条回归断言（需要 data/）
+#     [5] test_config     配置模块自检
+#     [6] test_user_trie  用户词库快照 / WAL（写 build/test_user_trie.dat）
+#     [7] test_learn      学词链路（带断言，临时用户词文件）
+#     [8] test_core       引擎冒烟（空输入；崩溃即失败）
+#     [9] check_builders  Python/C++ 双构建器输出逐字节一致（需要 python + g++）
+#     [10] Android 侧 Java 用例（run_android_tests.sh，无 JDK 时自行跳过）
+#   退出码 0 = 全过，1 = 有失败。每一步都会跑完，一次调用报出所有问题。
+set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$ROOT/build"
-mkdir -p "$OUT"
+FAIL=0
+CXX=${CXX:-g++}
 
-${CXX:-g++} -std=c++17 -O2 -I"$ROOT/core/include" \
-    "$ROOT/test/test_regress.cpp" \
-    "$ROOT/core/src/ime_fst.cpp" \
-    "$ROOT/core/src/ime_core.cpp" \
-    "$ROOT/core/src/ime_t9.cpp" \
-    "$ROOT/core/src/ime_session.cpp" \
-    "$ROOT/core/src/ime_emoji.cpp" \
-    "$ROOT/core/src/ime_user_trie.cpp" \
-    "$ROOT/core/src/ime_config.cpp" \
-    "$ROOT/core/src/ime_tables.cpp" \
-    "$ROOT/core/src/ime_fuzzy.cpp" \
-    "$ROOT/core/src/ime_sentence.cpp" \
-    "$ROOT/core/src/ime_query.cpp" \
-    "$ROOT/core/src/ime_query_t9.cpp" \
-    -o "$OUT/test_regress" -lpthread
+mkdir -p "$OUT/obj"
 
-# Android 侧纯 Java 逻辑（回退键决策等）也一起过一遍，防止平台侧行为回归
-if [ -f "$ROOT/test/run_android_tests.sh" ]; then
-    sh "$ROOT/test/run_android_tests.sh" || { echo "[FAIL] Android 侧测试未通过" >&2; exit 1; }
+# --- [1/9] core objects ------------------------------------------------------
+echo "[1/9] Compiling core sources ..."
+CORE="ime_fst ime_core ime_session ime_t9 ime_emoji ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9"
+OBJS=""
+for s in $CORE; do
+    "$CXX" -std=c++17 -O2 -I"$ROOT/core/include" -c "$ROOT/core/src/$s.cpp" -o "$OUT/obj/$s.o" || exit 1
+    OBJS="$OBJS $OUT/obj/$s.o"
+done
+
+# --- [2/9] test executables --------------------------------------------------
+echo "[2/9] Linking test executables ..."
+for t in test_regress test_config test_user_trie test_learn test_core; do
+    "$CXX" -std=c++17 -O2 -I"$ROOT/core/include" -I"$ROOT/test" \
+        "$ROOT/test/$t.cpp" $OBJS -o "$OUT/$t" -lpthread || exit 1
+done
+
+# 探测可用的 python（>=3.8）；找不到就跳过清单/构建器检查
+PY=""
+for p in python3 python; do
+    if command -v "$p" >/dev/null 2>&1 \
+       && "$p" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+        PY=$p
+        break
+    fi
+done
+
+# test_user_trie 用相对 build/ 路径 → 所有测试都在仓库根目录下运行
+cd "$ROOT"
+
+echo "[3/9] Manifest check (data/ vs data/manifest.json) ..."
+if [ -n "$PY" ]; then
+    if "$PY" "$ROOT/tools/verify_manifest.py" "$ROOT/data"; then :; else FAIL=1; fi
+else
+    echo "      [SKIP] no working python found (needed for manifest / builder checks)"
 fi
 
-exec "$OUT/test_regress" "$ROOT/data" "$@"
+echo "[4/9] test_regress (412 regression assertions) ..."
+if "$OUT/test_regress" "$ROOT/data" "$@"; then :; else FAIL=1; fi
+
+echo "[5/9] test_config ..."
+if "$OUT/test_config"; then :; else FAIL=1; fi
+
+echo "[6/9] test_user_trie ..."
+if "$OUT/test_user_trie"; then :; else FAIL=1; fi
+
+echo "[7/9] test_learn ..."
+rm -f "$OUT/test_learn_user.txt"
+if "$OUT/test_learn" "$ROOT/data/base.fst" "$ROOT/data/keys.bin" "$ROOT/data/candidates.bin" "$OUT/test_learn_user.txt"; then :; else FAIL=1; fi
+rm -f "$OUT/test_learn_user.txt"
+
+echo "[8/9] test_core (smoke) ..."
+rm -f "$OUT/test_core_user.txt"
+if printf '\n' | "$OUT/test_core" "$ROOT/data/base.fst" "$ROOT/data/keys.bin" "$ROOT/data/candidates.bin" "$OUT/test_core_user.txt" >/dev/null; then :; else FAIL=1; fi
+rm -f "$OUT/test_core_user.txt"
+
+echo "[9/9] check_builders (Python vs C++ builder identity) ..."
+if [ -n "$PY" ]; then
+    if "$PY" "$ROOT/tools/check_builders.py"; then :; else FAIL=1; fi
+else
+    echo "      [SKIP] no working python found"
+fi
+
+# --- [10] Android 侧 Java 用例（脚本自带无 JDK 跳过逻辑）----------------------
+if [ -f "$ROOT/test/run_android_tests.sh" ]; then
+    if sh "$ROOT/test/run_android_tests.sh"; then :; else FAIL=1; fi
+fi
+
+echo
+if [ "$FAIL" -ne 0 ]; then
+    echo "[RESULT] FAILURES detected - see output above" >&2
+    exit 1
+fi
+echo "[RESULT] all steps passed"
