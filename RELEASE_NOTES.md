@@ -1,3 +1,23 @@
+# 大鹏输入法 v0.1.23
+
+纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
+
+## 本次发布内容
+
+- Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.23_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.23.apk`（arm64-v8a，versionCode 48）
+- 校验和：`SHA256SUMS`
+- 词库数据（与 0.1.21 相同，未重新生成）：[dicts-v0.1.21](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.21) 的 `dapeng-dict-v0.1.21.zip`；clone 仓库后 `python tools/fetch_dict.py` 一键下载解压并校验
+
+## 0.1.23 更新（Android 声韵双拼两页键盘）
+
+- **Android 新增声韵双拼布局**（第三种布局 `LAYOUT_SY`，无需背传统双拼字母映射）：第一页 3 行 × 11 键为 23 个声母 + 10 个零声母成字韵母（`a o e ai ao ou an en ang er`）；点声母（或 `w`）翻到第二页，只列该声母实际能拼的韵母，点选后拼成完整音节整串送入输入会话，并自动回第一页连续输入；点零声母韵母直接上屏该音节。
+- **音节表与真实词典对齐**：对照表 `SyllableLayout` 由 `keys.bin` / `candidates.bin` 中至少有一个单字候选的音节反推——23 声母可拼 394 个 + 10 个零声母共 404 个音节，不出现「不嗄」这类跨音节伪组合；`ü` / `üe` 键帽显示为 `ü` / `üe`，实际输入 `v` / `ve`（`j q x y` 后仍走 `u` 系）。
+- **布局切换与设置**：长按「中/英」键的布局菜单与设置页均升级为 26 键 / 九宫格 / 声韵双拼三选；偏好存 `layout_mode`（0/1/2）并兼容旧版 `t9_layout`；英文模式自动回退 26 键字母，切回中文恢复声韵双拼；取消、退格返回第一页重选声母。
+- **与既有输入链路共用**：声韵双拼通过 `onSyllable` 走 `session.insert` 整音节插入，与 26 键、九宫格共用候选、选词、学词与整句组句逻辑。
+- **测试与校验**：新增 `SyllableLayoutTest`（1276 项）与 `tools/verify_syllable_layout.py`（逐项核对 404 音节与 `keys.bin` 一致）；Android 侧三个 Java 用例（`BackspacePlannerTest` 21 项、`SyllableLayoutTest` 1276 项、`VoicePackTest` 14 项，共 1311 项）全部通过，Gradle release 构建通过。
+- **文档**：`README.md` 与 `USER_GUIDE.md`（6.3 节）补充声韵双拼两页键盘的键位、用法与限制说明。
+
 # 大鹏输入法 v0.1.22
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
