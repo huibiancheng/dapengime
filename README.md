@@ -70,11 +70,11 @@
 | 项 | 数值 |
 |---|---|
 | 词库 | 95.0 万词条 / 64.4 万拼音键 |
-| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 42.3 MB，v2 为 77.1 MB） |
+| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（9 个运行时文件合计 48.4 MB（2026-12-22 扩充 ngram 后），v2 为 77.1 MB） |
 | 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
-| 词级搭配表 | `word_bigram.bin` 1.1 MB，13.8 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基，补"中国\|人民"这类多字词歧义） |
-| 三元搭配表 | `word_trigram.bin` 0.77 MB，9.6 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
+| 词级搭配表 | `word_bigram.bin` 4.8 MB，60 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基 + 新闻/小说/社区长文，共 4.83 亿字，补"中国\|人民"这类多字词歧义） |
+| 三元搭配表 | `word_trigram.bin` 3.2 MB，40 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.9 ms / p95 6.6 ms / p99 8.1 ms；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
 
@@ -173,8 +173,11 @@ ime/
 │   ├── convert_abbrev_v3.py    # 把旧版 ABB2/ABBR 的 abbrev.bin 原地格式迁移到 ABB3
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
-│   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI）
+│   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI，Python 参考实现）
+│   ├── ngram_builder.cpp       # 同口径 C++ 加速版：4.83 亿字约 8.5 分钟 / 4.2 GB 内存，与 Python 版输出逐字节一致
 │   ├── prep_corpus_text.py     # 把 LCCC / AISHELL / MagicData 口语转写转成一行一段的纯文本
+│   ├── fetch_corpus.py         # 从 hf-mirror 流式抓 JSONL 语料（小说/新闻/社区/维基），按字数截断成纯文本
+│   ├── eval_ngram.py           # 在留出语料上评估 bigram/trigram 覆盖率（整体 + 频次分层）
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── check_builders.py       # Python/C++ 双构建器输出逐字节一致性检查（内置 .5 舍入边界用例）
@@ -205,8 +208,8 @@ ime/
 │   ├── abbrev.bin              # 简拼索引 ABB3，回指候选表（4.7 MB）
 │   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
 │   ├── bigram_seed.bin         # 字级搭配种子（2.8 MB）
-│   ├── word_bigram.bin         # 语料统计的词级搭配表（1.1 MB，13.8 万条）
-│   └── word_trigram.bin        # 语料统计的三元搭配表（0.77 MB，9.6 万条，n-best 重排用）
+│   ├── word_bigram.bin         # 语料统计的词级搭配表（4.8 MB，60 万条）
+│   └── word_trigram.bin        # 语料统计的三元搭配表（3.2 MB，40 万条，n-best 重排用）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -261,7 +264,7 @@ v2 的关键改动：**FST 只存结构（`is_final` + 转移），value 移到�
 
 `zhong` / `wang` / `zhang` 的 `ang` 后缀在 v2 里确实复用了同一条 `g→终态` 路径。
 
-### v3：9 个运行时文件 77.1 MB → 42.3 MB（-45%）
+### v3：9 个运行时文件 77.1 MB → 42.3 MB（-45%；2026-12-22 扩充 ngram 后为 48.4 MB）
 
 v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"。v3 把每份文件都换成按实际取值范围编码的紧凑布局，读端仍全部 mmap 零拷贝：
 
@@ -456,7 +459,7 @@ count x { u8 hash48[6]（FNV-1a64 低 48 位，小端）; u16 qscore=round(score
 只保留多字词路径，不影响全拼/简拼。
 
 **上下文特征只有 bigram + 稀疏三元**：仓库里有四套搭配数据（用户自己学的词对、语料统计的
-正 PMI 词对 13.8 万条、三元条件 PMI 9.6 万条、词库内部字级种子）。词对和字级种子进 DP
+正 PMI 词对 60 万条、三元条件 PMI 40 万条、词库内部字级种子）。词对和字级种子进 DP
 打分（按上限封顶），三元组只给整句 n-best 重排用；没有概率化与 backoff，所以不把它叫作
 统计语言模型。`wsm → 为什么` 这类高频词很稳，未命中就退回纯词频。
 接线方式是"候选合并"：外壳在词组候选为空或前几条全是单字时才调用，正常全拼
@@ -579,16 +582,17 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **词级搭配**（`word_bigram.bin`，1.1 MB）：构建期用开源中文语料（LCCC 口语对话 +
-   AISHELL 语音转写 + 中文维基）统计相邻词对的 PMI（点互信息），按共现次数收缩后只保留
-   正搭配（13.8 万条）。运行时 mmap + 二分查找，命中加分、未命中不加不减。它补的是
+2. **词级搭配**（`word_bigram.bin`，4.8 MB）：构建期用开源中文语料（LCCC 口语对话 +
+   AISHELL 语音转写 + 中文维基 + THUCNews 新闻 + 网络小说 + 社区长文，共 4.83 亿字）
+   统计相邻词对的 PMI（点互信息），按共现次数收缩后只保留正搭配（60 万条）。运行时
+   mmap + 二分查找，命中加分、未命中不加不减。它补的是
    字级种子管不到的地方——`zgrm` 的「中国\|人们」和「中国\|人民」都是合法切分，词频只差
    0.54，靠「中国→人民」的语料搭配把后者顶到首位。文件缺失时这一层自动跳过。
 3. **字级搭配种子**（`bigram_seed.bin`，随词典发布 2.8 MB）：从词库内部相邻字统计——
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。
-4. **三元搭配**（`word_trigram.bin`，0.77 MB，9.6 万条）：相邻三个词的条件 PMI
+4. **三元搭配**（`word_trigram.bin`，3.2 MB，40 万条）：相邻三个词的条件 PMI
    （`log10(c_abc·c_b/(c_ab·c_bc))` = `P(c|a,b)/P(c|b)`），**只给整句 n-best 重排用**。
    DP 每条边只看得到前一个词，「现在\|几点\|了」这种要看三个词才定的错，只能等整句
    解完再补分。文件缺失时重排退化成只用二元搭配。
@@ -625,10 +629,11 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 | `mingtianjian` | 明天吉安 | 明天见 ✓（词对 `明天\|见`） |
 | `zheshiwodezeren` | 这时我的责任（第 2 条是「这是」） | 这是我的责任 ✓（词对 `这是\|我的`） |
 
-局限：三元表只收词频前 1.5 万词参与的 9.6 万条（`--tri-min-count 8`），没有 backoff
-和概率归一，也不进 DP——跨多词的长距离歧义、低频词搭配还是覆盖不到。再往上走得继续
-扩语料（尤其口语）或引入本地小模型重排。三条例子的断言在 `test/test_regress.cpp`
-的 `TestSentence` 里，顺手挡住了 「有 bigram 没 trigram 也能过」 的退化。
+局限：三元表只收词频前 3 万词参与的 40 万条（`--tri-min-count 6`），没有 backoff
+和概率归一，也不进 DP——跨多词的长距离歧义、低频词搭配还是覆盖不到。4.83 亿字语料
+上留出集（LCCC valid，60.5 万字）bigram 命中率 54.7%（旧版 39.4%），trigram 17.8%
+（旧版 9.0%）。再往上走得继续扩语料（尤其口语）或引入本地小模型重排。三条例子的断言在
+`test/test_regress.cpp` 的 `TestSentence` 里，顺手挡住了 「有 bigram 没 trigram 也能过」 的退化。
 
 耗时（`tools/bench_sentence.cpp`，含取候选、DP、回溯、重排）：
 
@@ -765,7 +770,7 @@ Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页
 ## 构建
 
 > **词库数据不在 git 仓库里**：`data/` 下的运行时二进制、构建源料和 THUOCL 原始
-> CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.21](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.21)）。
+> CSV 以 GitHub Release 附件分发（当前版本：[dicts-v0.1.22](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.22)）。
 > clone 仓库后先运行 `python tools/fetch_dict.py` 下载并解压到 `data/`，
 > 测试、构建和各端打包脚本都依赖这些文件。仓库里只保留 `data/dicts.json`
 > （词库清单与专业词库下载源）和 `data/manifest.json`（产物 sha256 明细）。
@@ -800,42 +805,71 @@ python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 缺失时声母整句自动降级为多字词路径，不影响全拼和简拼。
 
 `word_bigram.bin`（词级 bigram）和 `word_trigram.bin`（三元组，只给 n-best 重排用）
-放在候选表同目录。仓库里的版本由三类语料、共 6000 万汉字统计得到：
+放在候选表同目录。仓库里的版本由五类语料、共 **4.83 亿汉字** 统计得到：
 
 | 语料 | 用量 | 许可 | 来源 |
-|---|---|---|---|
-| LCCC base train（微博多轮口语对话） | 2400 万字 | MIT | [silver/lccc](https://hf-mirror.com/datasets/silver/lccc) |
-| AISHELL-1 转写 + AISHELL-3 content | 304 万字 | Apache-2.0 | [AISHELL/AISHELL-1](https://hf-mirror.com/datasets/AISHELL/AISHELL-1)、[AISHELL/AISHELL-3](https://hf-mirror.com/datasets/AISHELL/AISHELL-3) |
-| 中文维基 filtered（前 160 MB JSON 前缀） | 约 3300 万字 | CC-BY-SA 3.0 | [pleisto/wikipedia-cn-20230720-filtered](https://hf-mirror.com/datasets/pleisto/wikipedia-cn-20230720-filtered) |
+|---|---:|---|---|
+| LCCC base train（微博多轮口语对话） | 2.10 亿字 | MIT | [silver/lccc](https://hf-mirror.com/datasets/silver/lccc) |
+| AISHELL-1 转写 + AISHELL-3 content（含 MagicData 口语 7 万字） | 0.30 亿字 | Apache-2.0 / MagicData 仅统计 | [AISHELL-1](https://hf-mirror.com/datasets/AISHELL/AISHELL-1)、[AISHELL-3](https://hf-mirror.com/datasets/AISHELL/AISHELL-3) |
+| THUCNews 新闻（firefly jsonl 合并版） | 0.80 亿字 | 学术研究免费，商用需授权 | [firefly-pretrain-dataset](https://hf-mirror.com/datasets/YeungNLP/firefly-pretrain-dataset)、[Tongjilibo/THUCNews](https://hf-mirror.com/datasets/Tongjilibo/THUCNews) |
+| 网络小说 webnovel-chinese（分片 0 前 8000 万字） | 0.80 亿字 | Apache-2.0 | [wdndev/webnovel-chinese](https://hf-mirror.com/datasets/wdndev/webnovel-chinese) |
+| 中文维基百科 20250901 快照（前 7000 万字） | 0.70 亿字 | CC BY-SA 4.0 | [wtlaser126com/wikipedia-zh-cn](https://hf-mirror.com/datasets/wtlaser126com/wikipedia-zh-cn) |
+| 社区长文 webText2019zh（firefly jsonl 版） | 0.40 亿字 | 公开研究语料，仅统计 | [firefly-pretrain-dataset](https://hf-mirror.com/datasets/YeungNLP/firefly-pretrain-dataset) |
 
-口语语料先转成一行一段的纯文本，再和维基一起统计（`tools/prep_corpus_text.py`
-负责去分词空格、去拼音、去 `[LAUGHTER]` 这类噪音标签）：
+合计 482,942,977 汉字。产物只保留词对/三元组的 48 位 hash 与量化分数，不再分发原文；
+THUCNews、webText 等语料商用发布前需确认原始授权。
+
+口语语料用 `tools/prep_corpus_text.py` 去分词空格、拼音和 `[LAUGHTER]` 类标签；
+新闻/小说/维基/社区用 `tools/fetch_corpus.py` 从 hf-mirror 流式下载 JSONL，边读边抽
+`text` 字段、按汉字数截断，不把几 GB 原文件整份落盘：
 
 ```bash
-# 下载（hf-mirror）
-wget -O lccc_base_train.jsonl.gz https://hf-mirror.com/datasets/silver/lccc/resolve/main/lccc_base_train.jsonl.gz
-wget -O aishell1_transcript.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-1/resolve/main/data_aishell/transcript/aishell_transcript_v0.8.txt
-wget -O aishell3_train.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-3/resolve/main/train/content.txt
-wget -O aishell3_test.txt https://hf-mirror.com/datasets/AISHELL/AISHELL-3/resolve/main/test/content.txt
-curl -L -r 0-167772159 -o wiki_cn.json \
-  https://hf-mirror.com/datasets/pleisto/wikipedia-cn-20230720-filtered/resolve/main/wikipedia-cn-20230720-filtered.json
+# 口语语料（LCCC 全量 2.10 亿 + AISHELL-1/3 + MagicData 0.30 亿）
+python3 tools/prep_corpus_text.py --lccc lccc_base_train.jsonl.gz \
+    --aishell1 aishell1_transcript.txt --aishell3 aishell3_train.txt aishell3_test.txt \
+    --magicdata magicdata_txt --out corpus_spoken.txt
 
-# 转口语语料（一行一段）
-python3 tools/prep_corpus_text.py --lccc lccc_base_train.jsonl.gz --max-chars 24000000 --out spoken_lccc.txt
-python3 tools/prep_corpus_text.py --aishell1 aishell1_transcript.txt \
-    --aishell3 aishell3_train.txt aishell3_test.txt --out spoken_asr.txt
+# 新闻 / 小说 / 维基 / 社区（每个按目标字数截断，一行一段）
+python3 tools/fetch_corpus.py --preset news    --max-chars 80000000 --out corpus_news.txt
+python3 tools/fetch_corpus.py --preset novel   --max-chars 80000000 --out corpus_novel.txt
+python3 tools/fetch_corpus.py --preset wiki    --max-chars 70000000 --out corpus_wiki.txt
+python3 tools/fetch_corpus.py --preset webtext --max-chars 40000000 --out corpus_webtext.txt
 
-# 统计 bigram + trigram（6000 万字，约 3 分钟 / 1.8 GB 内存）
-python3 tools/build_word_bigram.py --corpus spoken_lccc.txt spoken_asr.txt wiki_cn.json \
-    --max-chars 60000000 --out data/word_bigram.bin --tri-out data/word_trigram.bin
+# 编译 C++ 加速构建器并统计（4.83 亿字约 8 分 30 秒 / 峰值 4.2 GB 内存）
+mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.cpp
+./build/ngram_builder --corpus corpus_spoken.txt corpus_news.txt corpus_novel.txt \
+    corpus_wiki.txt corpus_webtext.txt --lexicon data/lexicon.txt \
+    --max-chars 500000000 --vocab-top 150000 --min-count 12 --max-pairs 600000 \
+    --out data/word_bigram.bin --tri-out data/word_trigram.bin \
+    --tri-top 30000 --tri-min-count 6 --max-triples 400000
 ```
 
-口径：bigram 用 PMI（`log10(c_ab·N/(c_a·c_b))`）再按共现次数收缩，只留正搭配
-（13.8 万条，1.1 MB）；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`），只收
-词频前 1.5 万词参与的（9.6 万条，0.77 MB，`--tri-min-count 8`）。也可以 `--corpus`
-指向任意 UTF-8 纯文本（`--format text`，一行一段）或 JSONL（自动找
-`completion`/`text`/`content` 字段），换语料复现。整个统计过程只在构建期进行，
-运行时仍然完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
+口径：bigram 用 PMI（`log10(c_ab·N/(c_a·c_b))`）再按共现次数收缩（`shift=10`），只留
+正搭配；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`）。4.83 亿字分词后
+2.785 亿 token / 28.6 万种词，观察到 3519 万种词对、7332 万种三元组；正搭配词对
+160.8 万条，按共现次数保留前 **60 万条**（4.8 MB）；正条件搭配三元组 215.2 万条，
+保留前 **40 万条**（3.2 MB）。想换覆盖率/体积可调 `--max-pairs` / `--max-triples`
+（例如 120 万对 + 80 万三元组约 16 MB，留出集 bigram 60.1% / trigram 21.7%）。
+
+`tools/ngram_builder.cpp` 是 C++ 加速版，统计口径与 Python 参考实现
+`tools/build_word_bigram.py` 一致；在 2703 万字子集上两份实现产出的
+`word_bigram.bin` / `word_trigram.bin` SHA-256 完全相同。`--corpus` 也可以指向任意
+UTF-8 纯文本（`--format text`，一行一段）或 JSONL。整个统计只在构建期进行，运行时
+完全离线；文件缺失时自动跳过这一层，不影响全拼/简拼。
+
+留出集评估（`tools/eval_ngram.py`，LCCC valid 60.5 万字 / 35.8 万 token，不参与训练）：
+
+| 指标 | 旧版（6000 万字） | 新版（4.83 亿字） |
+|---|---:|---:|
+| bigram 整体命中 | 39.37% | **54.73%** |
+| bigram 出现 ≥2 次的词对 | 78.54% | **85.74%** |
+| trigram 整体命中 | 9.02% | **17.77%** |
+| trigram 出现 ≥2 次的三元组 | 62.46% | **77.34%** |
+
+```bash
+python3 tools/eval_ngram.py --corpus lccc_valid.txt \
+    --bigram data/word_bigram.bin --trigram data/word_trigram.bin
+```
 
 `emoji.bin` 同理放在候选表同目录，缺失时只是没有表情检索，不影响文字输入。
 
@@ -910,7 +944,7 @@ build_ts.bat
 
 - `ime_setup.exe` — 安装/卸载程序，双击显示菜单，自动弹 UAC 提权
 - `ime_tsf.dll` — TSF 输入法 COM 组件（全静态链接，除系统 DLL 外无额外依赖）
-- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 42.3 MB），必须与 DLL 放同一目录
+- `base.fst` / `keys.bin` / `candidates.bin` / `abbrev.bin` / `initial.bin` / `bigram_seed.bin` / `word_bigram.bin` / `word_trigram.bin` — v3 词典（9 个运行时文件共 48.4 MB），必须与 DLL 放同一目录
 - `install.bat` / `uninstall.bat` — 命令行快捷方式
 
 把整个 `release/` 目录交给用户，双击 `ime_setup.exe` 安装，出现「设置 → 应用」里的卸载项；再次运行选「卸载」即可干净移除（注销 TSF 各类别、删文件、删注册表、清 HKCU 缓存）。`/dryrun` 参数只打印不改动。

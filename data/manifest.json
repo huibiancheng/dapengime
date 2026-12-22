@@ -1,14 +1,14 @@
 {
   "version": "0.1.0",
-  "generated_at": "2026-12-21",
+  "generated_at": "2026-12-22",
   "note": "运行时词库产物；仅在源料或生成工具变化时重建，日常构建直接复用",
   "generator": {
     "dict": "tools/build_dict_v2.py",
     "abbrev": "tools/build_abbrev.py",
     "initial": "tools/build_initial.py",
     "bigram": "tools/build_bigram.py",
-    "word_bigram": "tools/build_word_bigram.py",
-    "word_trigram": "tools/build_word_bigram.py"
+    "word_bigram": "tools/ngram_builder.cpp",
+    "word_trigram": "tools/ngram_builder.cpp"
   },
   "files": {
     "base.fst": {
@@ -36,12 +36,12 @@
       "sha256": "ce8666fc9f78f7a811273262ad40d18a366bc25dd8cd958fdb329cb14e8c35e7"
     },
     "word_bigram.bin": {
-      "size": 1106604,
-      "sha256": "0b01fb458e3c564c29f405d044958c4fa5b22fde2e8cbe15d24fbc5ddd2e95e3"
+      "size": 4800012,
+      "sha256": "050257d024b38efb2c10d33743d1d121f0e1b581cc0a9bb010a4c035bd65ede1"
     },
     "word_trigram.bin": {
-      "size": 770924,
-      "sha256": "8da5e406a0cefb54bba9e0987bf8c617921e5d0eaf63ee000338712cbb2f1dbe"
+      "size": 3200012,
+      "sha256": "f0470622884ca21df0b1c0a4236831b4afc3477f66d9077d5e6da1b2f0d5542a"
     }
   },
   "format": "v3"

@@ -200,13 +200,19 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng, const char* initials,
 
     /* 首词相同、分数相差不大的多词候选，按尾词的词内搭配紧密度打破平手。
        mihss 的 模糊搜索 / 模糊损失 都来自 mi≈mo + ss，单看词频 损失 更高，
-       但 搜索 本身是更紧的词，用户打的正是 模糊搜索。只重排近分同首词的
-       一组，明显更优的候选不受影响。 */
+       但 搜索 本身是更紧的词，用户打的正是 模糊搜索。只重排近分同首词、
+       且词数相同的一组，明显更优的候选不受影响。
+
+       词数必须相同：mianqiangnengyongl 里 勉强|能|用来(3 词，全拼覆盖更完整)
+       与 勉强|女儿|能够|用来(4 词) 分数接近，但后者尾词「用来」是双字、
+       前者尾词「来」是单字，拿 WordTightness 跨词数比较会把声母凑句顶到
+       全拼句前面——语料里 能够|用来 这种搭配一进表就会复现。 */
     const float kTieMargin = 0.6f;
     for (size_t i = 0; i + 1 < cands.size();) {
         size_t j = i + 1;
         while (j < cands.size() &&
                cands[j].words.size() >= 2 &&
+               cands[j].words.size() == cands[i].words.size() &&
                cands[j].words.front() == cands[i].words.front() &&
                cands[i].score - cands[j].score <= kTieMargin) {
             ++j;

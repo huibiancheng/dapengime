@@ -7,7 +7,7 @@
 
 用法:
     python tools/fetch_dict.py                # 下载默认版本并解压
-    python tools/fetch_dict.py --version v0.1.21
+    python tools/fetch_dict.py --version v0.1.22
     python tools/fetch_dict.py --force        # data/ 已有数据时也重新下载
 
 下载后校验 SHA256（附件同目录的 .sha256 文件），不匹配直接报错退出。
@@ -20,13 +20,13 @@ import urllib.request
 import zipfile
 
 REPO = "huibiancheng/dapengime"
-DEFAULT_VERSION = "v0.1.21"
+DEFAULT_VERSION = "v0.1.22"
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", default=DEFAULT_VERSION,
-                    help="Release 标签后缀，如 v0.1.21（默认 %(default)s）")
+                    help="Release 标签后缀，如 v0.1.22（默认 %(default)s）")
     ap.add_argument("--force", action="store_true",
                     help="data/ 已存在时也重新下载")
     args = ap.parse_args()
