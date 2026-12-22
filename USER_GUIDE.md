@@ -1,10 +1,11 @@
 # 大鹏输入法 用户手册
 
-版本 0.1.11 · 适用于 Windows / Linux（IBus）/ Android
+版本 0.1.21 · 适用于 Windows / Linux（IBus）/ Android
+macOS / iOS 端源码与构建脚本已提供，但尚未在真机编译验证（见第 2、10 节）。
 
-大鹏输入法是一个**纯本地**的中文拼音输入法：不联网、不登录、不收集数据、没有广告。词典和你的输入习惯都只保存在本机。
+大鹏输入法是一个**纯本地**的中文拼音输入法：不登录、不收集数据、没有广告。词典和你的输入习惯都只保存在本机；桌面版完全没有网络模块，Android 版只在下载语音包时联网（见 8.3）。
 
-这份手册面向普通用户。想了解代码结构、构建方式和数据格式，请看 [README.md](README.md)。
+这份手册面向普通用户。想了解代码结构、构建方式和数据格式，请看 [README.md](README.md)；逐版本的变化见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
 
 ---
 
@@ -12,11 +13,14 @@
 
 - 拼音比较标准，希望输入法**安静、轻快、不打扰**的人；
 - 在意隐私，不希望输入内容经过云端的人；
-- 喜欢全拼、简拼、混拼和整句输入的人。
+- 喜欢全拼、简拼、混拼和整句输入的人；
+- 习惯九宫格数字键的人（Android 端，见 6.3）。
 
-它**不提供**方言模糊音（例如把 `zh` 当 `z`、`n` 当 `l`）、双拼、九宫格、五笔和手写。打错拼音时会有基于编辑距离的容错，但那只是兜底，不保证一定纠得回来。
+它**不提供**方言模糊音（例如把 `zh` 当 `z`、`n` 当 `l`）、双拼、五笔和手写。打错拼音时会有基于编辑距离的容错，但那只是兜底，不保证一定纠得回来。
 
-Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包分发，第一次长按时下载一次（只从 GitHub 下载模型，不上传任何输入内容），装好后一直复用。设置页可以看到语音包状态、手动下载或删除。
+三个平台都提供现成安装包（Windows zip / Linux deb / Android APK，见第 2 节），普通用户不需要自己编译。0.1.20 起逐键输入延迟优化到毫秒级，打字跟手。
+
+Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包分发，第一次长按时联网下载一次（从 GitHub 下载，直连不通会自动换镜像；只下载模型，不上传任何输入内容），装好后一直复用。设置页可以看到语音包状态、手动下载或删除。语音识别结果不带标点（没有内置标点模型），标点需要手动补。
 
 ---
 
@@ -24,10 +28,13 @@ Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包
 
 | 平台 | 状态 | 要求 |
 |---|---|---|
-| Windows | 可用，提供一键安装包 | Windows 10 / 11 64 位 |
-| Linux | 可用，IBus 引擎 | `ibus-daemon` 1.5+，无需 root |
-| Android | 可用，早期版本 | Android 8.0（API 26）及以上，需自行构建 APK |
-| macOS / iOS | 规划中 | 暂不可用 |
+| Windows | 可用，一键安装包 | Windows 10 / 11 64 位 |
+| Linux | 可用，IBus 引擎 + deb 包（含桌面设置程序） | `ibus-daemon` 1.5+，无需 root |
+| Android | 可用，预构建 APK（arm64-v8a） | Android 8.0（API 26）及以上 |
+| macOS | 🚧 源码与构建脚本已提供，尚未真机验证 | macOS 11+ |
+| iOS | 🚧 键盘扩展源码已提供，尚未真机验证 | — |
+
+发布包在仓库 Releases 页的附件里：`dapeng-ime-windows-0.1.21.zip`、`dapeng-ime_0.1.21_amd64.deb`、`DapengIME-0.1.21.apk`。
 
 ---
 
@@ -41,7 +48,8 @@ Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包
 | 简拼 | 只打声母 | `nh` → 你好、`wsm` → 为什么 |
 | 混拼 | 前面全拼、后面声母 | `fenghl` → 风火轮 |
 | 整句 | 一次输入整句拼音 | `jintianbangnizuodianshenme` → 今天帮你做点什么 |
-| v 代 ü | 和主流输入法一致 | `lv` → 绿、`nve` → 虐 |
+| v 代 ü | 和主流输入法一致 | `lv` → 绿、`lve` → 略、`nve` → 虐 |
+| 九宫格（仅 Android） | 按拼音对应的数字键，引擎展开候选 | `94664486` → 中国 |
 
 多音字按词里的真实读音处理，例如 `chongqing` → 重庆，而不是 `zhongqing`。
 
@@ -51,10 +59,18 @@ Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包
 |---|---|---|---|
 | 选第一个候选 | 空格 | 空格 | 空格或点按候选 |
 | 选第 1–9 个 | 数字键 `1`–`9` | 数字键 `1`–`9` | 点按候选 |
-| 上一页 / 下一页 | `-` / `=`（可配置） | `←` / `→` | 候选栏左右滑动 |
-| 翻页（固定键） | `PageUp` / `PageDown` | `PageUp` / `PageDown` | 无 |
-| 切换候选 | `↑` / `↓` | 无 | 点按 |
-| 取消本次输入 | `Esc` | `Esc` | 退格删完 |
+| 上一页 / 下一页 | `-` / `=`（可配置） | `-` / `=`（可配置） | 候选栏左右滑动 |
+| 翻页（始终可用） | `PageUp` / `PageDown` | `PageUp` / `PageDown` | 候选栏 ▼ 展开多行 |
+| 切换候选高亮 | `↑` / `↓` | 无 | 点按 |
+| 在拼音里移动光标 | — | `←` / `→` | — |
+| 鼠标 | 点候选直接上屏；候选栏右侧 ◀ 页码 ▶ 可点击翻页 | — | — |
+| 取消本次输入 | `Esc` | `Esc`（重置回普通输入） | 退格删完 |
+
+说明：
+
+- Windows 的 `PageUp` / `PageDown` 永远可用，不受配置影响；`←` / `→` 只有在你把它们配置成翻页键时才翻页（见第 7 节），默认不是。
+- Linux 的 `←` / `→` 在拼音里移动光标（改拼写用），不翻页；翻页用 `-` / `=` 或 `PageUp` / `PageDown`。
+- Windows 鼠标点候选上屏是 0.1.15 修复后的行为：点哪个词就上屏哪个词，不会再出现"点候选却上屏拼音"。
 
 ### 3.3 打错拼音怎么办
 
@@ -64,6 +80,7 @@ Android 端支持**长按空格说话**：语音模型约 30MB，不随安装包
 
 - 这不是"方言模糊音"，`zh/z`、`ch/c`、`sh/s`、`n/l`、前后鼻音**不作为等价处理**；
 - 有些错误能纠回来，有些不能，取决于距离和词库；
+- 被纠错"救回来"的候选**不会**写入用户词库——模糊命中的不是这个词的真实拼音，不该被学进去；
 - Windows 上按 `` ` `` 可以手动触发更宽松的整串模糊搜索（编辑距离 ≤3），日常输入不需要按。
 
 ### 3.4 中英混输与大小写
@@ -84,17 +101,20 @@ Android 软键盘上有 `Shift` 键：点按切换下一个字母大写，长按
 
 Windows 和 Linux 默认把 `, . ; : ? ! ( ) " '` 转成中文全角标点，引号成对交替；正在输入时按标点，会先把当前候选上屏，再接标点。
 
-可以在 `config.json` 里用 `fullwidth_punct` 关闭全角转换。
+可以在 `config.json` 里用 `fullwidth_punct` 关闭全角转换（见第 7 节）。
 
-Android 目前软键盘上只提供 `，` 和 `。` 两个标点键。
+Android 软键盘提供完整符号页：`符` 键打开四行符号（中文 `《》【】…—￥`、英文 `{}[]<>$`、`_ = |` 等），**左滑**进入第二屏（`①–⑩`、`〈〉〔〕「」『』·％`、货币与数学符号 `€£¥¢±×÷≠≤≥°`、`℃§©®™∞≈√‰` 等），右滑回到第一屏；`123` 键进入数字页。
 
 ### 3.6 记忆与自动成词
 
-- 你选过的词会自动记住并靠前；
-- 同一个输入里连续选两个字（2–4 字）会自动组成新词记住；
-- 例如词库里只有「武凯 / 吴恺」，你先选「五」再选「开」，下次打 `wukai` 第一位就是「五开」。
+- 你选过的词会自动记住：**同一个词选过两次才会被置顶**；只选过一次的词进入中频段，压不过常见词——这是为了防止误选把某个词一直钉在第一位。
+- 逐字选字会自动累积成词：例如词库里只有「武凯 / 吴恺」，你先选「五」再选「开」，`wukai` 会记住「五开」；再比如逐字选「董」「思」「佟」，`dongsitong` 会整词记住「董思佟」，之后全拼和声母简拼 `dst` 都优先出它，重启后也记得。
+- 改选会降级：同一个拼音你后来选了别的词，旧词自动靠后。
+- 学习只影响对应的输入：只打一个 `d` 不会冒出多字用户词，「的 / 地 / 得」这类高频字不会被挤下去。
+- 九宫格选词也会记住数字键串，与 26 键的学习分开存放，互不污染。
+- 表情候选和模糊纠错命中的候选不写入用户词库。
 
-所有学习都只写在本机。
+所有学习都只写在本机（位置见 8.1）。
 
 ### 3.7 表情输入（Linux IBus）
 
@@ -105,7 +125,7 @@ Android 目前软键盘上只提供 `，` 和 `。` 两个标点键。
 - `Esc` 退出，选中后自动回到普通输入；
 - 表情不会写入用户词库，也不会和普通文字候选混排。
 
-数据来自 Unicode CLDR，内置约 3800 个表情；Windows / Android 前端后续接入同一套 core 接口。
+数据来自 Unicode CLDR，内置约 3800 个表情。目前只有 Linux IBus 前端接入了这个入口；Windows / Android 的安装包里带有表情数据文件（`emoji.bin`），但前端的 `:` 触发尚未接入。
 
 ---
 
@@ -113,142 +133,127 @@ Android 目前软键盘上只提供 `，` 和 `。` 两个标点键。
 
 ### 4.1 安装
 
-1. 拿到完整的发布目录（`ime_setup.exe`、`ime_tsf.dll` 和词典文件必须放在一起，不要只拷 DLL）；
-2. 双击 `ime_setup.exe`，按提示允许管理员权限，选择安装；
+1. 从 Releases 页下载 `dapeng-ime-windows-0.1.21.zip` 并解压。`ime_setup.exe`、`ime_tsf.dll`、`dapeng_tray.exe`、设置程序和全部词典文件必须放在一起，不要只拷 DLL；
+2. 双击 `ime_setup.exe`，按提示允许管理员权限（UAC），按向导安装（默认装到 `C:\Program Files\DapengIme\`）。命令行方式：`ime_setup.exe /install` 静默安装、`/uninstall` 卸载、`/dryrun` 只打印不改动；
 3. 安装完成后**注销并重新登录**（或重启）；
 4. 打开：设置 → 时间和语言 → 语言和区域 → 中文（简体，中国）→ 语言选项 → 键盘 → 添加键盘 → **大鹏输入法**；
 5. 用 `Win + 空格` 或任务栏输入法图标切换到「大鹏输入法」。
 
 ### 4.2 托盘菜单
 
-任务栏通知区域有蓝底白「大」图标（常驻可见区）：
+任务栏通知区域有蓝底白「大」图标（常驻可见区）：左键单击直接打开配置；右键弹出菜单：
 
-- **配置**：打开设置程序；
+- **配置**：打开设置程序 `dapeng_settings.exe`（随安装程序部署，也可在安装目录里找到）；
 - **打开配置目录**：打开 `%LOCALAPPDATA%\DapengIme\`；
 - **开机自动启动**：勾选后登录即启动托盘；
 - **关于 / 退出**。
 
-如果提示找不到配置程序，可以直接编辑配置目录里的 `config.json`，效果相同。
+如果提示找不到配置程序，可以直接编辑配置目录里的 `config.json`，效果相同（见第 7 节）。
 
 ### 4.3 卸载
 
 - 设置 → 应用 → 已安装的应用 → 大鹏输入法 → 卸载；或
-- 再次运行 `ime_setup.exe`，选择卸载。
+- 再次运行 `ime_setup.exe`，选择卸载（或命令行 `ime_setup.exe /uninstall`）。
 
 卸载会移除输入法注册、文件和托盘自启项。完成后建议注销一次。
+
+### 4.4 排查问题用的诊断日志
+
+遇到候选异常（比如点了候选却上屏拼音），可以设置环境变量 `DAPENG_DEBUG_LOG=1` 后重新激活输入法复现问题；日志写在 `%TEMP%\dapeng-ime-debug.log`，提 Issue 时可以附上。正式版默认不写这个日志。
 
 ---
 
 ## 5. Linux（IBus）
 
-Linux 入口是 IBus 引擎，源码在 `platforms/linux/ibus/`，安装不需要 root。
+Linux 入口是 IBus 引擎。推荐用 deb 包安装；源码构建见 5.2。
 
-### 5.1 安装依赖
+### 5.1 deb 包安装（推荐）
 
-Debian / Ubuntu：
+```bash
+sudo apt install ./dapeng-ime_0.1.21_amd64.deb
+```
+
+deb 包安装 IBus 引擎和桌面设置程序 `dapeng-settings`。装好后注销重登（或重启 `ibus-daemon`），在 IBus 设置里添加「大鹏输入法」。
+
+设置程序可以从应用菜单打开，也能从托盘图标进：窗口关闭会最小化到托盘，托盘右键菜单有「打开设置 / 退出」。在里面能改每页候选数（3–9）、翻页键、全角标点，和直接编辑 `config.json` 效果相同。
+
+### 5.2 源码编译安装
+
+安装依赖（Debian / Ubuntu）：
 
 ```bash
 sudo apt install ibus libibus-1.0-dev libglib2.0-dev
 ```
 
-### 5.2 编译安装
+编译安装：
 
 ```bash
 cd platforms/linux/ibus
-./build.sh install      # 安装到 ~/.local，无需 sudo
+./build.sh install
 ```
 
-安装内容：
-
-- `~/.local/libexec/ibus-engine-dapeng`
-- `~/.local/share/ibus/component/dapeng.xml`
-
-### 5.3 启动与启用
-
-IBus 默认不扫描 `~/.local/share/ibus/component`，需要把用户目录加进 `IBUS_COMPONENT_PATH`：
+然后让 IBus 找到引擎组件并启用：
 
 ```bash
-export IBUS_COMPONENT_PATH="$HOME/.local/share/ibus/component:/usr/share/ibus/component"
-ibus-daemon -drx -c disable
+export IBUS_COMPONENT_PATH="$IBUS_COMPONENT_PATH:$HOME/.local/share/ibus/component"
+ibus-daemon -drx
 ibus engine dapeng
 ```
 
-客户端使用 IBus：
+详细步骤见 `platforms/linux/ibus/README.md`。
 
-```bash
-export GTK_IM_MODULE=ibus
-export QT_IM_MODULE=ibus
-export XMODIFIERS="@im=ibus"
-```
+### 5.3 配置文件与用户词库
 
-`-x` 会同时提供 IBus 自带的 XIM 服务，供 X11 下的 Electron/Chromium 使用。
-更完整的说明见 `platforms/linux/ibus/README.md`。
+- 配置文件：`~/.local/share/dapengime/config.json`（字段见第 7 节）；修改后重新激活输入法生效；
+- 词典目录按顺序查找：系统数据目录 → `~/.local/share/dapengime/` → `IBUS_COMPONENT_PATH` 的上级目录 → IBus 默认引擎目录；
+- 用户词库：`~/.local/share/dapengime/user-ibus.txt`（见 8.1）；
+- 候选窗口方向：`gsettings set com.github.felago.ibus-table candidate-window-direction true` 可切换竖排/横排（按发行版实际 schema 名调整）。
 
-### 5.4 配置
+### 5.4 卸载
 
-候选窗方向由 IBus 面板管理：
-
-```bash
-gsettings set org.freedesktop.ibus.panel lookup-table-orientation 0   # 0 横向，1 纵向
-```
-
-词典目录按 `DAPENGIME_DATADIR` → 可执行文件附近 `data/` → `~/.local/share/dapengime`
-→ `/usr/share/dapengime` 查找；用户词频写入
-`~/.local/share/dapengime/user-ibus.txt`。
-
-### 5.5 卸载
-
-```bash
-rm -f ~/.local/libexec/ibus-engine-dapeng
-rm -f ~/.local/share/ibus/component/dapeng.xml
-```
-
-删除后重启 `ibus-daemon` 即可。
+- deb 安装：`sudo apt remove dapeng-ime`；
+- 源码安装：删除 `~/.local/share/ibus/components/dapeng.xml` 等构建产物，然后重启 `ibus-daemon`。
 
 ---
 
 ## 6. Android
 
-### 6.1 构建与安装
+### 6.1 安装
 
-Android 端目前需要自己构建：
+1. 从 Releases 页下载 `DapengIME-0.1.21.apk`（arm64-v8a）；
+2. 允许「安装未知应用」后安装。注意：0.1.12 起换了新的签名证书，**从 0.1.12 及以后版本覆盖升级没问题**；从更早版本（0.1.11 及以下）升级会报签名冲突，必须先卸载旧版再装（卸载会清掉已学习的数据）；
+3. 安装后应用列表里有「大鹏输入法」图标，点开就是设置页（九宫格开关、语音包管理、清空学习数据）；
+4. 按 6.2 启用并设为默认键盘。
 
-1. 安装 Android Studio、Android SDK 34、NDK 和 JDK 17；
-2. 用 Android Studio 打开 `platforms/android`，等待 Gradle 同步；
-3. Build → Build APK(s)，或使用本机 Gradle 执行 `assembleDebug`；
-4. 通过 `adb install` 或文件管理器安装 APK（需要允许安装未知来源应用）。
-
-安装后**桌面不会出现图标**，这是正常的：输入法只需要在系统设置里启用。
+从源码构建：用 Android Studio + SDK 34 / NDK / JDK 17 打开 `platforms/android` 构建，详见 `platforms/android/README.md`。
 
 ### 6.2 启用
 
-不同厂商路径略有差异，一般是：
+系统设置 → 系统 → 语言和输入法 → 管理键盘（不同机型路径略有差异）→ 打开「大鹏拼音」开关；然后在输入框里长按切换输入法图标，或在系统输入法选择器里切到「大鹏拼音」。
 
-设置 → 系统 → 语言和输入法 → 屏幕键盘 / 虚拟键盘 → 管理键盘 → 打开「大鹏拼音」；
-然后在输入框弹出的键盘切换按钮里选择「大鹏拼音」。
+第一次使用（以及覆盖升级后的第一次启动）会从 APK 里解压约 42 MB 词典到应用私有目录，候选栏会显示「词典初始化中…」，稍等片刻即可；之后直接使用，不会反复解压。
 
-Android 13 及以上：设置 → 系统 → 键盘 → 屏幕键盘 → 管理键盘。
+### 6.3 Android 使用差异
 
-第一次使用时，会把约 42 MB 词典解压到应用私有目录，候选栏会显示「词库初始化中…」，请稍等。之后启动直接使用，不再重复解压。
-
-### 6.3 Android 端的使用差异
-
-- 只有 QWERTY 布局，没有九宫格；
-- 候选栏左右滑动，没有翻页键和数字选词；
-- 标点键只有 `，` 和 `。`；
-- `Shift` 点按下一个字母大写，长按连续大写；
-- 有组合内容时按 `回车` 只上屏，不额外换行；
-- 暂时没有图形设置页，候选数量等参数固定。
+- **布局切换**：26 键 QWERTY 和 9 键九宫格随时可换——长按键盘左下角「中/英」键弹出布局菜单，或在设置页切换；
+- **九宫格**：`2`–`9` 是字母键（键上标着 ABC/DEF 等），`1` 是标点键；按出的数字串由引擎展开成候选（例如 `94664486` → 中国）；九宫格选词会记住数字键串（见 3.6）；
+- **符号页**：`符` 键四行符号，左滑第二屏（见 3.5）；
+- **候选栏**：左右滑动翻页；候选多时右侧 ▼ 展开多行（展开时隐藏键盘，单字候选也占满整格，好按）；
+- **退格**：拼写中先撤销后选的候选；已上屏状态删一个字符，不会把拼音翻回来；
+- **回车**：有组合内容时只上屏、不追加换行（见 3.4）；
+- **语音**：长按空格说话（见第 1 节）；
+- **设置页**：九宫格开关、语音包查看/下载/删除、「清空学习数据」（只清学习到的词频和自定义词，词典和语音包不受影响）；
+- 候选查询在后台线程执行，词典查询不会拖住输入响应（0.1.21 起）。
 
 ### 6.4 卸载
 
-设置 → 应用 → 大鹏输入法 → 卸载。卸载会同时清除词典副本和用户词库。
+设置 → 应用 → 大鹏输入法 → 卸载。卸载会同时清掉词典副本和用户词库；重装后第一次启动会重新解压词典。
 
 ---
 
-## 7. 设置（config.json）
+## 7. 配置（config.json）
 
-Windows 和 Linux 共用一个配置文件，格式相同：
+三个桌面/移动平台的可配置项都写在 `config.json` 里：
 
 ```json
 {
@@ -263,19 +268,30 @@ Windows 和 Linux 共用一个配置文件，格式相同：
 | 字段 | 说明 |
 |---|---|
 | `candidates_per_page` | 每页候选数，3–9，默认 9 |
-| `page_prev_keys` / `page_next_keys` | 翻页键的中性键名，默认 `Minus`（`-`）/ `Equal`（`=`）。可选 `LeftBracket` / `RightBracket`、`Comma` / `Period`、`LeftArrow` / `RightArrow` |
-| `fullwidth_punct` | 是否把英文标点转成中文全角标点，默认 `true` |
+| `page_prev_keys` / `page_next_keys` | 翻页键（中性键名数组），默认 `Minus`（`-`）/ `Equal`（`=`） |
+| `fullwidth_punct` | 是否把标点转全角，默认 `true` |
+
+翻页键可选的键名：`Minus`、`Equal`、`LeftBracket`、`RightBracket`、`Comma`、`Period`、`Slash`、`Semicolon`、`Quote`、`Backslash`、`PageUp`、`PageDown`、`LeftArrow`、`RightArrow`。`PageUp` / `PageDown` 始终可用，不需要配置；把列表清空会保留默认键，翻页不会悄悄失效。
+
+图形化设置：
+
+- **Windows**：托盘「配置」打开 `dapeng_settings.exe`（随安装程序部署）；
+- **Linux**：`dapeng-settings`（应用菜单或托盘）；
+- **Android**：应用内设置页（见 6.3）。
+
+它们共用同一个 Flutter 设置程序（`apps/settings/`，支持五个平台），只改每页候选数和翻页键，写的就是 `config.json`。
 
 配置文件位置：
 
 | 平台 | 路径 |
 |---|---|
 | Windows | `%LOCALAPPDATA%\DapengIme\config.json` |
-| Linux | `$XDG_DATA_HOME/dapengime/config.json`，回退 `~/.local/share/dapengime/config.json` |
+| Linux | `$XDG_DATA_HOME/dapengime/config.json`（回退 `~/.local/share/dapengime/`） |
+| macOS | `~/Library/Application Support/dapengime/config.json` |
 
-文件缺失、字段缺失或 JSON 写错时，会自动使用默认值，不会导致输入法无法启动。修改后重新激活输入法生效。
+Android 端不读这个配置文件，它的设置（九宫格开关等）在应用自己的设置页里。
 
-Android 端目前不读取该配置文件。
+配置缺失或字段非法时回退默认值；Windows / Linux 上修改后需重新激活输入法生效。
 
 ---
 
@@ -283,35 +299,35 @@ Android 端目前不读取该配置文件。
 
 ### 8.1 用户词库位置
 
-| 平台 | 位置 |
-|---|---|
-| Windows | `%LOCALAPPDATA%\DapengIme\`（`user.txt` 增量日志，`user.dat` 快照） |
-| Linux | `$XDG_DATA_HOME/dapengime/` 或 `~/.local/share/dapengime/` |
-| Android | 应用私有目录，只能通过系统「清除数据」管理 |
+| 平台 | 目录 | 用户词库文件 |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\DapengIme\` | `user.txt`（增量日志）+ `user.dat`（快照） |
+| Linux | `~/.local/share/dapengime/` | `user-ibus.txt` |
+| Android | 应用私有目录 | 学习数据在私有目录内；设置页可「清空学习数据」 |
 
 ### 8.2 备份与重置
 
-- **备份**：先退出输入法（Windows 托盘 → 退出；Linux 注销或结束 `ibus-daemon`），再复制用户词库（Windows/Android 为 `user.dat`/`user.txt`，Linux IBus 为 `~/.local/share/dapengime/user-ibus.txt`）。
-- **重置**：同样先退出输入法，删除 `user.dat` 和 `user.txt`，下次启动会重新学习。
-- **Android**：设置 → 应用 → 大鹏输入法 → 存储 → 清除数据（会同时删除词典副本，下次使用会重新解压）。
+- **备份**：直接复制用户词库文件（`user.txt` / `user.dat` 或 `user-ibus.txt`）即可，换机后放回同一目录；
+- **重置**：Windows 先托盘右键「退出」再删 `user.*` 文件；Linux 注销或停掉 `ibus-daemon` 后删 `user-ibus.txt`；Android 在设置页点「清空学习数据」（只清学习内容），或在系统应用信息里「清除数据」（连同词典副本一起删，下次启动重新解压）；
+- 重置后下次启动会重建用户词库，继续学习。
 
 ### 8.3 隐私
 
-- 程序没有网络模块，Android 版也没有申请联网权限；
-- 不登录、不联网、不上传任何输入内容；
-- 词典以只读方式映射到内存，用户词库只写本机文件。
+- 桌面版（Windows / Linux）程序没有网络模块，词典和学习数据只在本机；
+- Android 版唯一的联网用途是下载语音包（首次长按空格时，从 GitHub 下载，直连不通自动换镜像）；不上传任何输入内容；
+- 没有广告、没有账号、没有遥测。
 
 ---
 
 ## 9. 常见问题
 
-**安装后在语言列表里找不到大鹏输入法**
+**Windows 的语言列表里没有大鹏输入法**
 
-先注销并重新登录。Windows 11 的路径是：设置 → 时间和语言 → 语言和区域 → 中文（简体，中国）→ 语言选项 → 键盘 → 添加键盘。
+确认已注销重登（或重启）；TSF 注册有时要等 `ctfmon.exe` 刷新。仍不行就重新运行 `ime_setup.exe` 安装一次，或重启 `ctfmon.exe` 后再看。
 
-**能打字母，但一个候选都没有**
+**Windows 一个候选都出不来**
 
-通常是词典文件缺失或和 DLL 不在同一目录。重新运行安装程序，或确认 `base.fst`、`keys.bin`、`candidates.bin`、`abbrev.bin`、`initial.bin` 与 `ime_tsf.dll` 在同一目录。
+多半是词典文件缺失或没和 DLL 放在一起：重新解压完整的发布包（全部 `.bin` / `.fst` 数据文件要和 `ime_tsf.dll` 同目录），或重新运行安装程序。
 
 **我打 `zh` 总被当成 `z`，能开模糊音吗**
 
@@ -319,31 +335,40 @@ Android 端目前不读取该配置文件。
 
 **候选顺序和我以前用的输入法不一样**
 
-输入法会逐渐学习你的选词。想恢复默认，按 8.2 重置用户词库。
+输入法会逐渐学习你的选词（见 3.6）。想恢复默认，按 8.2 重置用户词库。
 
 **Linux 的 IBus 里看不到大鹏**
 
-确认已执行 `platforms/linux/ibus/build.sh install`，并且启动 `ibus-daemon` 时设置了 `IBUS_COMPONENT_PATH`（包含 `~/.local/share/ibus/component`）。用 `ibus list-engine | grep dapeng` 检查是否注册；仍不行就重启 `ibus-daemon`，并在新启动的应用里重试。
+deb 安装：注销重登或重启 `ibus-daemon`，再用 `ibus list-engine | grep dapeng` 检查是否注册。源码安装：确认启动 `ibus-daemon` 时设置了 `IBUS_COMPONENT_PATH`（包含 `~/.local/share/ibus/component`）。仍不行就在新启动的应用里重试。
 
 **Android 第一次使用很慢**
 
-正在解压约 42 MB 词典，只需一次。完成后启动是毫秒级。
+正在从 APK 解压约 42 MB 词典，只需一次；覆盖升级后的第一次启动会重新解压一次。完成后是毫秒级。
 
 **Android 键盘列表里没有大鹏拼音**
 
 确认已在「管理键盘」里打开开关，部分系统还需要在输入法选择器里手动切换一次。
 
+**Android 覆盖安装报「签名冲突」**
+
+0.1.12 换了签名证书。先卸载旧版再装新版即可；卸载会清掉学习数据，介意的话先备份。
+
+**Windows 上输入行为怪异，怎么排查**
+
+设置环境变量 `DAPENG_DEBUG_LOG=1` 后复现，把 `%TEMP%\dapeng-ime-debug.log` 附到 Issue 里（见 4.4）。
+
 ---
 
 ## 10. 已知限制
 
-- 不提供双拼、九宫格、五笔、笔画、手写；
-- 语音输入只在 Android 端提供，且首次使用需要联网下载语音包（约 30MB）；
-- 不提供云端候选、热词更新、账号同步和细胞词库；
+- 不提供双拼、五笔、笔画、手写（九宫格已提供，仅 Android，见 6.3）；
+- 语音输入只在 Android 端提供，且首次使用需要联网下载语音包（约 30MB，不随安装包分发）；识别结果不带标点；
+- 不提供云端候选、热词更新和账号同步；11 个 THUOCL 专业词典已作为 Release 附件备好，但「词典管理」功能尚未实现，还不能在界面上挑选启用；
 - 不提供方言模糊音；
-- 整句组句基于本地词频和 bigram，没有大规模神经语言模型，长句仍可能需要手动改选；
-- Android 端是早期版本：仅 QWERTY、标点较少、没有图形设置页；
-- macOS 和 iOS 尚未提供。
+- 整句组句基于本地词频和 bigram / 三元统计重排，没有大规模神经语言模型，长句仍可能需要手动改选；
+- 表情检索目前只有 Linux IBus 前端接入（Windows / Android 数据包已随包，前端入口未接）；
+- macOS / iOS 端源码与构建脚本已提供，尚未在真机编译验证；
+- Android 端只提供 arm64-v8a 架构的安装包。
 
 ---
 
