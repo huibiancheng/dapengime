@@ -1,3 +1,24 @@
+# 大鹏输入法 v0.1.22
+
+纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
+
+## 本次发布内容
+
+- Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.22_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.22.apk`（arm64-v8a，versionCode 47）
+- 校验和：`SHA256SUMS`
+- 词库数据（与 0.1.21 相同，未重新生成）：[dicts-v0.1.21](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.21) 的 `dapeng-dict-v0.1.21.zip`；clone 仓库后 `python tools/fetch_dict.py` 一键下载解压并校验
+
+## 0.1.22 更新（并发安全加固 + 九宫格修复 + 仓库瘦身 + 核心拆分）
+
+- **引擎共享状态串行化 + 损坏数据加固**：`ImeEngine` 增加 `api_mutex`，把 `letter_cache`、用户首字母表、用户词库、bigram 等可变状态的访问串行化——Android 后台查询线程（`ime_session_query_state`）与主线程选词学习可安全并发，T9 拼音反查路径同步持锁；FST 前缀索引 IPFX 在 open 期逐条校验偏移与长度，损坏即整体拒绝并退回子树遍历，杜绝查询期越界读；用户词库 `Dfs` 改为显式栈迭代 + 总访问预算（`kMaxDfsVisits`），损坏快照成环时不再递归栈溢出。
+- **九宫格/数字键学词不再污染根节点**：`UserTrie::Label` 原先对 `0`–`9` 一律返回 0，数字串全部落到根节点，学一次词后任意数字串都能命中；现字母 `a–z` 占 1–26、数字 `0–9` 占 27–36（`kAlphabet` 26→36），各走独立分支。同时加防呆：`Traverse`/`Add` 拒绝没有任何可编码字符的键，`Find` 不再把非法键落到根节点，`Dfs`/`Exact` 跳过根节点上的旧词条（老版本已污染的存档查询命中数为 0，不需要手工清库），`Relocate` 在目标槽恰好是自身时先搬走子节点。此前 0.1.21 的 Linux/Android 包未含此修复，本版首次带上。
+- **词库数据移出源码仓库**：`data/` 下运行时二进制、构建源料与 THUOCL 原始 CSV 共 27 个文件不再被 git 跟踪，打包为 `dapeng-dict-v0.1.21.zip`（42.1 MB，附 sha256）放到 Release `dicts-v0.1.21`；仓库只保留 `data/dicts.json`（词库清单）与 `data/manifest.json`（产物 sha256 明细），新增 `tools/fetch_dict.py`，clone 后执行一次即可下载、解压并校验。运行时词库内容与 0.1.21 完全一致。
+- **核心层拆分编译单元**：`ime_core.cpp` 从 4365 行拆到 498 行——表类与引擎结构体移入 `ime_internal.h`，表加载移入 `ime_tables.cpp`，模糊音移入 `ime_fuzzy.cpp`，句子解码移入 `ime_sentence.cpp`，常规查询移入 `ime_query.cpp`，九宫格查询移入 `ime_query_t9.cpp`。纯机械拆分，公开头文件、C ABI 与行为不变；7 处构建脚本的源文件列表同步更新（Linux IBus、Android CMake、macOS、Windows、测试脚本）。
+- **构建与测试补强**：新增 `tools/check_builders.py`（Python / C++ 双构建器逐字节一致性检查，含 .5 舍入边界用例）与 `tools/verify_manifest.py`（`data/` 与 `manifest.json` 逐文件 size + sha256 校验）；Python 构建器与 C++ 对齐（词频先收窄 float32 再排序、权重量化 `floor(w*32+0.5)`、单字 CJK 判定改 UTF-8 字节区间）；`test_learn.cpp` 改为带断言测试，`run_tests.sh` / `run_tests.bat` 扩为 9 步：编译 → 清单校验 → 412 条回归 → config → user_trie → learn → core 冒烟 → 双构建器一致性 → Android 侧逻辑；新增 `.github/workflows/ci.yml`（Windows MinGW 测试工作流）。
+- **文档**：`USER_GUIDE.md` 全面重写对齐 0.1.21（平台状态、选词学习语义、翻页键、九宫格、Android 标点、诊断日志、配置键名全表、隐私说明与 FAQ）。
+- **回归测试 412 条全部通过**：其中九宫格相关新增 7 条回归 + `test_user_trie` 新增数字键与防呆 13 条。
+
 # 大鹏输入法 v0.1.21
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
