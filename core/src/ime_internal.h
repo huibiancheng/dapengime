@@ -13,7 +13,9 @@
 #include "ime_user_trie.h"
 
 #include <algorithm>
+#include <cstring>
 #include <deque>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -584,6 +586,14 @@ struct ImeEngine {
     std::unordered_map<std::string,
         std::vector<std::pair<std::string, float>>> user_initials;
     bool user_initials_valid = false;
+
+    /* 引擎共享状态串行化锁：平台外壳可能把快照查询（ime_session_query_state）
+       放后台线程、主线程同时做选词学习（ime_learn / 简拼索引失效重建），
+       两者并发触碰 letter_cache / user_initials / user 词库 / bigram 等可变
+       状态。所有这类访问（会话层 QueryCandidates 与 DoSelect 的学习调用）
+       必须持有这把锁。注意：锁只保护引擎内容，不保护引擎对象生命周期——
+       ime_close 前调用方仍须保证没有在途查询（Android 外壳 join 等待）。 */
+    std::mutex api_mutex;
 };
 
 /* 模糊搜索的一条命中（已展开成候选词） */

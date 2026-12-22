@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #ifdef _WIN32
 #  include <io.h>
@@ -24,6 +25,11 @@ const uint32_t kDatVersionOld = 1;
    分支；旧版数字返回 0 被跳过，所有数字键都落到根节点 u_[0] 互相污染。 */
 const int      kAlphabet = 36;
 const size_t   kMaxSlots = (size_t)1 << 26;
+/* 损坏快照遍历预算：双数组的子指针 / term 链可能被坏数据造成环或互指。
+   合法拼音键最长几十字母、用户词库万级规模，这些预算对正常数据永不触发，
+   但保证坏文件不会无限递归/组合爆炸（Dfs 访问总数）或死循环（term 链步数）。 */
+const int32_t  kMaxDfsVisits = 1 << 20;        /* 一次 Prefix 遍历的节点访问上限 */
+const int32_t  kMaxTermChainSteps = 1 << 16;   /* 单个键 term 链的步数上限 */
 
 inline int Label(char ch) {
     /* a-z → 1..26，0-9 → 27..36，其余字符由调用方忽略 */
@@ -401,7 +407,9 @@ void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const
     std::string key = CleanKey(pinyin);
     const Entry* w = W();
     int32_t wn = WSize();
+    int32_t steps = 0;
     for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
+        if (++steps > kMaxTermChainSteps) break;   /* 损坏 term 链成环防护 */
         UserHit h;
         h.pinyin = key;
         h.word = WordOf(w[e]);
@@ -420,17 +428,22 @@ void UserTrie::Prefix(const std::string& pinyin, std::vector<UserHit>& out) cons
         if (s < 0) return;
     }
     std::string cur = CleanKey(pinyin);
-    Dfs(s, cur, out);
+    int32_t visited = 0;
+    Dfs(s, cur, out, &visited);
 }
 
-void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const {
+void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out,
+                   int32_t* visited) const {
     const DatUnit* u = U();
     int32_t un = USize();
     const Entry* w = W();
     int32_t wn = WSize();
-    /* 根节点不该挂词条：旧版本九宫格把数字键都学到根上，这里一律不再吐出 */
-    if (s != 0) {
-        for (int32_t e = u[s].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
+
+    /* 损坏快照防御：term 链可能成环，步数预算兜底（正常键下候选远少于此）。 */
+    auto emit_terms = [&](int32_t st) {
+        int32_t steps = 0;
+        for (int32_t e = u[st].term; e >= 0 && e < wn; e = (int32_t)w[e].next) {
+            if (++steps > kMaxTermChainSteps) break;
             UserHit h;
             h.pinyin = cur;
             h.word = WordOf(w[e]);
@@ -438,18 +451,34 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const
             h.count = w[e].count;
             out.push_back(h);
         }
-    }
-    int32_t b = u[s].base;
-    if (b <= 0) return;
-    for (int c = 1; c <= kAlphabet; ++c) {
-        int32_t t = b + c;
+    };
+
+    /* 根节点不该挂词条：旧版本九宫格把数字键都学到根上，这里一律不再吐出 */
+    if (s != 0) emit_terms(s);
+
+    /* 迭代式深度优先：显式栈代替递归。损坏快照的子指针环在递归版会栈溢出，
+       改显式栈后遍历只受 kMaxDfsVisits 总预算约束——合法数据（键长几十字
+       母、词库万级规模）永不触顶。栈帧 = (状态, 下一个待展开的孩子标签)。 */
+    std::vector<std::pair<int32_t, int>> stack;
+    stack.push_back(std::make_pair(s, 1));
+    while (!stack.empty() && *visited < kMaxDfsVisits) {
+        std::pair<int32_t, int>& top = stack.back();
+        const int32_t b = u[top.first].base;
+        if (b <= 0 || b >= un || top.second > kAlphabet) {
+            stack.pop_back();
+            if (!cur.empty()) cur.pop_back();
+            continue;
+        }
+        const int c = top.second++;
+        const int32_t t = b + c;
         if (t <= 0 || t >= un) continue;
-        if (u[t].check != s + 1) continue;
+        if (u[t].check != top.first + 1) continue;
         const char ch = LabelChar(c);
         if (ch == 0) continue;
         cur.push_back(ch);
-        Dfs(t, cur, out);
-        cur.pop_back();
+        ++*visited;
+        emit_terms(t);
+        stack.push_back(std::make_pair(t, 1));
     }
 }
 

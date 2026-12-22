@@ -75,11 +75,14 @@ IME_API int         ime_session_has_undo(const ImeSession* s);
 IME_API int ime_session_query(ImeSession* s, ImeCandidate* out, int max);
 
 /*
- * 快照查询（纯函数）：只依赖引擎与传入的 (pinyin, mode)，
- * 不读写任何 ImeSession 状态，可与主线程上的 insert/backspace 并发调用。
+ * 快照查询：只依赖引擎与传入的 (pinyin, mode)，不读写任何 ImeSession 状态。
  * 平台外壳把它放到后台串行线程：主线程每次输入保存一份拼音快照，
  * 查询结果回来后再用 ime_session_set_candidates 装回会话。
- * 注意：与 ime_learn / ime_close 等会改引擎的调用仍需调用方自行互斥。
+ * 线程安全约定（核心库保证）：引擎可变状态（letter_cache、user_initials、
+ * user 词库、bigram 等）由内部引擎锁串行化，本调用可与主线程上的
+ * insert/backspace/select（学词）并发。但注意两点：① 它不是纯函数——
+ * 会写上述引擎缓存；② 锁不保护引擎对象生命周期，ime_close / 引擎释放前
+ * 调用方仍须保证没有在途查询（Android 外壳用 join 最多等 150ms）。
  */
 IME_API int ime_session_query_state(ImeEngine* eng, const char* pinyin,
                                     int mode, int max_results,

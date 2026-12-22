@@ -457,8 +457,33 @@ bool FstReader::open_memory(const void* fst_data, size_t fst_size,
             if (ph[0] == kPrefixMagic && ph[1] == kPrefixVersion &&
                 cnt > 0 && cnt <= 65536 &&
                 off + 16 + (size_t)cnt * 4 <= fst_size) {
-                prefix_index_ = (const char*)ph;
-                prefix_count_ = cnt;
+                /* 逐个校验 entry 偏移与自洽长度。二分查找只读 entry 头部
+                   （plen/n）与候选偏移数组，损坏的偏移指向映射外时查询期
+                   会越界读；宁可 open 期整体拒绝索引（prefix() 自动退回
+                   子树遍历）。写入端从 16 + cnt*4 起连续排布 entry，偏移
+                   相对 IPFX 起点：entry = [u8 plen][plen 字节][u8 n][n*u32]。 */
+                const char* pi = (const char*)ph;
+                const size_t avail = fst_size - off;   /* IPFX 起点起的可用字节 */
+                const size_t ents = 16 + (size_t)cnt * 4;
+                bool entries_ok = true;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    const uint32_t eo = ph[4 + i];
+                    if (eo < ents || eo + 2 > avail) {
+                        entries_ok = false; break;
+                    }
+                    const size_t plen = (uint8_t)pi[eo];
+                    if (eo + 2 + plen > avail) {
+                        entries_ok = false; break;
+                    }
+                    const size_t ncand = (uint8_t)pi[eo + 1 + plen];
+                    if (eo + 2 + plen + ncand * 4 > avail) {
+                        entries_ok = false; break;
+                    }
+                }
+                if (entries_ok) {
+                    prefix_index_ = pi;
+                    prefix_count_ = cnt;
+                }
             }
         }
     }

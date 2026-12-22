@@ -6,6 +6,7 @@
  */
 #include "ime_session.h"
 #include "ime_t9.h"
+#include "ime_internal.h"
 
 #include <algorithm>
 #include <cstring>
@@ -69,6 +70,12 @@ void CopyText(char* dst, size_t cap, const std::string& s) {
 int QueryCandidates(ImeEngine* eng, const std::string& raw_pinyin, int mode,
                     int max, ImeCandidate* out) {
     if (!eng || !out || max <= 0 || raw_pinyin.empty()) return 0;
+
+    /* 引擎共享状态串行化：query_state 可能在后台线程跑，与主线程的选词学习
+       （DoSelect）并发访问 letter_cache / user_initials / user 词库 / bigram
+       等可变状态（见 ime_internal.h 的 ImeEngine::api_mutex 注释）。 */
+    std::lock_guard<std::mutex> engine_guard(eng->api_mutex);
+
     const std::string q = LowerAscii(raw_pinyin);
     int n = 0;
     ImeCandidate buf[256];
@@ -322,9 +329,13 @@ int DoSelect(ImeSession* s, int index, const char* tail,
     const bool t9_input = ime::T9IsDigitString(py.c_str());
     if (t9_input && s->eng) {
         char real[32] = {0};
-        if (ime_query_t9_pinyin(s->eng, py.c_str(), word.c_str(),
-                                real, static_cast<int>(sizeof(real))) > 0) {
-            py.assign(real);
+        {
+            /* 反查内部走 ime_query 精确/前缀查询，持引擎锁与后台查询互斥 */
+            std::lock_guard<std::mutex> engine_guard(s->eng->api_mutex);
+            if (ime_query_t9_pinyin(s->eng, py.c_str(), word.c_str(),
+                                    real, static_cast<int>(sizeof(real))) > 0) {
+                py.assign(real);
+            }
         }
     }
 
@@ -336,6 +347,9 @@ int DoSelect(ImeSession* s, int index, const char* tail,
 
     /* 学词决策统一在这里，外壳再也碰不到 ime_learn */
     if (learnable && s->eng) {
+        /* 学习写 user 词库 / bigram / 简拼索引失效标记，持引擎锁与后台
+           query_state 的读互斥；学习本身很快，持锁时间远小于一次查询。 */
+        std::lock_guard<std::mutex> engine_guard(s->eng->api_mutex);
         if (sentence) {
             ime_learn_abbrev_sentence(s->eng, py.c_str(), word.c_str(), 1.0f);
         } else {
@@ -359,6 +373,7 @@ int DoSelect(ImeSession* s, int index, const char* tail,
             s->chain_word = combo_word;
             s->chain_py = combo_py;
             if (s->eng) {
+                std::lock_guard<std::mutex> engine_guard(s->eng->api_mutex);
                 ime_learn(s->eng, combo_py.c_str(), combo_word.c_str(), 1.0f);
             }
         } else {

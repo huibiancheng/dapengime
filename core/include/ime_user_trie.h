@@ -118,7 +118,10 @@ private:
                         int32_t forbid_state);
     bool Relocate(int32_t s, int32_t must_free, int extra_label = 0);
     bool Grow();
-    void Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out) const;
+    /* 迭代式前缀遍历（显式栈，防损坏快照成环时递归栈溢出）；
+       visited 为总访问节点预算计数，见 ime_user_trie.cpp 的 kMaxDfsVisits。 */
+    void Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out,
+             int32_t* visited) const;
     std::string WordOf(const Entry& e) const;
 
     std::vector<DatUnit> u_;
