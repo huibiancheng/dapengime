@@ -375,6 +375,40 @@ static void TestRealData() {
     remove("build/test_english_user.txt");
 }
 
+/* 直调 ime_learn / ime_learn_abbrev_sentence 的宿主不经过 ImeSession
+   选词层（JNI DoQuery/DoLearn、各平台外壳）：学词入口本身必须拒收
+   纯英文词（英文只上屏不学词）；中文词照常入库。 */
+static void TestDirectLearnGate() {
+    const char* user = "build/test_english_direct_user.txt";
+    remove(user);
+    remove("build/test_english_direct_user.dat");
+    ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
+                              "data/candidates.bin", user);
+    if (!eng) {
+        printf("      [SKIP] ime_open failed - direct-learn gate skipped\n");
+        return;
+    }
+    ime_learn(eng, "code", "code", 1.0f);
+    ime_learn(eng, "github", "github", 1.0f);
+    ime_learn(eng, "kd", "看到", 1.0f);
+    ime_learn_abbrev_sentence(eng, "kd", "看到", 1.0f);
+    ime_close(eng);
+
+    std::string all;
+    FILE* f = fopen(user, "rb");
+    if (f) {
+        char buf[4096];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, got);
+        fclose(f);
+    }
+    CHECK(all.find("code") == std::string::npos);
+    CHECK(all.find("github") == std::string::npos);
+    CHECK(all.find("看到") != std::string::npos);
+    remove(user);
+    remove("build/test_english_direct_user.dat");
+}
+
 int main() {
     const char* fixture = "build/test_english_eng.bin";
     const char* fresh = "build/test_english_fresh.bin";
@@ -388,6 +422,7 @@ int main() {
 
     TestRealData();
     TestSessionMixed();
+    TestDirectLearnGate();
 
     printf("test_english: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

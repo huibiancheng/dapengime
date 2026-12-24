@@ -246,6 +246,11 @@ IME_API int ime_split_syllables(const char* pinyin,
 /*
  * 学习：用户选择了某个候选词，累加词频
  *   delta : 通常传 1.0f
+ *
+ * 纯英文词（纯小写 a-z）只上屏不学词：入口直接忽略，不进用户词库、
+ * 不记 bigram——与 ImeSession 选词层的拦截一致，直调
+ * ime_query_unified 的宿主同样受保护。android/java 这类带符号的
+ * ASCII 词条不受影响。
  */
 IME_API void ime_learn(ImeEngine* eng,
                        const char* pinyin,
@@ -260,6 +265,7 @@ IME_API void ime_learn(ImeEngine* eng,
  * 用户 bigram（"在/再"这类同音字靠它消歧），并把整句以 initials 为键写进
  * 用户词库，下次同样的声母串直接置顶。
  * 找不到对应路径时退回 ime_learn（只记一条整句）。
+ * sentence 是纯英文词时同样忽略（只上屏不学词）。
  */
 IME_API void ime_learn_abbrev_sentence(ImeEngine* eng,
                                        const char* initials,

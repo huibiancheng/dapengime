@@ -304,12 +304,28 @@ static void EnumerateAbbrevKeys(const std::string& s, size_t pos,
     }
 }
 
+/* 英文候选「只上屏不学词」：用户词库和 bigram 服务的是中文输入，
+   把英文条目学进去，之后打它的拼音会顶着用户权重压掉真候选
+   （bj→兵 同一个坑）。ImeSession 在选词层用负 pinyin_len 拦过一道，
+   但直调 ime_query_unified 的宿主（JNI DoQuery、各平台外壳）不经过
+   session，闸门必须落在学词入口本身。判据与 session 的
+   AllLowerLetters 一致：纯小写 a-z 拒收；android/java、C++
+   这类带符号的 ASCII 词条不拦（session 层同样允许学）。 */
+static bool IsPureLowerEnglish(const std::string& w) {
+    if (w.empty()) return false;
+    for (char c : w) {
+        if (c < 'a' || c > 'z') return false;
+    }
+    return true;
+}
+
 IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                                        const char* sentence, float delta) {
     if (!eng || !initials || !sentence || delta <= 0) return;
     const std::string key(initials);
     const std::string target(sentence);
     if (target.empty()) return;
+    if (IsPureLowerEnglish(target)) return;   /* 英文只上屏不学词 */
     eng->user_initials_valid = false;   /* 用户词变了，声母索引下次重建 */
 
     std::vector<DecodedInitials> cands;
@@ -430,6 +446,9 @@ IME_API void ime_learn(ImeEngine* eng, const char* pinyin,
                        const char* word, float delta) {
     if (!eng || !pinyin || !word || delta <= 0) return;
     std::string py(pinyin), w(word);
+    /* 英文只上屏不学词：不进用户词库、不记 bigram/recent_words，
+       与 ImeSession 选词层对纯英文候选的拦截完全一致 */
+    if (IsPureLowerEnglish(w)) return;
     eng->user_initials_valid = false;   /* 用户词变了，声母索引下次重建 */
 
     /* 最近上屏：同层候选里给刚用过的词一点加分（最多记 20 个） */
