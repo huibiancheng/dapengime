@@ -1995,7 +1995,11 @@ static void TestSessionAsyncQuery(const std::string& data,
 /* 候选脏数据闸门：词典副本被截断/读错位、或者历史脏条目，会产出「0js」
    「#js」这类跟拼音完全无关的拉丁串，权重还可能很大，直接抢到候选第一位
    （用户反馈：打 dongsitong 首位是 0js，董思佟被挤到第二）。统一查询出口
-   必须挡住它们，同时不能误伤词典里真实的 ASCII 词条。 */
+   必须挡住它们，同时不能误伤词典里真实的 ASCII 词条。
+   英文词库 eng.bin 在场时契约收紧一档：纯小写 a-z 的英文词是合法候选
+   （unified 6.5 步英文源，如 "js" → json），但带数字/符号/大写的脏串
+   （0js、#js、JS 等）照挡。eng.bin 不在场时维持最严契约：纯字母输入
+   不返回任何纯 ASCII 候选。 */
 static void TestNoiseGate(const std::string& data, const std::string& dir) {
     Section("候选脏数据闸门（0js 类拉丁垃圾不出现在拼音候选里）");
 
@@ -2009,6 +2013,10 @@ static void TestNoiseGate(const std::string& data, const std::string& dir) {
     if (!eng.ok()) { Check(false, "打开脏数据闸门引擎", ""); return; }
     ime_learn(eng.e, "dongsitong", "董思佟", 1.0f);
 
+    FILE* ep = fopen((data + "/eng.bin").c_str(), "rb");
+    const bool eng_dict = ep != nullptr;
+    if (ep) fclose(ep);
+
     const char* qs[] = {"dongsitong", "dst", "dapeng", "js", "htmljs", "dongsi"};
     for (const char* q : qs) {
         auto v = Unified(eng.e, q, 24);
@@ -2019,12 +2027,20 @@ static void TestNoiseGate(const std::string& data, const std::string& dir) {
             for (const unsigned char* p = (const unsigned char*)c.word; *p; ++p) {
                 if (*p >= 0x80) { pure = false; break; }
             }
-            if (pure) {
-                ascii = true;
-                if (ascii_txt.size() < 24) { ascii_txt += " "; ascii_txt += c.word; }
+            if (!pure) continue;
+            if (eng_dict) {
+                /* 合法英文词（纯 a-z，英文词库的输出形态）放行；
+                   夹数字/符号/大写的仍是脏数据 */
+                bool word = *c.word != '\0';
+                for (const char* p = c.word; *p; ++p) {
+                    if (*p < 'a' || *p > 'z') { word = false; break; }
+                }
+                if (word) continue;
             }
+            ascii = true;
+            if (ascii_txt.size() < 24) { ascii_txt += " "; ascii_txt += c.word; }
         }
-        Check(!ascii, std::string("纯字母输入不返回纯 ASCII 候选：") + q, ascii_txt);
+        Check(!ascii, std::string("纯字母输入的 ASCII 候选仅限英文词库词：") + q, ascii_txt);
     }
 
     auto v = Unified(eng.e, "dongsitong", 12);

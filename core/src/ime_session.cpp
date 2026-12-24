@@ -113,6 +113,16 @@ int QueryCandidates(ImeEngine* eng, const std::string& raw_pinyin, int mode,
     } else {
         n = ime_query_unified(eng, q.c_str(), cap, buf);
         if (n < 0) n = 0;
+        /* 纯英文候选（eng.bin 的 a-z 词条）只上屏、不学词：用户词库的键是
+           拼音，"code→code" 学进去查询端也浮现不回来，只会往 user.txt 堆
+           死条目；而且整串英文会被 ime_is_sentence_commit 误判成整句简拼，
+           走错学词路径。负号保留消耗字母数（DoSelect 取绝对值），与表情/
+           模糊命中的负标记同一约定。 */
+        for (int i = 0; i < n; ++i) {
+            if (buf[i].pinyin_len > 0 && AllLowerLetters(buf[i].word)) {
+                buf[i].pinyin_len = -buf[i].pinyin_len;
+            }
+        }
         if (n == 0 && q.size() >= 3) {
             n = ime_query(eng, q.c_str(), IME_QUERY_FUZZY, 3, cap, buf);
             for (int i = 0; i < n; ++i) {

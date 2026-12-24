@@ -193,7 +193,7 @@ ime/
 │   ├── bench_*.cpp             # 性能基准：模糊、整句、启动、逐键输入（ImeSession）
 │   └── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
  ├── test/
-│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言（412 条）
+│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言（415 条）
 │   ├── run_tests.bat           # Windows 一键：编译并跑全部 C++ 测试 + 清单/构建器检查
 │   ├── run_tests.sh            # Linux / macOS 同上（含 Android 侧 Java 用例）
 │   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java，不需要模拟器）
@@ -202,7 +202,7 @@ ime/
 │   ├── test_learn.cpp          # 学词链路测试（带断言）
 │   ├── test_user_trie.cpp      # 用户词库快照/WAL 测试
 │   ├── test_config.cpp         # 配置模块自检
-│   └── test_english.cpp        # 英文词库：合成 fixture + 真实 eng.bin 端到端（59 条断言）
+│   └── test_english.cpp        # 英文词库：合成 fixture + 真实 eng.bin 端到端（83 条断言，含中英混输）
 ├── data/
 │   ├── thuocl/*.csv            # THUOCL 原始词库（11 个分类）
 │   ├── large_pinyin.txt        # 词级拼音表
@@ -930,13 +930,13 @@ Windows/macOS/Linux 用户把 `eng.bin` 手动放进 `candidates.bin` 同目录�
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 412 条）。
+声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 415 条）。
 `run_tests.bat` / `run_tests.sh` 编译到 `build/` 后把下面各项依次跑完，收集齐全部
 失败再退出（退出码 0 = 全过）：
 
 | 步骤 | 内容 |
 | --- | --- |
-| `test_regress` | 上述 412 条回归断言 |
+| `test_regress` | 上述 415 条回归断言 |
 | `test_config` / `test_user_trie` / `test_learn` | 配置自检、用户词库快照/WAL、学词链路（均带断言） |
 | `test_core` | 交互工具；runner 里以空输入做引擎冒烟（崩溃即失败） |
 | `test_english` | 英文词库：加载/前缀/词频序/pinyin_len/权重/损坏文件/热重载（合成 fixture）+ 真实 `data/eng.bin` 端到端 |
@@ -1023,7 +1023,7 @@ TSF 外壳已实现：
 | 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
-| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，412 条回归全过 |
+| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，415 条回归全过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |
@@ -1034,7 +1034,7 @@ TSF 外壳已实现：
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
 | Flutter 设置页（五平台工程） | ✅ Windows 已构建出包，随安装程序一起部署 |
-| 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 59 条断言通过；Windows/macOS/Linux 手动放置 |
+| 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 83 条断言通过（含中英混输）；Windows/macOS/Linux 手动放置 |
 
 ## 后续平台接入
 

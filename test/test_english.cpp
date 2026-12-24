@@ -4,11 +4,15 @@
  * pinyin_len/ensure_fresh 热加载；不依赖真实词典数据。
  * 若 data/eng.bin 存在（本机已构建或 fetch 过），额外做：
  *   1) 真实词库加载 + "the"/"code" 查询抽查；
- *   2) ime_query_unified 端到端：纯英文输入 "code" 应出英文候选。
+ *   2) ime_query_unified 端到端：纯英文输入 "code" 应出英文候选；
+ *   3) 中英混排候选："ai"/"emo" 中英同屏，纯英文排在全部中文之后；
+ *   4) 会话级混输：选中文→打英文→回车原样上屏（吗code）；选英文候选
+ *      只上屏不学词（pinyin_len 负号、sentence_learn=0、用户词库不落盘）。
  * 工作目录约定：仓库根目录（run_tests.* 会先 cd 过去）。
  */
 #include "ime_english.h"
 #include "ime_core.h"
+#include "ime_session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -198,6 +202,117 @@ static void TestMissingAndFresh(const char* path) {
     remove(path);
 }
 
+static bool HasHan(const char* w) {
+    for (const unsigned char* p = (const unsigned char*)w; *p; ++p)
+        if (*p >= 0x80) return true;
+    return false;
+}
+
+/* 中英混排同屏候选："ai"/"emo" 既是合法拼音（中文候选必然存在），又是
+   eng_curated 精选词（eng.bin 里必定有）。unified 的 push 顺序即名次：
+   英文源排在所有中文来源之后。 */
+static void TestMixedCandidates(ImeEngine* eng) {
+    ImeCandidate u[64];
+
+    int n = ime_query_unified(eng, "ai", 64, u);
+    int zh = 0, en = 0;
+    for (int i = 0; i < n; ++i) {
+        if (HasHan(u[i].word)) ++zh; else ++en;
+    }
+    CHECK(n > 0 && zh >= 5 && en >= 1);   /* 爱… 与英文候选同屏共存 */
+
+    n = ime_query_unified(eng, "emo", 64, u);
+    bool found_emo = false;
+    int first_en = -1, last_zh = -1;
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(u[i].word, "emo") == 0) found_emo = true;
+        if (HasHan(u[i].word)) last_zh = i;
+        else if (first_en < 0) first_en = i;
+    }
+    CHECK(found_emo);            /* 精选词 "emo" 必在词库里（6 条 < 12 上限，无截断） */
+    CHECK(last_zh >= 0);         /* 恶魔 等中文候选在前 */
+    CHECK(first_en > last_zh);   /* 纯英文整体排在中文之后 */
+}
+
+/* 会话级中英混输：① 选中文→再打英文→回车原样上屏（吗code）；
+   ② 选英文候选正确上屏并消耗字母，但不学词（会话层负号标记）。 */
+static void TestSessionMixed() {
+    const char* user = "build/test_english_mixed_user.txt";
+    remove(user);
+    remove("build/test_english_mixed_user.dat");
+    ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
+                              "data/candidates.bin", user);
+    if (!eng) {
+        printf("      [SKIP] ime_open failed - session mixed checks skipped\n");
+        return;
+    }
+    ImeSession* s = ime_session_create(eng);
+    CHECK(s != nullptr);
+    if (!s) { ime_close(eng); return; }
+
+    /* ① ma → 选「吗」→ 打 code → 回车原样上屏 */
+    ime_session_insert(s, "ma");
+    ImeCandidate c[64];
+    int n = ime_session_query(s, c, 64);
+    int idx = -1;
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(c[i].word, "吗") == 0) { idx = i; break; }
+    }
+    CHECK(idx >= 0);
+    if (idx >= 0) {
+        ImeSessionResult r;
+        memset(&r, 0, sizeof(r));
+        CHECK(ime_session_select(s, idx, &r) == 1);
+        CHECK(r.kind == IME_SEL_COMMITTED);
+        CHECK(strcmp(r.text, "吗") == 0);
+        CHECK(r.consumed == 2);
+        ime_session_insert(s, "code");
+        CHECK(strcmp(ime_session_pinyin(s), "code") == 0);
+        memset(&r, 0, sizeof(r));
+        CHECK(ime_session_commit_raw(s, &r) == 1);
+        CHECK(r.kind == IME_SEL_COMMITTED);
+        CHECK(strcmp(r.text, "code") == 0);
+        CHECK(ime_session_empty(s) != 0);
+    }
+
+    /* ② 选英文候选：code 上屏、消耗 4 个字母；不学词、不误判整句 */
+    ime_session_reset(s);
+    ime_session_insert(s, "code");
+    n = ime_session_query(s, c, 64);
+    int ei = -1;
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(c[i].word, "code") == 0) { ei = i; break; }
+    }
+    CHECK(ei >= 0);
+    if (ei >= 0) {
+        CHECK(c[ei].pinyin_len == -4);   /* 负号 = 只上屏不学词，消耗保留 */
+        ImeSessionResult r;
+        memset(&r, 0, sizeof(r));
+        CHECK(ime_session_select(s, ei, &r) == 1);
+        CHECK(r.kind == IME_SEL_COMMITTED);
+        CHECK(strcmp(r.text, "code") == 0);
+        CHECK(r.consumed == 4);
+        CHECK(r.sentence_learn == 0);    /* 不再被误判成整句简拼 */
+        CHECK(ime_session_empty(s) != 0);
+    }
+
+    ime_session_close(s);
+    ime_close(eng);
+
+    /* 用户词库里没有落下任何英文（「吗」是中文词，学进去没问题） */
+    FILE* f = fopen(user, "rb");
+    if (f) {
+        char buf[4096];
+        std::string all;
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, got);
+        fclose(f);
+        CHECK(all.find("code") == std::string::npos);
+    }
+    remove(user);
+    remove("build/test_english_mixed_user.dat");
+}
+
 /* 真实 data/eng.bin 存在时的抽查 + unified 端到端（CI 无 eng.bin 则跳过） */
 static void TestRealData() {
     FILE* probe = fopen("data/eng.bin", "rb");
@@ -235,6 +350,7 @@ static void TestRealData() {
         if (strcmp(u[i].word, "code") == 0) found_code = true;
     }
     CHECK(found_code);   /* 英文候选源已接入 unified（6.5 步） */
+    TestMixedCandidates(eng);
     ime_close(eng);
     remove("build/test_english_user.txt");
 }
@@ -251,6 +367,7 @@ int main() {
     TestMissingAndFresh(fresh);
 
     TestRealData();
+    TestSessionMixed();
 
     printf("test_english: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

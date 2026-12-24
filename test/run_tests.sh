@@ -2,11 +2,11 @@
 # Dapeng IME 全套测试 runner（Linux / macOS，与 run_tests.bat 同构）
 #   编译全部 core 源码与 test/ 下每个测试，然后依次跑：
 #     [3] data/ 与 manifest.json 清单核对（需要 python >= 3.8）
-#     [4] test_regress    412 条回归断言（需要 data/）
+#     [4] test_regress    415 条回归断言（需要 data/）
 #     [5] test_config     配置模块自检
 #     [6] test_user_trie  用户词库快照 / WAL（写 build/test_user_trie.dat）
 #     [7] test_learn      学词链路（带断言，临时用户词文件）
-#     [8] test_english    英文词库索引（合成 fixture，自包含）
+#     [8] test_english    英文词库 + 中英混输（fixture、真实数据、会话流程）
 #     [9] test_core       引擎冒烟（空输入；崩溃即失败）
 #     [10] check_builders Python/C++ 双构建器输出逐字节一致（需要 python + g++）
 #     [11] Android 侧 Java 用例（run_android_tests.sh，无 JDK 时自行跳过）
@@ -56,7 +56,7 @@ else
     echo "      [SKIP] no working python found (needed for manifest / builder checks)"
 fi
 
-echo "[4/10] test_regress (412 regression assertions) ..."
+echo "[4/10] test_regress (415 regression assertions) ..."
 if "$OUT/test_regress" "$ROOT/data" "$@"; then :; else FAIL=1; fi
 
 echo "[5/10] test_config ..."
