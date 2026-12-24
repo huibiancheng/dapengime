@@ -350,6 +350,26 @@ static void TestRealData() {
         if (strcmp(u[i].word, "code") == 0) found_code = true;
     }
     CHECK(found_code);   /* 英文候选源已接入 unified（6.5 步） */
+
+    /* 英文候选不占「中文补齐」名额：github 命中约 9 条中文声母候选
+       + 英文候选，旧版 merged.size()=10 会把编辑距离模糊补齐整个
+       禁掉；修复后中文候选应补满到 10 条（门槛和补齐上限都只数中文）。 */
+    {
+        ImeCandidate g[32];
+        int gn = ime_query_unified(eng, "github", 32, g);
+        int cjk = 0;
+        bool has_ascii = false;
+        for (int i = 0; i < gn; ++i) {
+            bool han = false;
+            for (const unsigned char* p = (const unsigned char*)g[i].word; *p; ++p) {
+                if (*p >= 0x80) { han = true; break; }
+            }
+            if (han) ++cjk; else has_ascii = true;
+        }
+        CHECK(has_ascii);   /* 英文候选源确实在 github 上参与 */
+        CHECK(cjk >= 10);   /* 中文模糊补齐名额不再被英文顶掉 */
+    }
+
     TestMixedCandidates(eng);
     ime_close(eng);
     remove("build/test_english_user.txt");

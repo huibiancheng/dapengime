@@ -1231,13 +1231,26 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1→2→3 的
        模糊结果补齐（含单字），超过 64 个候选词就停止加深，排序后取前 64。
        替换/插入/删除都算距离 1：shsng、shng 都能找回 shang。
-       整串本身就是词条（neng→能）时不掺模糊结果，避免"完美命中还乱补"。 */
+       整串本身就是词条（neng→能）时不掺模糊结果，避免"完美命中还乱补"。
+       「不足 10 个」只数中文候选：第 6.5 步的英文候选不占这个名额——
+       混输时十来条英文就能把总数顶过 10，把真正缺的中文编辑距离
+       模糊整个禁掉；下面的补齐上限同理只数中文，否则英文在场时
+       一条都补不进。 */
     /* 整句已经可信（能切出多字词、读起来像正常句子）时，缺的候选由整句/
        词组/缩写去补，不再对整串跑编辑距离 1-3 的全库模糊——正常长句和
        打了一半的拼音就是因为这条 1→3 递进把单键耗时推到 15-40ms。
        只有"整句不可信"的畸形/打错串才补模糊，并且按长度限制最大距离：
        长串整串差 2-3 个字母的模糊命中价值很低，代价却随长度和距离暴涨。 */
-    if (letters && (int)merged.size() < 10 && in.size() >= 4 && !sent_credible) {
+    auto cjk_count = [&merged]() {
+        int n = 0;
+        for (const auto& c : merged) {
+            for (const char* p = c.word; *p; ++p) {
+                if ((unsigned char)*p >= 0x80) { ++n; break; }
+            }
+        }
+        return n;
+    };
+    if (letters && cjk_count() < 10 && in.size() >= 4 && !sent_credible) {
         uint64_t off = 0;
         bool exact_hit = false;
         if (eng->fst.exact(in, &off)) {
@@ -1278,7 +1291,8 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                 picks[0].score >= best_existing - 0.25f;
         if (context_ok) {
             for (const auto& p : picks) {
-                if ((int)merged.size() >= 10) break;
+                /* 同上门槛只数中文；每 push 一条重数一次（push 可能拒收重复/脏数据） */
+                if (cjk_count() >= 10) break;
                 ImeCandidate c{};
                 std::strncpy(c.word, p.w.c_str(), sizeof(c.word) - 1);
                 c.weight = p.wt;

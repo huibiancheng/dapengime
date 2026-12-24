@@ -202,7 +202,7 @@ ime/
 │   ├── test_learn.cpp          # 学词链路测试（带断言）
 │   ├── test_user_trie.cpp      # 用户词库快照/WAL 测试
 │   ├── test_config.cpp         # 配置模块自检
-│   └── test_english.cpp        # 英文词库：合成 fixture + 真实 eng.bin 端到端（83 条断言，含中英混输）
+│   └── test_english.cpp        # 英文词库：合成 fixture + 真实 eng.bin 端到端（85 条断言，含中英混输）
 ├── data/
 │   ├── thuocl/*.csv            # THUOCL 原始词库（11 个分类）
 │   ├── large_pinyin.txt        # 词级拼音表
@@ -1034,7 +1034,7 @@ TSF 外壳已实现：
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
 | Flutter 设置页（五平台工程） | ✅ Windows 已构建出包，随安装程序一起部署 |
-| 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 83 条断言通过（含中英混输）；Windows/macOS/Linux 手动放置 |
+| 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 85 条断言通过（含中英混输）；Windows/macOS/Linux 手动放置 |
 
 ## 后续平台接入
 
