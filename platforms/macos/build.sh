@@ -27,7 +27,7 @@ clang++ -std=c++17 -O2 -fobjc-arc \
     "$ROOT/core/src/ime_t9.cpp" \
     "$ROOT/core/src/ime_session.cpp" \
     "$ROOT/core/src/ime_fst.cpp" \
-    "$ROOT/core/src/ime_emoji.cpp" \
+    "$ROOT/core/src/ime_emoji.cpp" "$ROOT/core/src/ime_english.cpp" \
     "$ROOT/core/src/ime_user_trie.cpp" \
     "$ROOT/core/src/ime_config.cpp" \
     "$ROOT/core/src/ime_tables.cpp" \

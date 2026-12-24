@@ -44,7 +44,7 @@ echo "[build] 编译 ibus-engine-dapeng ($VERSION) ..."
     "$CORE/src/ime_core.cpp" \
     "$CORE/src/ime_t9.cpp" \
     "$CORE/src/ime_session.cpp" \
-    "$CORE/src/ime_emoji.cpp" \
+    "$CORE/src/ime_emoji.cpp" "$CORE/src/ime_english.cpp" \
     "$CORE/src/ime_fst.cpp" \
     "$CORE/src/ime_user_trie.cpp" \
     "$CORE/src/ime_config.cpp" \

@@ -63,6 +63,15 @@ std::string EmojiPathOf(const char* cand_path) {
     return p.substr(0, sep + 1) + "emoji.bin";
 }
 
+/* 英文词库与候选表同目录，固定叫 eng.bin —— 可选文件：缺失时英文候选
+   自动关闭；下载放入后由 ensure_fresh 在查询时发现，无需重启 */
+std::string EngPathOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "eng.bin";
+    return p.substr(0, sep + 1) + "eng.bin";
+}
+
 /* 字级搭配种子与候选表同目录：优先 bigram_seed.bin，缺失时退回 .txt */
 std::string SeedBigramBinPathOf(const char* cand_path) {
     std::string p(cand_path ? cand_path : "");
@@ -176,6 +185,10 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     eng->initial.open(InitialPathOf(cand_path).c_str());
     /* 表情索引同样可选，缺失不影响文字输入 */
     eng->emoji.load(EmojiPathOf(cand_path));
+    /* 英文词库同样可选：缺失时英文候选自动关闭；记录路径后
+       ensure_fresh 会在每次查询时发现新下载好的 eng.bin */
+    eng->english.set_path(EngPathOf(cand_path));
+    eng->english.load(eng->english.path());
     return eng;
 }
 

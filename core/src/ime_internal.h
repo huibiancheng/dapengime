@@ -7,6 +7,7 @@
 
 #include "ime_core.h"
 #include "ime_emoji.h"
+#include "ime_english.h"
 #include "ime_filemap.h"
 #include "ime_fst.h"
 #include "ime_syllables.h"
@@ -568,6 +569,8 @@ struct ImeEngine {
     AbbrevTable abbrev;      /* 简拼索引，缺文件时 valid()=false，功能自动关闭 */
     InitialTable initial;    /* 首字母单字表，声母整句的单字边，缺失时自动跳过 */
     ime::EmojiIndex emoji;   /* 表情索引，缺 emoji.bin 时 query 恒返回 0 */
+    ime::EngIndex english;   /* 英文词库，缺 eng.bin 时英文候选自动关闭；
+                                ensure_fresh 每次查询核对文件，下载后即时生效 */
     ime::UserTrie user;
     std::string user_path;
     std::string user_dat;

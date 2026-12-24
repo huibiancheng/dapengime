@@ -101,6 +101,25 @@
       "description": "输入 : 触发的表情检索"
     },
     {
+      "id": "english",
+      "name": "英文词库",
+      "role": "english",
+      "order": 75,
+      "weight": 1.0,
+      "optional": true,
+      "installed": false,
+      "format": "eng-bin",
+      "files": [
+        "eng.bin"
+      ],
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-eng-1/eng.bin",
+      "size": 408991,
+      "sha256": "567dc3d3a77bc1cc7ace73cf6aeeffc8bf5b76b85ac31d4a60e1591a94ed5857",
+      "word_count": 30119,
+      "license": "SUBTLEX-US 词频数据（研究用途请注明出处）+ 人工整理补充词表",
+      "description": "中英混输的英文候选（30119 词：SUBTLEX-US 口语词频前 3 万 + 科技/品牌补充）。缺 eng.bin 时自动关闭；下载后即时生效，无需重启。构建工具 tools/build_eng.cpp"
+    },
+    {
       "id": "it",
       "name": "信息技术词库",
       "role": "pro",

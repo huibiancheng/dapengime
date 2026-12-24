@@ -1191,6 +1191,20 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         for (int i = 0; i < mx_n; ++i) push(mx[i]);
     }
 
+    /* 6.5) 英文候选源（与词典同目录的 eng.bin）：纯英文输入给英文候选。
+       排在所有中文源之后——中英文同屏时中文优先（中文模式默认）；
+       code / github 这类纯英文输入中文源全部落空，由英文顶上。
+       ensure_fresh 每次查询核对一次文件：新下载好的 eng.bin 即时生效，
+       不用重启输入法；文件被删则立即停用。 */
+    if (letters) {
+        eng->english.ensure_fresh();
+        if (eng->english.ready()) {
+            ImeCandidate eg[12];
+            const int en = eng->english.query(in.c_str(), 12, eg);
+            for (int i = 0; i < en; ++i) push(eg[i]);
+        }
+    }
+
     /* 7) 候选仍不足 10 个、且整串不是词典里的键：用整串编辑距离 1→2→3 的
        模糊结果补齐（含单字），超过 64 个候选词就停止加深，排序后取前 64。
        替换/插入/删除都算距离 1：shsng、shng 都能找回 shang。

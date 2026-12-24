@@ -20,6 +20,7 @@
 | **整句组句** | 切分和选词放进同一个 Viterbi 一起决策，再用 bigram/trigram 做 n-best 重排，一次上屏整句 | `jintianbangnizuodianshenme` → 今天帮你做点什么（1.6 ms） |
 | **声母整句** | 整串只打声母，按词格 + beam 搜索直接解出一句话；全拼正常出词时不会抢占 | `wsm` → 为什么、`jintiantq` → 今天天气、`weishenm` → 为什么 |
 | **表情输入** | 输入 `:` 进入表情检索，拼音/英文关键词匹配，空格上屏；数据来自 CLDR | `:weixiao` → ☺️、`:meigui` → 🌹 |
+| **英文候选（可选词库）** | 下载 `eng.bin`（约 400KB，30119 词）后英文词进候选；不下载时英文输入没有候选，中文输入不受影响；下载后下一次按键自动载入，不用重启 | `code` → code、`github` → github |
 | **声韵双拼（Android）** | 两页显式键盘，不用背字母映射：第一页 3 行声母 + 10 个零声母成字韵母，点声母后第二页只列它能拼的韵母 | `w`→`o` → 我、`zh`→`ang` → 张、点 `ai` → 爱 |
 
 ### 中文排版
@@ -65,7 +66,7 @@
 
 ### 隐私与体积
 
-**完全离线**——代码里没有任何网络模块。词库 mmap 只读加载，用户词频只写本机文件。
+**核心完全离线**——C++ 核心没有任何网络代码。词库 mmap 只读加载，用户词频只写本机文件。唯一的联网点是 Android 设置页的按需下载（语音包、英文词库），只从 GitHub Release 拉词典文件，不上传任何输入内容。
 
 | 项 | 数值 |
 |---|---|
@@ -77,6 +78,7 @@
 | 三元搭配表 | `word_trigram.bin` 3.2 MB，40 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
 | 词频 unigram | `word_unigram.bin` 2.2 MB，28.6 万词（4.83 亿字语料重统，整句解码按 20% 权重折入词典词频） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
+| 英文词库 | `eng.bin` 0.4 MB，30119 个英文词（SUBTLEX-US 字幕词频 Top 3 万 + 人工精选互联网/科技词）；不随安装包分发，从 Release 按需下载 |
 | 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.9 ms / p95 6.6 ms / p99 8.1 ms；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
 
 ## 设计原则
@@ -84,7 +86,7 @@
 1. **一份核心引擎，多个原生宿主**：核心是 C ABI 的静态库，Windows TSF / Linux IBus / Android IME / iOS 键盘扩展各自写薄壳调用。
 2. **静态词典不可变**：`base.fst` 是最小化 DFA（DAWG），随程序发布，运行时 mmap 只读加载。
 3. **用户词频本地可写**：用双数组 Trie（DAT）建本地词库，前缀可遍历、权重可原地改；快照 + WAL 落盘，不靠无限追加日志重放。
-4. **完全离线**：没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限。
+4. **核心完全离线**：C++ 核心没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限；语音包/英文词库的按需下载只在 Android 设置页提供，其他平台把 `eng.bin` 放进词典目录即可。
 
 ## 候选排序
 
@@ -116,6 +118,7 @@ score = log10(词频 + 1)
 | [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) | 词级拼音（含多音词正确读音，如 重庆=chongqing） | 41.3 万条 | MIT |
 | [rime/rime-essay](https://github.com/rime/rime-essay) | 通用高频词 + 权重（繁体，构建时转简体） | 44.3 万条 | 见仓库 |
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) | 单字拼音兜底（8105 简体字表） | 8105 字 | MIT |
+| [subtlex-word-frequencies](https://www.npmjs.com/package/subtlex-word-frequencies)（SUBTLEX-US） | 英文电影字幕词频表（Brysbaer & Davis, 2011），英文候选排序用 | 7.4 万词（取前 3 万） | ISC（npm 包） |
 
 转换后合并去重：**95.0 万条词条，64.4 万个拼音键**。
 
@@ -164,6 +167,7 @@ ime/
 │       ├── ime_user_trie.cpp   # 用户词库：双数组 Trie + 快照/WAL
 │       ├── ime_config.cpp      # 极简 JSON 解析 + 默认值回落
 │       ├── ime_emoji.cpp       # 表情索引：加载 emoji.bin + 关键词匹配
+│       ├── ime_english.cpp     # 英文词库：加载 eng.bin + 前缀查询（可选，文件增删改热重载）
 │       └── ime_core.cpp        # 候选表 + 用户词频合并 + 排序
 ├── tools/
 │   ├── convert_lexicon.py      # 开源词库 -> 统一词典格式
@@ -180,6 +184,7 @@ ime/
 │   ├── fetch_corpus.py         # 从 hf-mirror 流式抓 JSONL 语料（小说/新闻/社区/维基），按字数截断成纯文本
 │   ├── eval_ngram.py           # 在留出语料上评估 bigram/trigram 覆盖率（整体 + 频次分层）
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
+│   ├── build_eng.cpp           # SUBTLEX 词频 + tools/eng_curated.txt 精选词 -> eng.bin（英文词库）
 │   ├── verify_format_v2.py     # 模拟 C++ reader 验证三种查询
 │   ├── check_builders.py       # Python/C++ 双构建器输出逐字节一致性检查（内置 .5 舍入边界用例）
 │   ├── verify_manifest.py      # 校验 data/ 与 manifest.json 逐文件一致（size + sha256）
@@ -196,7 +201,8 @@ ime/
 │   ├── test_core.cpp           # 命令行交互工具（也作引擎冒烟测试跑）
 │   ├── test_learn.cpp          # 学词链路测试（带断言）
 │   ├── test_user_trie.cpp      # 用户词库快照/WAL 测试
-│   └── test_config.cpp         # 配置模块自检
+│   ├── test_config.cpp         # 配置模块自检
+│   └── test_english.cpp        # 英文词库：合成 fixture + 真实 eng.bin 端到端（59 条断言）
 ├── data/
 │   ├── thuocl/*.csv            # THUOCL 原始词库（11 个分类）
 │   ├── large_pinyin.txt        # 词级拼音表
@@ -211,7 +217,8 @@ ime/
 │   ├── bigram_seed.bin         # 字级搭配种子（2.8 MB）
 │   ├── word_bigram.bin         # 语料统计的词级搭配表（4.8 MB，60 万条）
 │   ├── word_trigram.bin        # 语料统计的三元搭配表（3.2 MB，40 万条，n-best 重排用）
-│   └── word_unigram.bin        # 语料统计的词频表（2.2 MB，28.6 万词，整句解码用）
+│   ├── word_unigram.bin        # 语料统计的词频表（2.2 MB，28.6 万词，整句解码用）
+│   └── eng.bin                 # 英文词库（可选，0.4 MB，30119 词；Release 附件 dicts-eng-1）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
     ├── tsf_ime.def             # DLL 导出表
@@ -900,6 +907,25 @@ build/build_dict.exe data/lexicon.txt data/base.fst data/keys.bin data/candidate
 build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 ```
 
+### 英文词库（eng.bin，可选）
+
+英文候选是可选功能：core 自动发现 `candidates.bin` 同目录下的 `eng.bin`
+（启动时加载；运行中新增/删除/改动文件，下一次按键热重载，不用重启）。
+缺文件时英文输入没有候选，其他一切照旧。
+
+```bash
+# 数据源：npm 包 subtlex-word-frequencies（SUBTLEX-US 字幕词频，7.4 万词），放到 data/subtlex-index.json
+# 取词频前 3 万 + 合并 tools/eng_curated.txt（人工精选互联网/科技词约 130 条），
+# 去重、按字母序写 eng.bin（约 400KB，30119 词）
+g++ -std=c++17 -O2 -o build/build_eng.exe tools/build_eng.cpp
+build/build_eng.exe            # 仓库根目录运行，产出 data/eng.bin
+```
+
+分发：Android 设置页从 Release（tag `dicts-eng-1`）下载，带大小 + SHA-256 校验；
+Windows/macOS/Linux 用户把 `eng.bin` 手动放进 `candidates.bin` 同目录。
+重建词库后要同步更新三处：`data/dicts.json`（english 条目）、`EngDict.java`
+（`EXPECT_SIZE`/`EXPECT_SHA256`）、Release 附件。
+
 ### 回归测试
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
@@ -913,6 +939,7 @@ build/test_core.exe  data/base.fst data/keys.bin data/candidates.bin
 | `test_regress` | 上述 412 条回归断言 |
 | `test_config` / `test_user_trie` / `test_learn` | 配置自检、用户词库快照/WAL、学词链路（均带断言） |
 | `test_core` | 交互工具；runner 里以空输入做引擎冒烟（崩溃即失败） |
+| `test_english` | 英文词库：加载/前缀/词频序/pinyin_len/权重/损坏文件/热重载（合成 fixture）+ 真实 `data/eng.bin` 端到端 |
 | `tools/verify_manifest.py` | `data/` 与 `manifest.json` 逐文件核对 size + sha256，确保「测的就是要发的」 |
 | `tools/check_builders.py` | Python/C++ 双构建器输出逐字节比对；内置词库覆盖 .5 舍入边界与 float32 精度用例，`--real data/lexicon.txt` 可对真实词库加测 |
 
@@ -1007,6 +1034,7 @@ TSF 外壳已实现：
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
 | Flutter 设置页（五平台工程） | ✅ Windows 已构建出包，随安装程序一起部署 |
+| 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 59 条断言通过；Windows/macOS/Linux 手动放置 |
 
 ## 后续平台接入
 

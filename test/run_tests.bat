@@ -9,8 +9,9 @@ rem   [4] test_regress    412 regression assertions (needs data\)
 rem   [5] test_config     config module self-check
 rem   [6] test_user_trie  user trie snapshot / WAL   (writes build\test_user_trie.dat)
 rem   [7] test_learn      learn pipeline, with assertions (temp user file)
-rem   [8] test_core       engine smoke test (empty stdin; crash = fail)
-rem   [9] check_builders  Python vs C++ builder byte identity (needs python + g++)
+rem   [8] test_english    English dict index (synthetic fixture, self-contained)
+rem   [9] test_core       engine smoke test (empty stdin; crash = fail)
+rem   [10] check_builders Python vs C++ builder byte identity (needs python + g++)
 rem
 rem Exit code 0 = everything passed, 1 = something failed. Every step runs even
 rem after an earlier one fails, so one invocation reports every breakage.
@@ -40,30 +41,30 @@ set "PY="
 python -c "import sys" >nul 2>nul && set "PY=python"
 if not defined PY ( python3 -c "import sys" >nul 2>nul && set "PY=python3" )
 
-rem --- [1/9] core objects ----------------------------------------------------
+rem --- [1/10] core objects ----------------------------------------------------
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 
-echo [1/9] Compiling core sources ...
+echo [1/10] Compiling core sources ...
 set "OBJS="
-set "CORE=ime_fst ime_core ime_session ime_t9 ime_emoji ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9"
+set "CORE=ime_fst ime_core ime_session ime_t9 ime_emoji ime_english ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9"
 for %%s in (%CORE%) do (
     "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" -c "%ROOT%\core\src\%%s.cpp" -o "%OUT%\obj\%%s.obj"
     if errorlevel 1 exit /b 1
     set "OBJS=!OBJS! "%OUT%\obj\%%s.obj""
 )
 
-rem --- [2/9] test executables ------------------------------------------------
-echo [2/9] Linking test executables ...
-for %%t in (test_regress test_config test_user_trie test_learn test_core) do (
-    "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" -I"%ROOT%\test" "%~dp0%%t.cpp" !OBJS! -o "%OUT%\%%t.exe" -static -lole32 -luser32 -ladvapi32
+rem --- [2/10] test executables ------------------------------------------------
+echo [2/10] Linking test executables ...
+for %%t in (test_regress test_config test_user_trie test_learn test_english test_core) do (
+    "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" -I"%ROOT%\core\src" -I"%ROOT%\test" "%~dp0%%t.cpp" !OBJS! -o "%OUT%\%%t.exe" -static -lole32 -luser32 -ladvapi32
     if errorlevel 1 exit /b 1
 )
 
 rem --- run steps (CWD = repo root: test_user_trie uses relative build\ paths)
 cd /d "%ROOT%"
 
-echo [3/9] Manifest check (data\ vs data\manifest.json) ...
+echo [3/10] Manifest check (data\ vs data\manifest.json) ...
 if defined PY (
     "%PY%" "%ROOT%\tools\verify_manifest.py" "%ROOT%\data"
     if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
@@ -71,31 +72,35 @@ if defined PY (
     echo       [SKIP] no working python - manifest and builder checks skipped
 )
 
-echo [4/9] test_regress (412 regression assertions) ...
+echo [4/10] test_regress (412 regression assertions) ...
 "%OUT%\test_regress.exe" "%ROOT%\data" %*
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 
-echo [5/9] test_config ...
+echo [5/10] test_config ...
 "%OUT%\test_config.exe"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 
-echo [6/9] test_user_trie ...
+echo [6/10] test_user_trie ...
 "%OUT%\test_user_trie.exe"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 
-echo [7/9] test_learn ...
+echo [7/10] test_learn ...
 if exist "%OUT%\test_learn_user.txt" del "%OUT%\test_learn_user.txt"
 "%OUT%\test_learn.exe" "%ROOT%\data\base.fst" "%ROOT%\data\keys.bin" "%ROOT%\data\candidates.bin" "%OUT%\test_learn_user.txt"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 del "%OUT%\test_learn_user.txt" 2>nul
 
-echo [8/9] test_core (smoke) ...
+echo [8/10] test_english ...
+"%OUT%\test_english.exe"
+if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
+
+echo [9/10] test_core (smoke) ...
 if exist "%OUT%\test_core_user.txt" del "%OUT%\test_core_user.txt"
 echo. | "%OUT%\test_core.exe" "%ROOT%\data\base.fst" "%ROOT%\data\keys.bin" "%ROOT%\data\candidates.bin" "%OUT%\test_core_user.txt" >nul
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 del "%OUT%\test_core_user.txt" 2>nul
 
-echo [9/9] check_builders (Python vs C++ builder identity) ...
+echo [10/10] check_builders (Python vs C++ builder identity) ...
 if defined PY (
     "%PY%" "%ROOT%\tools\check_builders.py"
     if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )

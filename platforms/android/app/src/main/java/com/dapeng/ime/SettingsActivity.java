@@ -19,12 +19,16 @@ import java.util.Locale;
 /**
  * 大鹏拼音的设置页：
  *   - 清空用户词库（只删 user.txt / user.dat，不动词典和语音模型）
+ *   - 英文词库管理：eng.bin 按需下载/删除（下载后英文词才进候选）
  *   - 语音包管理：查看是否已装、按需下载、删除（模型不随 APK 分发）
  */
 public class SettingsActivity extends Activity {
 
     private TextView voiceStatus;
     private Button voiceButton;
+
+    private TextView engStatus;
+    private Button engButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -101,6 +105,33 @@ public class SettingsActivity extends Activity {
         layoutHint.setPadding(0, 0, 0, dp(20));
         root.addView(layoutHint, matchWrap());
 
+        /* 英文候选：eng.bin 不随 APK 分发，从 GitHub Release 按需下载。
+           下载完 core 的 ensure_fresh 下一次按键就会发现，不用重启输入法。 */
+        TextView engTitle = new TextView(this);
+        engTitle.setText("英文候选");
+        engTitle.setTextSize(16);
+        engTitle.setGravity(Gravity.CENTER);
+        engTitle.setPadding(0, dp(28), 0, dp(6));
+
+        engStatus = new TextView(this);
+        engStatus.setTextSize(14);
+        engStatus.setGravity(Gravity.CENTER);
+        engStatus.setPadding(0, 0, 0, dp(10));
+
+        engButton = new Button(this);
+        engButton.setOnClickListener(v -> onEngButton());
+
+        TextView engHint = new TextView(this);
+        engHint.setText("英文词库约 400KB，不随安装包分发，需要时从 GitHub 下载\n（直连不通会自动换镜像）；下载后下一次输入英文词就会进候选，\n不下载时英文输入没有候选，中文输入不受影响。");
+        engHint.setTextSize(12);
+        engHint.setGravity(Gravity.CENTER);
+        engHint.setPadding(0, dp(8), 0, 0);
+
+        root.addView(engTitle, matchWrap());
+        root.addView(engStatus, matchWrap());
+        root.addView(engButton, matchWrap());
+        root.addView(engHint, matchWrap());
+
         TextView voiceTitle = new TextView(this);
         voiceTitle.setText("语音输入");
         voiceTitle.setTextSize(16);
@@ -132,6 +163,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        refreshEng();
         refreshVoice();
     }
 
@@ -223,6 +255,75 @@ public class SettingsActivity extends Activity {
             @Override
             public void onError(String message) {
                 refreshVoice();
+                Toast.makeText(SettingsActivity.this,
+                        "下载失败：" + message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // 英文词库
+    // ------------------------------------------------------------------
+
+    private void refreshEng() {
+        if (EngDict.isDownloading()) {
+            engStatus.setText("英文词库：下载中…");
+            engButton.setText("正在下载");
+            engButton.setEnabled(false);
+            return;
+        }
+        engButton.setEnabled(true);
+        if (EngDict.isReady(this)) {
+            engStatus.setText(String.format(Locale.US, "英文词库：已安装（%.0fKB）",
+                    EngDict.file(this).length() / 1024.0));
+            engButton.setText("删除英文词库");
+        } else {
+            engStatus.setText("英文词库：未安装");
+            engButton.setText("下载英文词库（约 400KB）");
+        }
+    }
+
+    private void onEngButton() {
+        if (EngDict.isReady(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("删除英文词库")
+                    .setMessage("删除后英文词不再进候选，中文输入不受影响；\n随时可以在这里重新下载。")
+                    .setPositiveButton("删除", (d, w) -> {
+                        EngDict.remove(this);
+                        Toast.makeText(this, "已删除英文词库", Toast.LENGTH_SHORT).show();
+                        refreshEng();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        downloadEng();
+    }
+
+    private void downloadEng() {
+        engStatus.setText("英文词库：下载中…");
+        engButton.setText("正在下载");
+        engButton.setEnabled(false);
+        EngDict.download(this, new EngDict.Listener() {
+            @Override
+            public void onProgress(long done, long total) {
+                String pct = total > 0
+                        ? String.format(Locale.US, " %d%%", done * 100 / total) : "";
+                engStatus.setText(String.format(Locale.US, "英文词库：下载中%s（%.0fKB）",
+                        pct, done / 1024.0));
+            }
+
+            @Override
+            public void onReady() {
+                refreshEng();
+                Toast.makeText(SettingsActivity.this,
+                        "英文词库已安装，下一次输入英文词就会进候选",
+                        Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(String message) {
+                refreshEng();
                 Toast.makeText(SettingsActivity.this,
                         "下载失败：" + message, Toast.LENGTH_LONG).show();
             }
