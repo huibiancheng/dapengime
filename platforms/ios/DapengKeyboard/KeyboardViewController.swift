@@ -86,7 +86,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
-    private let rowsStack = UIStackView()
+    private let rowsStack = GapCatchStackView()
     private var heightConstraint: NSLayoutConstraint?
 
     // MARK: - 键位表（与 Android KeyboardLayout 一致）
@@ -209,6 +209,7 @@ final class KeyboardViewController: UIInputViewController {
         rowsStack.axis = .vertical
         rowsStack.spacing = 6
         rowsStack.distribution = .fillEqually
+        setupGapCatch(rowsStack)
 
         let root = UIStackView(arrangedSubviews: [bar, rowsStack])
         root.axis = .vertical
@@ -333,10 +334,11 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - 键的构建
 
     private func makeRow(_ specs: [KeySpec]) -> UIStackView {
-        let row = UIStackView()
+        let row = GapCatchStackView()
         row.axis = .horizontal
         row.spacing = 4
         row.distribution = .fill
+        setupGapCatch(row)
         let total = specs.reduce(0) { $0 + $1.weight }
         for spec in specs {
             let key = KeyButton()
@@ -378,6 +380,41 @@ final class KeyboardViewController: UIInputViewController {
             guard let self = self, let button = button else { return }
             self.handle(button.action)
         }, for: .touchUpInside)
+    }
+
+    // MARK: - 空间模型救援（键缝兜底）
+
+    /// 给行容器（rowsStack 与每一行）接上空间模型救援回调：
+    /// 手指在键缝里抬起时，把坐标换算到 rowsStack 坐标系交给 handleGapTouch。
+    private func setupGapCatch(_ stack: GapCatchStackView) {
+        stack.onGapTouchEnd = { [weak self, weak stack] p in
+            guard let self = self, let stack = stack else { return }
+            self.handleGapTouch(stack.convert(p, to: self.rowsStack))
+        }
+    }
+
+    /// 触摸落在键缝里抬起：用高斯空间模型算各键后验概率，
+    /// 置信够就触发该键并给短暂高亮反馈。阈值在 SpatialModel 里定；
+    /// 置信不够就保持沉默（与现状一致，缝隙仍是死区，不会误触）。
+    private func handleGapTouch(_ p: CGPoint) {
+        guard !rowsStack.arrangedSubviews.isEmpty else { return }
+        var targets: [SpatialModel.Target] = []
+        for row in rowsStack.arrangedSubviews {
+            for sub in row.arrangedSubviews {
+                guard let button = sub as? KeyButton else { continue }
+                targets.append(SpatialModel.Target(
+                    frame: row.convert(button.frame, to: rowsStack),
+                    object: button))
+            }
+        }
+        guard let hit = SpatialModel.bestTarget(targets, at: p),
+              let button = hit.object as? KeyButton else { return }
+        /* 短暂高亮，让用户知道是哪个键被“捞”起来了 */
+        button.isHighlighted = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak button] in
+            button?.isHighlighted = false
+        }
+        handle(button.action)
     }
 
     @objc private func handleHint(_ gesture: UILongPressGestureRecognizer) {

@@ -1201,6 +1201,8 @@ public class KeyboardLayout extends LinearLayout {
     private PointerState beginPointer(MotionEvent ev, int index) {
         final float x = rawX(ev, index), y = rawY(ev, index);
         View k = hitTest(x, y, 0);
+        /* 按在键缝/边缘上：空间模型按后验概率兜底，置信不够才放弃 */
+        if (k == null) k = spatialRescue(x, y);
         if (k == null) return null;
         /* 菜单开着时按到键区：先收起菜单，这一下照常上屏。
            点在菜单按钮上时 hitTest 为空（没登记进 keyActions），不会误收。 */
@@ -1254,6 +1256,8 @@ public class KeyboardLayout extends LinearLayout {
         /* 抬手瞬间可能已经滑到相邻键，以抬起位置为准（滑动纠正）；
            但退格不是滑动落点，手指滑到退格上仍按原字母上屏 */
         View k = hitTest(rawX(ev, index), rawY(ev, index), 0);
+        /* 抬在键缝/边缘上：同样交给空间模型兜底；置信不够才按取消处理 */
+        if (k == null) k = spatialRescue(rawX(ev, index), rawY(ev, index));
         if (k != null && !isRepeatKey(k)) {
             st.key = k;
         } else if (k == null) {
@@ -1288,6 +1292,17 @@ public class KeyboardLayout extends LinearLayout {
     private boolean isRepeatKey(View v) {
         KeyAction a = keyActions.get(v);
         return a != null && a.repeat;
+    }
+
+    /**
+     * 空间模型救援：几何命中落空（键缝/边缘/滑出）时，用高斯键目标后验概率
+     * 选出最可能想按的键；置信不够、或最可能的竟是退格，都返回 null
+     * （退格永不救援——宁可漏上屏，不可误删字，与 MOVE 不认退格的语义一致）。
+     */
+    private View spatialRescue(float x, float y) {
+        View k = SpatialModel.bestKey(keyActions, x, y);
+        if (k != null && isRepeatKey(k)) return null;
+        return k;
     }
 
     private void cancelLongPress(PointerState st) {
