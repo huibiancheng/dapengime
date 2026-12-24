@@ -193,7 +193,7 @@ ime/
 │   ├── bench_*.cpp             # 性能基准：模糊、整句、启动、逐键输入（ImeSession）
 │   └── build_dict.py / verify_format.py   # 旧版 v1 工具（保留参考）
  ├── test/
-│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言（415 条）
+│   ├── test_regress.cpp        # 回归测试：把真实踩过的坑固化成断言（423 条）
 │   ├── run_tests.bat           # Windows 一键：编译并跑全部 C++ 测试 + 清单/构建器检查
 │   ├── run_tests.sh            # Linux / macOS 同上（含 Android 侧 Java 用例）
 │   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java，不需要模拟器）
@@ -865,7 +865,7 @@ mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.
 160.8 万条，按共现次数保留前 **60 万条**（4.8 MB）；正条件搭配三元组 215.2 万条，
 保留前 **40 万条**（3.2 MB）。同一遍分词还输出 `word_unigram.bin`（28.6 万词，score =
 log10 出现次数）；运行时按 20% 折入词典词频——语料单字因分词口径比词典高约 1 个
-log10，直接替换会打乱按词典标定的单字惩罚与句尾纠错，折中后 415 条回归全过。
+log10，直接替换会打乱按词典标定的单字惩罚与句尾纠错，折中后 423 条回归全过。
 想换覆盖率/体积可调 `--max-pairs` / `--max-triples`
 （例如 120 万对 + 80 万三元组约 16 MB，留出集 bigram 60.1% / trigram 21.7%）。
 
@@ -930,13 +930,13 @@ Windows/macOS/Linux 用户把 `eng.bin` 手动放进 `candidates.bin` 同目录�
 
 `test/` 下是全部测试。主力是 `test_regress.cpp`——把真实使用中踩过的坑逐条固化成
 断言（单引号切分、拼错纠正、候选层次、排序规则、学词校验、老词库过滤、整句组句、
-声母整句、累积成词、候选脏数据闸门、接口参数契约、数据文件 v3 头校验，共 415 条）。
+声母整句、累积成词、候选脏数据闸门、混拼用户词门槛、接口参数契约、数据文件 v3 头校验，共 423 条）。
 `run_tests.bat` / `run_tests.sh` 编译到 `build/` 后把下面各项依次跑完，收集齐全部
 失败再退出（退出码 0 = 全过）：
 
 | 步骤 | 内容 |
 | --- | --- |
-| `test_regress` | 上述 415 条回归断言 |
+| `test_regress` | 上述 423 条回归断言 |
 | `test_config` / `test_user_trie` / `test_learn` | 配置自检、用户词库快照/WAL、学词链路（均带断言） |
 | `test_core` | 交互工具；runner 里以空输入做引擎冒烟（崩溃即失败） |
 | `test_english` | 英文词库：加载/前缀/词频序/pinyin_len/权重/损坏文件/热重载（合成 fixture）+ 真实 `data/eng.bin` 端到端 |
@@ -1023,7 +1023,7 @@ TSF 外壳已实现：
 | 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
-| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，415 条回归全过 |
+| 磁盘二进制格式 v3 + mmap（兼容旧 v2/v1 读入） | ✅ 格式验证通过，423 条回归全过 |
 | 用户词频覆盖 + 排序 | ✅ 已实现 |
 | C++ 核心引擎编译 | ✅ MinGW 编译通过，与 Python 构建器字节级一致 |
 | Windows TSF 外壳 | ✅ 已实现，COM 冒烟测试通过 |

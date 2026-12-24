@@ -5,7 +5,7 @@ rem
 rem   [1] compile all core sources once into build\obj
 rem   [2] link every test under test\ against those objects
 rem   [3] verify data\ against data\manifest.json   (needs python)
-rem   [4] test_regress    415 regression assertions (needs data\)
+rem   [4] test_regress    423 regression assertions (needs data\)
 rem   [5] test_config     config module self-check
 rem   [6] test_user_trie  user trie snapshot / WAL   (writes build\test_user_trie.dat)
 rem   [7] test_learn      learn pipeline, with assertions (temp user file)
@@ -72,7 +72,7 @@ if defined PY (
     echo       [SKIP] no working python - manifest and builder checks skipped
 )
 
-echo [4/10] test_regress (415 regression assertions) ...
+echo [4/10] test_regress (423 regression assertions) ...
 "%OUT%\test_regress.exe" "%ROOT%\data" %*
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 

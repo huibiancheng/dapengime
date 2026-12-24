@@ -2052,6 +2052,71 @@ static void TestNoiseGate(const std::string& data, const std::string& dir) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 混拼用户词门槛：从纯声母输入学过的词，不能在更长的混拼输入上抢置顶。
+   回归背景：打「kd」选过「看到」后学在 kd 键下，再打「kend」
+   （ken+d 折出的混拼键也是 kd）曾让 看到 顶掉前缀补全的 肯定。 */
+
+static void TestMixUserGate(const std::string& data, const std::string& dir) {
+    Section("混拼用户词门槛（kd 学的看到不抢 kend 的置顶）");
+
+    const std::string ctx = dir + "/mix_user_gate";
+    MAKE_DIR(ctx.c_str());
+    const std::string up = ctx + "/user.txt";
+    std::remove(up.c_str());
+    std::remove((ctx + "/user.dat").c_str());
+
+    Eng eng(data, up);
+    if (!eng.ok()) { Check(false, "打开混拼门槛引擎", ""); return; }
+
+    /* 复现设备路径：kd 选 看到（整句简拼学习），dabsc 选 打包上传 */
+    {
+        ImeSession* s = ime_session_create(eng.e);
+        if (!s) { Check(false, "创建混拼门槛会话", ""); return; }
+        ime_session_insert(s, "kd");
+        ImeCandidate c[64];
+        int n = ime_session_query(s, c, 64);
+        int idx = Find(std::vector<ImeCandidate>(c, c + n), "看到");
+        Check(idx >= 0, "kd 候选里有 看到", "");
+        if (idx >= 0) {
+            ImeSessionResult r;
+            std::memset(&r, 0, sizeof(r));
+            ime_session_select(s, idx, &r);
+            Check(r.sentence_learn == 1, "选 看到 走整句简拼学习", r.text);
+        }
+        ime_session_close(s);
+    }
+    {
+        ImeSession* s = ime_session_create(eng.e);
+        if (!s) { Check(false, "创建混拼门槛会话二", ""); return; }
+        ime_session_insert(s, "dabsc");
+        ImeCandidate c[64];
+        int n = ime_session_query(s, c, 64);
+        int idx = Find(std::vector<ImeCandidate>(c, c + n), "打包上传");
+        Check(idx >= 0, "dabsc 候选里有 打包上传", "");
+        if (idx >= 0) {
+            ImeSessionResult r;
+            std::memset(&r, 0, sizeof(r));
+            ime_session_select(s, idx, &r);
+            Check(std::strcmp(r.text, "打包上传") == 0, "打包上传 上屏", r.text);
+        }
+        ime_session_close(s);
+    }
+
+    /* 核心断言：kend 的词拼音校验（kandao 不以 ken 开头）必须挡住 看到，
+       前缀补全的 肯定 保持第一 */
+    auto v = Unified(eng.e, "kend", 12);
+    Check(!v.empty() && First(v) == "肯定", "kend 首位是 肯定", Dump(v, 6));
+    int ki = Find(v, "看到");
+    Check(ki < 0 || ki >= 5, "看到 不抢 kend 前五位", Dump(v, 8));
+
+    /* 合法置顶不受影响：kd 自己仍出 看到；dabsc 仍出 打包上传 */
+    v = Unified(eng.e, "kd", 12);
+    Check(!v.empty() && First(v) == "看到", "kd 首位仍是 看到", Dump(v, 6));
+    v = Unified(eng.e, "dabsc", 12);
+    Check(!v.empty() && First(v) == "打包上传", "dabsc 首位仍是 打包上传", Dump(v, 6));
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
@@ -2133,6 +2198,7 @@ int main(int argc, char** argv) {
     TestSessionDecision(data, user_dir);
     TestSessionAsyncQuery(data, user_dir);
     TestNoiseGate(data, user_dir);
+    TestMixUserGate(data, user_dir);
 
     {
         const std::string api_user = user_dir + "/user_api.txt";

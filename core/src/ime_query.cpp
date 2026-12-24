@@ -669,23 +669,46 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
     }
     /* 用户词库：混拼同样要能命中用户学过的短语。
        学习时词组按“规范声母键”存（打包上传 存在 dbsc 下），
-       所以除了原串，还要用折出的简拼键去查。 */
+       所以除了原串，还要用折出的简拼键去查。
+       派生键命中还要过和词典路径同一道「词的拼音必须以全拼前缀
+       按完整音节开头」的校验：否则「kd」学过 看到 之后，打
+       「kend」（ken+d，折键也是 kd）会让 看到 抢走置顶，
+       把前缀补全的 肯定 挤下去。原串命中不受此限。 */
     {
-        std::vector<std::string> ukeys;
-        ukeys.push_back(in);
+        struct UKey { std::string key; std::string pre; };   /* pre 空 = 原串 */
+        std::vector<UKey> ukeys;
+        ukeys.push_back(UKey{ in, std::string() });
         for (const auto& cut : cuts) {
-            std::string uk;
+            std::string uk, pre;
             uk.reserve(cut.size() + rest.size());
-            for (const auto& s2 : cut) uk.push_back(s2[0]);
+            for (const auto& s2 : cut) { uk.push_back(s2[0]); pre += s2; }
             uk += rest;
-            ukeys.push_back(std::move(uk));
+            ukeys.push_back(UKey{ std::move(uk), std::move(pre) });
         }
+        /* 词的拼音从简拼索引条目里拿：词不在该键下就没法校验，保守拒绝 */
+        auto word_fits_pre = [&](const std::string& uk, const std::string& word,
+                                 const std::string& pre) {
+            uint64_t off = 0;
+            if (!eng->abbrev.find(uk, &off)) return false;
+            bool ok = false;
+            eng->abbrev.for_each(off, [&](const char* w, uint16_t wl, float,
+                                          const char* py, uint16_t pl) {
+                if (ok) return;
+                if (wl == word.size() &&
+                    std::memcmp(w, word.data(), wl) == 0 &&
+                    has_prefix_syllables(py, pl, pre)) {
+                    ok = true;
+                }
+            });
+            return ok;
+        };
         for (const auto& uk : ukeys) {
             std::vector<ime::UserHit> uh;
-            eng->user.Exact(uk, uh);
+            eng->user.Exact(uk.key, uh);
             for (const auto& h : uh) {
                 /* 学习端存的本来就是声母键（dbsc），用 Query 的完整拼音校验会误杀 */
-                if (!WordFitsPinyinLearn(uk, h.word)) continue;
+                if (!WordFitsPinyinLearn(uk.key, h.word)) continue;
+                if (!uk.pre.empty() && !word_fits_pre(uk.key, h.word, uk.pre)) continue;
                 float w = user_boost(h.count);
                 user_words.insert(h.word);
                 auto it = merged.find(h.word);
