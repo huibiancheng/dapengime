@@ -19,6 +19,7 @@ def syncImeData = tasks.register('syncImeData', Copy) {
         include 'bigram_seed.bin'
         include 'word_bigram.bin'
         include 'word_trigram.bin'
+        include 'word_unigram.bin'
         include 'emoji.bin'
     }
     into imeAssetsDir
