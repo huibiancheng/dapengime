@@ -1298,8 +1298,20 @@ public class KeyboardLayout extends LinearLayout {
      * 空间模型救援：几何命中落空（键缝/边缘/滑出）时，用高斯键目标后验概率
      * 选出最可能想按的键；置信不够、或最可能的竟是退格，都返回 null
      * （退格永不救援——宁可漏上屏，不可误删字，与 MOVE 不认退格的语义一致）。
+     *
+     * 只在键区（keyArea）范围内救援：候选栏/布局菜单/剪贴板条都在键区上方
+     * 且没登记进 keyActions，高斯尾（D_MAX=1.6σ，够到整条 50dp 候选栏）会把
+     * 这些点击吸进最近的键——dispatchTouchEvent 随即吞掉 DOWN，候选词、菜单
+     * 按钮、剪贴板条的点击永远到不了控件手里。滑出键区抬起同样按取消处理，
+     * 与 endPointer「滑出键盘当取消」的语义一致。
      */
     private View spatialRescue(float x, float y) {
+        int[] loc = new int[2];
+        keyArea.getLocationOnScreen(loc);
+        if (x < loc[0] || x > loc[0] + keyArea.getWidth()
+                || y < loc[1] || y > loc[1] + keyArea.getHeight()) {
+            return null;
+        }
         View k = SpatialModel.bestKey(keyActions, x, y);
         if (k != null && isRepeatKey(k)) return null;
         return k;
