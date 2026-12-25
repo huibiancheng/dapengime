@@ -3,7 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'pages/settings_page.dart';
 
 class DapengSettingsApp extends StatelessWidget {
-  const DapengSettingsApp({super.key});
+  const DapengSettingsApp({super.key, this.home = const SettingsPage()});
+
+  /// 首页。桌面端默认跨平台的 SettingsPage；
+  /// 安卓嵌入模式（embedded.dart）传走 MethodChannel 的 AndroidSettingsPage。
+  final Widget home;
 
   static const Color _seed = Color(0xFF2F6FEB);
 
@@ -32,7 +36,7 @@ class DapengSettingsApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),
-      home: const SettingsPage(),
+      home: home,
     );
   }
 }
