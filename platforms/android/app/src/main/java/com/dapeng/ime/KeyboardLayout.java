@@ -681,7 +681,8 @@ public class KeyboardLayout extends LinearLayout {
 
     /**
      * 第二页：顶部「声母 x · 选韵母 + 取消」，下面只列这个声母真正能拼的韵母。
-     * 固定 3 行，列数按韵母数量取 3..9，键宽均匀、页面高度稳定；选完拼成
+     * 固定 3 行，列数按韵母数量取 3..9，键宽均匀；总高与第一页对齐
+     * （24+50×3+58=232dp），两页切换时键盘不跳。选完拼成
      * 「声母+韵母」整串送进会话并切回第一页，方便连续打下一个音节。
      */
     private void buildSyFinalKeys() {
@@ -691,7 +692,7 @@ public class KeyboardLayout extends LinearLayout {
             return;
         }
         String[] finals = SyllableLayout.finalsFor(initial);
-        keyArea.addView(buildSyHeader(initial), rowParams(30));
+        keyArea.addView(buildSyHeader(initial), rowParams(24));
         final int cols = Math.min(9, Math.max(1, (finals.length + 2) / 3));
         final int rows = (finals.length + cols - 1) / cols;
         for (int r = 0; r < rows; ++r) {
@@ -711,7 +712,7 @@ public class KeyboardLayout extends LinearLayout {
                 row.addView(tv, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
             }
             for (int i = to - from; i < cols; ++i) row.addView(makeSpacer(1f));
-            keyArea.addView(row, rowParams(54));
+            keyArea.addView(row, rowParams(50));
         }
         keyArea.addView(buildSyBottomRow(), rowParams());
     }
@@ -756,6 +757,20 @@ public class KeyboardLayout extends LinearLayout {
         buildKeys();
     }
 
+    /**
+     * 双拼退格按上下文分派：声母页上永远是普通退格；韵母页上缓冲里还有
+     * 拼音就先删拼音（与全键盘同语义、可长按连删），缓冲空了才回第一页
+     * 重选声母。状态在按键那一刻读取：删光拼音后 refresh() 的空缓冲分支
+     * 会自动 resetSyllablePending 回第一页，按键不必等重建就跟上状态。
+     */
+    private void onSyBackspace() {
+        if (syInitial != null && composing.isEmpty()) {
+            cancelSyInitial();
+            return;
+        }
+        listener.onBackspace();
+    }
+
     /** 声韵双拼底行：符(1) 123(1) ，(1) 空格(2.5) 。(1) 中/英(1) 退格(1.5) 回车(1) = 10 */
     private LinearLayout buildSyBottomRow() {
         LinearLayout row = new LinearLayout(getContext());
@@ -776,12 +791,9 @@ public class KeyboardLayout extends LinearLayout {
         lang.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         bindKey(lang, listener::onToggleLang, this::showLayoutPicker);
         row.addView(lang);
-        if (syInitial != null) {
-            /* 等韵母时退格 = 退回第一页重选声母，不会删掉已有拼音 */
-            row.addView(makeFuncKey("⌫", 1.5f, this::cancelSyInitial));
-        } else {
-            row.addView(makeRepeatKey("⌫", 1.5f, listener::onBackspace));
-        }
+        /* 退格统一走上下文分派（onSyBackspace）：声母页、缓冲有拼音时删字，
+           只有等韵母且缓冲空了才回第一页重选声母 */
+        row.addView(makeRepeatKey("⌫", 1.5f, this::onSyBackspace));
         row.addView(makeAccentKey("↵", 1f, listener::onEnter));
         return row;
     }

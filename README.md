@@ -728,7 +728,8 @@ g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
 Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页 3×11 是 23 个声母 +
 10 个零声母成字韵母，点声母切到第二页只列该声母可拼韵母，选完把「声母+韵母」整串
 通过 `KeyboardLayout.Listener.onSyllable` 一次 `session.insert` 进会话，再自动回第一页
-连续组句。对照表在纯 Java 类 `SyllableLayout` 里，由 `data/keys.bin` 中至少有一个
+连续组句。韵母页退格按上下文分派：缓冲里有拼音就删拼音，缓冲空了才回第一页重选声母；
+两页总高对齐（232dp），切换时键盘不跳。对照表在纯 Java 类 `SyllableLayout` 里，由 `data/keys.bin` 中至少有一个
 单字候选的 404 个音节反推（没有单字候选的跨音节伪组合不会出现），`SyllableLayoutTest`
 校验 404 总数与代表组合；布局偏好存 `layout_mode`（0/1/2），兼容旧版 `t9_layout`。
 
