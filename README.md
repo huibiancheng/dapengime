@@ -244,11 +244,12 @@ ime/
 │   ├── HostApp/                      # SwiftUI 启用引导 + 试打
 │   └── prepare_data.sh               # 复制词库到扩展资源目录
 │
-└── apps/settings/              # Flutter 设置页（Windows/Linux/macOS/Android/iOS）
-    ├── lib/src/config.dart     # 配置模型（与 ime_config.cpp 逐字段对应）
-    ├── lib/src/config_store.dart  # 路径推导 + JSON 读写
-    ├── lib/src/pages/          # 设置页 UI
-    └── build_windows.bat       # 构建并复制到 release/settings
+├── apps/settings/              # Flutter 设置页（Windows/Linux/macOS/Android/iOS）
+│   ├── lib/src/config.dart     # 配置模型（与 ime_config.cpp 逐字段对应）
+│   ├── lib/src/config_store.dart  # 路径推导 + JSON 读写
+│   ├── lib/src/pages/          # 设置页 UI（桌面 + 安卓嵌入两个页面）
+│   └── build_windows.bat       # 构建并复制到 release/settings
+└── apps/settings_embed/        # 安卓嵌入薄壳（Flutter module，path 依赖复用 apps/settings）
 ```
 
 ## 词典格式：v2 结构压缩，v3 紧凑编码
@@ -1034,6 +1035,7 @@ TSF 外壳已实现：
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
 | Flutter 设置页（五平台工程） | ✅ Windows 已构建出包，随安装程序一起部署 |
+| 安卓设置页（Flutter 嵌入） | 🚧 已从原生 Java 页迁到 Flutter add-to-app：Dart 页面 + Java 通道桥 + gradle AAR 接线完成（Dart 测试 28 个全过），待出包机构建 APK 真机验证 |
 | 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 89 条断言通过（含中英混输）；Windows/macOS/Linux 手动放置 |
 
 ## 后续平台接入

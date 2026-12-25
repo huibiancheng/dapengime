@@ -13,6 +13,24 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // ---- Flutter 设置页模块（add-to-app，AAR 集成）----
+        // 先在 apps/settings_embed 里跑 flutter pub get && flutter build aar，
+        // 产出本地 maven 仓库（build/host/outputs/repo）。
+        def flutterAarRepo = new File(settingsDir, '../../apps/settings_embed/build/host/outputs/repo')
+        if (!flutterAarRepo.exists()) {
+            throw new GradleException(
+                    "找不到 Flutter 模块 AAR 仓库：${flutterAarRepo.absolutePath}\n"
+                    + "请先在 apps/settings_embed 目录运行：flutter pub get && flutter build aar")
+        }
+        maven { url = flutterAarRepo.toURI() }
+        // 模块 AAR 的 POM 依赖引擎构件（libflutter.so、embedding 等），从这里拉。
+        // 设了 FLUTTER_STORAGE_BASE_URL 优先用它（与 flutter 工具一致），其次国内镜像，最后官方。
+        def flutterStorageUrl = System.getenv('FLUTTER_STORAGE_BASE_URL')
+        if (flutterStorageUrl) {
+            maven { url = "$flutterStorageUrl/download.flutter.io" }
+        }
+        maven { url = 'https://storage.flutter-io.cn/download.flutter.io' }
+        maven { url = 'https://storage.googleapis.com/download.flutter.io' }
     }
 }
 
