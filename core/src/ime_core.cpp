@@ -304,20 +304,12 @@ static void EnumerateAbbrevKeys(const std::string& s, size_t pos,
     }
 }
 
-/* 英文候选「只上屏不学词」：用户词库和 bigram 服务的是中文输入，
-   把英文条目学进去，之后打它的拼音会顶着用户权重压掉真候选
-   （bj→兵 同一个坑）。ImeSession 在选词层用负 pinyin_len 拦过一道，
-   但直调 ime_query_unified 的宿主（JNI DoQuery、各平台外壳）不经过
-   session，闸门必须落在学词入口本身。判据与 session 的
-   AllLowerLetters 一致：纯小写 a-z 拒收；android/java、C++
-   这类带符号的 ASCII 词条不拦（session 层同样允许学）。 */
-static bool IsPureLowerEnglish(const std::string& w) {
-    if (w.empty()) return false;
-    for (char c : w) {
-        if (c < 'a' || c > 'z') return false;
-    }
-    return true;
-}
+/* 「只上屏不学词」判据在 ime_internal.h 的 IsPureLowerEnglish（查询
+   源头打负号、学词入口闸门、session 选词层共用）。用户词库和 bigram
+   服务的是中文输入，把英文条目学进去，之后打它的拼音会顶着用户权重
+   压掉真候选（bj→兵 同一个坑）。直调 ime_learn 的宿主不经过
+   session 层，闸门落在学词入口本身：纯小写 a-z 拒收；android/java、
+   C++ 这类带符号的 ASCII 词条不拦。 */
 
 IME_API void ime_learn_abbrev_sentence(ImeEngine* eng, const char* initials,
                                        const char* sentence, float delta) {

@@ -27,6 +27,19 @@ extern std::string g_last_error;
 
 void set_error(const char* msg);
 
+/* 纯小写 a-z 词判定：英文候选「只上屏不学词」的统一判据。
+ * ime_query_unified 源头的负号标记、ime_learn /
+ * ime_learn_abbrev_sentence 的学词入口闸门、ImeSession 选词层
+ * 共用这一个定义。android/java、C++ 这类带符号的 ASCII 词条
+ * 不算英文词（允许学）。 */
+inline bool IsPureLowerEnglish(const std::string& s) {
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (c < 'a' || c > 'z') return false;
+    }
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* 候选表：纯二进制，全部用相对偏移                                     */
 /*                                                                     */

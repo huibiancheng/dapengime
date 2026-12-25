@@ -28,7 +28,8 @@ typedef struct ImeCandidate {
     char  word[64];     /* UTF-8 编码的候选词 */
     float weight;       /* 最终权重（已合并用户词频），越大越靠前 */
     int   is_user;      /* 1 = 用户词频覆盖过 */
-    int   pinyin_len;   /* 选中该词应消耗的拼音字符数（ime_query_phrase 返回） */
+    int   pinyin_len;   /* 选中该词应消耗的拼音字符数；负数 = 只上屏不学词
+                           （纯英文候选、表情、模糊命中等），绝对值仍是消耗字符数 */
 } ImeCandidate;
 
 /* 不透明引擎句柄 */
@@ -119,6 +120,8 @@ IME_API int ime_query_abbrev_sentence(ImeEngine* eng,
 /* 统一候选入口（所有平台外壳都只调这一个，禁止各自拼装）：
  * 依次合并 声母整句 → 整句 → 整词 → 混拼，按词去重，最多 max_results 条。
  * 纯小写字母才尝试整句/声母整句/混拼；其它输入只走整词。
+ * 纯英文候选（纯小写 a-z）的 pinyin_len 为负数：只上屏不学词，
+ * 绝对值仍是选中消耗的字母数；直调宿主无需自行翻号。
  * 优先级写死在核心里，平台差异不会再有。
  */
 IME_API int ime_query_unified(ImeEngine* eng,

@@ -849,7 +849,16 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             if (IsPureAsciiWord(w) && !AsciiCandidateMatches(w, in)) return;
         }
         if (!seen.insert(c.word).second) return;
-        merged.push_back(c);
+        /* 纯英文候选在源头打负号（只上屏不学词）：unified 是各平台
+           外壳的唯一入口，负号在这里打上，ImeSession、JNI DoQuery、
+           直调宿主拿到的都是同一信号，谁也不用再自己翻号。|plen| 仍是
+           选中消耗的字母数（ime_english 按 min(词长, 输入长) 给），
+           与 phrase/T9 的负 plen 惯例一致。 */
+        ImeCandidate mc = c;
+        if (mc.pinyin_len > 0 && IsPureLowerEnglish(mc.word)) {
+            mc.pinyin_len = -mc.pinyin_len;
+        }
+        merged.push_back(mc);
     };
 
     /* 混拼用户词置顶：dbsc→打包上传 这类学过的短语，不能等到第 6 步兜底

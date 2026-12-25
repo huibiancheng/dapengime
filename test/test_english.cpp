@@ -359,15 +359,26 @@ static void TestRealData() {
         int gn = ime_query_unified(eng, "github", 32, g);
         int cjk = 0;
         bool has_ascii = false;
+        bool eng_marked = true;
         for (int i = 0; i < gn; ++i) {
             bool han = false;
+            bool pure_en = true;
             for (const unsigned char* p = (const unsigned char*)g[i].word; *p; ++p) {
                 if (*p >= 0x80) { han = true; break; }
+                if (*p < 'a' || *p > 'z') pure_en = false;
             }
-            if (han) ++cjk; else has_ascii = true;
+            if (han) {
+                ++cjk;
+            } else {
+                has_ascii = true;
+                /* 纯 a-z 词条必须在源头带负 plen（只上屏不学词），
+                   直调宿主据此跳过学词 */
+                if (pure_en && g[i].pinyin_len >= 0) eng_marked = false;
+            }
         }
         CHECK(has_ascii);   /* 英文候选源确实在 github 上参与 */
         CHECK(cjk >= 10);   /* 中文模糊补齐名额不再被英文顶掉 */
+        CHECK(eng_marked);  /* 纯英文候选源头打负号 */
     }
 
     TestMixedCandidates(eng);
