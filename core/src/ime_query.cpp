@@ -1271,9 +1271,35 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = ime_query_correct(eng, input, 5, fx);
         /* 纠正候选只有明显优于原输入整句才排前。否则合法全拼会被相邻键
            误纠正：dongsitong 想打「东四通」，纠正把 tong→yong 变成「东四用」，
-           分数没更高却盖住了原输入整句。 */
+           分数没更高却盖住了原输入整句。
+
+           纠正候选的 weight 有两个来源、尺度不同，直接比会出大事：
+           - 相邻音节/补字母路径：整句解码分（PMI 尺度，约 ±5），与
+             sents 分数同尺度，0.25 门槛即设计本意；
+           - 模糊路径（FuzzyProgressive）：词典原始权重（100*log10(词频)，
+             常见 100~700）。拿它跟整句分（±5）直接比，任何模糊纠正都
+             「恒胜」——干净全拼 aiwanbuwan（爱玩不玩，整句分 -1.7）会被
+             d=1 邻键 你玩不玩（原始权重 102）顶到第一位。
+           原始权重先折算回 log10(词频) 尺度再比；整句分含单字罚/段成本，
+           可信读法和低频词的字频差可以很小，log 尺度上「明显优于」要给
+           4.0 的门槛（按两类实案校准：垃圾整句 -3.4 vs 真纠正 凤凰岭 2.8，
+           差 6.2 该让位；可信单字读法 -1.7 vs 低频纠正 你玩不玩 1.0，
+           差 2.7 不该让位）。折算失败的纠正不会被丢弃——词组阶段的
+           整串纠正（ime_query_phrase）还会把它们排在整句之后给出。 */
         for (int i = 0; i < n; ++i) {
-            if (sents.empty() || fx[i].weight > sents[0].score + 0.25f) {
+            float fx_score = fx[i].weight;
+            float margin = 0.25f;
+            if (fx_score > 20.0f) {   /* >20 必为原始权重量级（PMI 分达不到） */
+                if (fx_score > 100000.0f) {
+                    fx_score = 4.30f + (fx_score - 100000.0f) / 100.0f;
+                } else if (fx_score > 10000.0f) {
+                    fx_score = (fx_score - 10000.0f) / 100.0f;
+                } else {
+                    fx_score /= 100.0f;
+                }
+                margin = 4.0f;
+            }
+            if (sents.empty() || fx_score > sents[0].score + margin) {
                 push(fx[i]);
             }
         }

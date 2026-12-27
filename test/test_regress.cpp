@@ -401,6 +401,25 @@ static void TestCorrect(ImeEngine* e) {
         Check(v.empty(), "sentence fenghangl = 0（半音节不组句）",
               "条数=" + std::to_string(v.size()));
     }
+    {
+        /* 干净全拼的模糊纠正不得抢位：aiwanbuwan 是能整段切出合法音节的
+           输入（爱玩不玩，整句分 -1.7），d=1 邻键词 你玩不玩（原始词典
+           权重 102，折算 log10 词频才 1.0）曾被跨尺度比较恒判「更优」顶到
+           首位。折算后门槛 4.0：精确读法在前，纠正词仍由词组阶段给出。 */
+        auto v = Unified(e, "aiwanbuwan", 12);
+        Check(First(v) == "爱玩不玩", "unified aiwanbuwan 首位=爱玩不玩",
+              "首位=" + First(v));
+        const int i = Find(v, "你玩不玩");
+        Check(i > 0, "unified aiwanbuwan 你玩不玩 不置顶但保留",
+              "位置=" + std::to_string(i));
+    }
+    {
+        /* 真打错照旧让位给纠正：fenghangling 整句分 -3.4，凤凰岭折算词频
+           2.8，差 6.2 > 4.0 门槛，纠正必须仍置顶。 */
+        auto v = Unified(e, "fenghangling", 12);
+        Check(First(v) == "凤凰岭", "unified fenghangling 首位=凤凰岭",
+              "首位=" + First(v));
+    }
 }
 
 /* ------------------------------------------------------------------ */
