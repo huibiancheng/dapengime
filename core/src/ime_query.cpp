@@ -1377,9 +1377,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        放在句尾纠错判定之后：纠错/可信度永远基于重排前的精确整句 PMI
        分数（exact_score 与 PMI 同尺度，混入模型分就会错标度），重排只
        影响整句候选的展示顺序，不动其它候选源，也不动 merged 优先级。
-       重排器缺失（非 Linux 构建/模型文件不在）时静默跳过。 */
+       重排器缺失（非 Linux 构建/模型文件不在）时静默跳过。
+
+       whole_word（整串被词典词吃完）时跳过：置顶候选已定，整句只是次级
+       候选，此时同步跑重排（两次 ONNX 前向）只为次级候选的顺序徒增延迟。
+       次级候选保持 PMI 原序，置顶候选不受影响。 */
 #ifdef DAPENGIME_HAVE_RERANK
-    if (letters) NeuralRerankSentences(eng, sents);
+    if (letters && !whole_word) NeuralRerankSentences(eng, sents);
 #endif
     /* 4) 整句组句 */
     {

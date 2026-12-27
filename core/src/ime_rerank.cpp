@@ -18,6 +18,11 @@
  * 打分分两步（与 score_ort.py 相同）：
  *   1) 上下文预热：空缓存 + 上文节点跑一次，得到 cache（next_*）。
  *   2) 候选打分：把 cache + 候选的 fresh 前缀节点跑一次，取 scores。
+ *
+ * 性能：step1 的 KV 输出按「最终上下文 token 序列」缓存（见 Score() 内
+ * ctx_cache_*），同句连续按键上下文不变时命中、跳过 step1 前向；上下文
+ * 变化（上屏新词/窗口裁剪移动）时 key 不匹配自动重算，分数与逐步重跑
+ * 完全一致（step2 输入逐位相同）。
  */
 
 #include "ime_rerank.h"
@@ -32,6 +37,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -166,6 +172,18 @@ void Utf8Decode(const std::string& s, std::vector<uint32_t>* out) {
     }
 }
 
+/* 把 ORT float 张量的数据拷进成员缓冲并记录形状（供下次缓存命中重建输入）。
+   step2 会 move 消费 step1 的输出张量，想跨调用复用必须先落一份拷贝。 */
+void CopyFloatTensor(const Ort::Value& v, std::vector<float>* buf,
+                     std::vector<int64_t>* shape) {
+    const auto* p = v.GetTensorData<float>();
+    const size_t n = v.GetTensorTypeAndShapeInfo().GetElementCount();
+    buf->assign(p, p + n);
+    shape->clear();
+    for (auto d : v.GetTensorTypeAndShapeInfo().GetShape())
+        shape->push_back(d);
+}
+
 /* ------------------------------------------------------------------ */
 /* 重排器                                                               */
 /* ------------------------------------------------------------------ */
@@ -291,7 +309,32 @@ public:
         for (uint32_t cp : text) context.push_back(EncodeCp(cp));
         const int64_t n_context = static_cast<int64_t>(context.size());
 
+        std::lock_guard<std::mutex> lock(mtx_);
         try {
+            const char* in_names[10] = {"cache_k", "cache_v", "cache_h", "cache_z",
+                                        "nodes", "positions", "visible", "candidates",
+                                        "steps", "lengths"};
+            const char* const* in_ptrs = in_names;
+            Ort::RunOptions run_opts;   /* step1/step2 共用 */
+
+            std::vector<Ort::Value> cache;
+            if (ctx_cache_valid_ && ctx_cache_key_ == context) {
+                /* ---- 缓存命中：上下文与上次预热完全相同（同句连续按键），
+                   跳过 step1 前向，直接用缓存的 KV 进 step2 ---- */
+                cache.reserve(4);
+                cache.emplace_back(Ort::Value::CreateTensor<float>(
+                    mem_, ctx_k_.data(), ctx_k_.size(),
+                    ctx_k_shape_.data(), ctx_k_shape_.size()));
+                cache.emplace_back(Ort::Value::CreateTensor<float>(
+                    mem_, ctx_v_.data(), ctx_v_.size(),
+                    ctx_v_shape_.data(), ctx_v_shape_.size()));
+                cache.emplace_back(Ort::Value::CreateTensor<float>(
+                    mem_, ctx_h_.data(), ctx_h_.size(),
+                    ctx_h_shape_.data(), ctx_h_shape_.size()));
+                cache.emplace_back(Ort::Value::CreateTensor<float>(
+                    mem_, ctx_z_.data(), ctx_z_.size(),
+                    ctx_z_shape_.data(), ctx_z_shape_.size()));
+            } else {
             /* ---- 第 1 步：空缓存 + 上文预热 ---- */
             std::vector<int64_t> nodes_c(context.begin(), context.end());
             std::vector<int64_t> pos_c(static_cast<size_t>(n_context));
@@ -343,10 +386,6 @@ public:
             Ort::Value v_len = Ort::Value::CreateTensor<int64_t>(
                 mem_, len_c.data(), len_c.size(), shp_1.data(), 1);
 
-            const char* in_names[10] = {"cache_k", "cache_v", "cache_h", "cache_z",
-                                        "nodes", "positions", "visible", "candidates",
-                                        "steps", "lengths"};
-            const char* const* in_ptrs = in_names;
             std::vector<Ort::Value> ctx_inputs;
             ctx_inputs.reserve(10);
             ctx_inputs.push_back(std::move(ck));
@@ -361,9 +400,18 @@ public:
             ctx_inputs.push_back(std::move(v_len));
 
             const char* out_names_cache[4] = {"next_k", "next_v", "next_h", "next_z"};
-            Ort::RunOptions run_opts;
-            std::vector<Ort::Value> cache = session_->Run(
+            cache = session_->Run(
                 run_opts, in_ptrs, ctx_inputs.data(), 10, out_names_cache, 4);
+
+            /* 存下 step1 输出：step2 马上 move 消费原张量，先拷进成员缓冲
+               供下次同上下文命中；上下文一变 key 不匹配，自动重算。 */
+            CopyFloatTensor(cache[0], &ctx_k_, &ctx_k_shape_);
+            CopyFloatTensor(cache[1], &ctx_v_, &ctx_v_shape_);
+            CopyFloatTensor(cache[2], &ctx_h_, &ctx_h_shape_);
+            CopyFloatTensor(cache[3], &ctx_z_, &ctx_z_shape_);
+            ctx_cache_key_ = context;
+            ctx_cache_valid_ = true;
+            }   /* end 缓存未命中分支 */
 
             /* ---- 第 2 步：候选 fresh 前缀 + 打分（step_inputs） ---- */
             std::map<std::vector<int64_t>, int64_t> prefix_index;
@@ -496,6 +544,20 @@ private:
     int64_t heads_ = 4;
     int64_t head_dim_ = 64;
     int64_t width_ = 256;
+
+    /* ---- 第 1 步上下文预热的 KV 缓存 ----
+       同一句话连续按键时 recent_words 不变，RerankContextOf 给出完全相同的
+       上下文；旧实现每次 Score() 都用空缓存重跑 step1，每键白付一次上下文
+       前向（长句实测每键 5-15ms）。这里按「最终上下文 token 序列」（含 bos
+       与裁剪后的窗口）缓存 step1 的 next_k/v/h/z：命中直接进 step2；上下文
+       变化（上屏新词 / 候选变长导致窗口裁剪移动）时 key 不匹配自然重算。
+       单条目即可——同一次查询内上下文不变，跨查询几乎必变。
+       容量约 1MB（65 节点 × 6 层 × 4 头 × 64 维 × 4B × k/v 两份）。 */
+    bool ctx_cache_valid_ = false;
+    std::vector<int64_t> ctx_cache_key_;   /* = step1 的 nodes 输入 */
+    std::vector<float> ctx_k_, ctx_v_, ctx_h_, ctx_z_;
+    std::vector<int64_t> ctx_k_shape_, ctx_v_shape_, ctx_h_shape_, ctx_z_shape_;
+    std::mutex mtx_;   /* Score 串行化：缓存读写必须原子 */
 };
 
 }  // namespace
