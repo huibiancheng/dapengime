@@ -1,3 +1,22 @@
+# 大鹏输入法 v0.1.25
+
+纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。
+
+## 本次发布内容
+
+- **端侧神经重排**：整句候选由本地 8M 字级因果 LM（msime/pinyin-ime-keystroke-reranker-8M，ONNX，Apache-2.0）重排，带置信度门控（模型 top1-top2 分差 < 0.3 时保持词典原序，保护专名/高频词）。Linux deb 与 Android APK 均内置模型；`DAPENGIME_RERANK=0` 可临时关闭。aishell 800 例：PMI 74.1% → 纯模型 93.3%，门控 0.3 = 86.9%（13 个破坏只剩 1）。
+- **用户词权重渐进加分 + 时间衰减**：旧「选过 2 次→100000 钉死」改为三档渐进（1 次中频 / 2 次起渐进置顶 / 被改选降级）+ 半衰期 60 天的时间衰减——学过的词不再永久钉死，久不用自然淡出。
+- **移除语音输入**：长按空格说话功能效果不佳，已从 Android 端整体移除（代码、sherpa 依赖、设置页、文档全部清理），APK 体积随之减小。
+- **Windows 发布包**：修复漏打 `emoji.bin` 的问题。
+
+## 发布内容
+
+- Linux：IBus 引擎 + 桌面设置程序，`dapeng-ime_0.1.25_amd64.deb`（amd64）
+- Android：`DapengIME-0.1.25.apk`（arm64-v8a，versionCode 49）
+- 校验和：`SHA256SUMS`
+- 词库数据：[dicts-v0.1.21](https://github.com/huibiancheng/dapengime/releases/tag/dicts-v0.1.21) 的 `dapeng-dict-v0.1.21.zip`（与 0.1.23 相同）
+
+
 # 大鹏输入法 v0.1.23
 
 纯本地、无云端的中文拼音输入法：95 万词条 / 64.4 万拼音键，全拼、简拼、混拼、多音字、整句组句、模糊容错、表情输入，BSD-3-Clause 开源。

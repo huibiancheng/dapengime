@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 
 /// 安卓宿主桥：IME 的 SettingsActivity 用 add-to-app 方式加载 Flutter 设置页，
-/// 原生能力（键盘布局、词库/语音包下载、清空词库）全部经 MethodChannel 代理，
+/// 原生能力（键盘布局、词库下载、清空词库）全部经 MethodChannel 代理，
 /// 下载进度经 EventChannel 推回来。
 ///
 /// 通道名与方法名和 Java 侧 SettingsActivity 一一对应，改这里必须同步改那边。
@@ -29,8 +29,6 @@ class AndroidNativeBridge {
 
   Future<DownloadableStatus> getEngStatus() => _status('getEngStatus');
 
-  Future<DownloadableStatus> getVoiceStatus() => _status('getVoiceStatus');
-
   Future<DownloadableStatus> _status(String method) async {
     final Map<Object?, Object?>? raw =
         await _methods.invokeMethod<Map<Object?, Object?>>(method);
@@ -46,11 +44,6 @@ class AndroidNativeBridge {
 
   Future<void> removeEng() => _methods.invokeMethod<void>('removeEng');
 
-  Future<void> downloadVoice() =>
-      _methods.invokeMethod<void>('downloadVoice');
-
-  Future<void> removeVoice() => _methods.invokeMethod<void>('removeVoice');
-
   Future<void> clearUserDict() =>
       _methods.invokeMethod<void>('clearUserDict');
 
@@ -58,12 +51,12 @@ class AndroidNativeBridge {
   Future<String?> getSandboxDir() =>
       _methods.invokeMethod<String>('getSandboxDir');
 
-  /// 下载进度事件流；宿主在 eng/voice 下载期间推送。
+  /// 下载进度事件流；宿主在 eng 下载期间推送。
   Stream<ResourceEvent> events() =>
       _events.receiveBroadcastStream().map(ResourceEvent.parse);
 }
 
-/// 一个可按需下载的资源（英文词库 / 语音包）的宿主侧状态。
+/// 一个可按需下载的资源（英文词库）的宿主侧状态。
 class DownloadableStatus {
   const DownloadableStatus({
     required this.installed,
@@ -89,7 +82,7 @@ class ResourceEvent {
     this.message,
   });
 
-  /// 'eng' 或 'voice'。
+  /// 'eng'。
   final String kind;
   final String phase;
   final int done;
@@ -97,8 +90,6 @@ class ResourceEvent {
   final String? message;
 
   bool get isEng => kind == 'eng';
-
-  bool get isVoice => kind == 'voice';
 
   /// 平台通道过来的事件按 `Map<Object?, Object?>` 解析，字段缺失时给安全默认值。
   static ResourceEvent parse(Object? raw) {

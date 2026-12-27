@@ -48,9 +48,6 @@ public class KeyboardLayout extends LinearLayout {
          * 外壳负责持久化并重建键位——键盘自己不写偏好，免得两处状态打架。
          */
         void onLayoutPicked(int layoutMode);
-        /** 长按空格：开始语音输入（松手时回调 onSpaceLongEnd） */
-        void onSpaceLongStart();
-        void onSpaceLongEnd();
     }
 
     private static final String[] ROW1 = {
@@ -615,13 +612,10 @@ public class KeyboardLayout extends LinearLayout {
         row.addView(makeFuncKey("123", 1f, () -> showPage(PAGE_NUMBERS)));
         String[] punct = chinese ? PUNCT_BOTTOM_CN : PUNCT_BOTTOM_EN;
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
-        /* 空格：点击上屏空格，长按说话（键帽右侧带麦克风图标） */
+        /* 空格：点击上屏空格 */
         TextView space = newKeyView("空格");
         space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 3f));
-        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
-        space.setCompoundDrawablePadding(px(6));
-        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
-                listener::onSpaceLongEnd);
+        bindKey(space, listener::onSpace, null);
         row.addView(space);
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
         TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
@@ -781,10 +775,7 @@ public class KeyboardLayout extends LinearLayout {
         row.addView(makeKey(punct[0], 1f, () -> listener.onPunct(punct[0])));
         TextView space = newKeyView("空格");
         space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 2.5f));
-        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
-        space.setCompoundDrawablePadding(px(6));
-        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
-                listener::onSpaceLongEnd);
+        bindKey(space, listener::onSpace, null);
         row.addView(space);
         row.addView(makeKey(punct[1], 1f, () -> listener.onPunct(punct[1])));
         TextView lang = makeFuncKey("中/英", 1f, listener::onToggleLang);
@@ -962,10 +953,7 @@ public class KeyboardLayout extends LinearLayout {
 
         TextView space = newKeyView("空格");
         space.setLayoutParams(new LayoutParams(0, LayoutParams.MATCH_PARENT, 3f));
-        space.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_mic, 0);
-        space.setCompoundDrawablePadding(px(6));
-        bindKey(space, listener::onSpace, listener::onSpaceLongStart,
-                listener::onSpaceLongEnd);
+        bindKey(space, listener::onSpace, null);
         row.addView(space);
 
         row.addView(makeRepeatKey("⌫", 1.2f, listener::onBackspace));
@@ -1122,7 +1110,7 @@ public class KeyboardLayout extends LinearLayout {
 
     /**
      * 键盘级触摸分发：按下/滑动按最近键高亮，抬起按抬起位置所在的键上屏。
-     * 长按（字母标点、空格语音）与长按释放保持原有语义；
+     * 长按（字母标点）与长按释放保持原有语义；
      * 退格、候选等未登记的视图仍走默认分发。
      *
      * 快速输入时多根手指可能重叠：DOWN 之后的第二根手指是

@@ -39,7 +39,7 @@ public final class EngDict {
     public static final String URL =
             "https://github.com/huibiancheng/dapengime/releases/download/dicts-eng-1/eng.bin";
 
-    /** 直连不通时依次尝试的镜像（与 VoicePack 同一组） */
+    /** 直连不通时依次尝试的镜像 */
     private static final String[] MIRROR_PREFIXES = {
             "https://gh-proxy.com/",
             "https://ghfast.top/",
@@ -157,7 +157,7 @@ public final class EngDict {
     }
 
     // ------------------------------------------------------------------
-    // 下载（与 VoicePack 同一套流程：直连 → 镜像、进度回调、完整性检查）
+    // 下载（直连 → 镜像、进度回调、完整性检查）
     // ------------------------------------------------------------------
 
     private static void fetch(File out, Listener listener, Handler main)

@@ -66,7 +66,7 @@
 
 ### 隐私与体积
 
-**核心完全离线**——C++ 核心没有任何网络代码。词库 mmap 只读加载，用户词频只写本机文件。唯一的联网点是 Android 设置页的按需下载（语音包、英文词库），只从 GitHub Release 拉词典文件，不上传任何输入内容。
+**核心完全离线**——C++ 核心没有任何网络代码。词库 mmap 只读加载，用户词频只写本机文件。唯一的联网点是 Android 设置页的按需下载（英文词库），只从 GitHub Release 拉词典文件，不上传任何输入内容。
 
 | 项 | 数值 |
 |---|---|
@@ -86,7 +86,7 @@
 1. **一份核心引擎，多个原生宿主**：核心是 C ABI 的静态库，Windows TSF / Linux IBus / Android IME / iOS 键盘扩展各自写薄壳调用。
 2. **静态词典不可变**：`base.fst` 是最小化 DFA（DAWG），随程序发布，运行时 mmap 只读加载。
 3. **用户词频本地可写**：用双数组 Trie（DAT）建本地词库，前缀可遍历、权重可原地改；快照 + WAL 落盘，不靠无限追加日志重放。
-4. **核心完全离线**：C++ 核心没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限；语音包/英文词库的按需下载只在 Android 设置页提供，其他平台把 `eng.bin` 放进词典目录即可。
+4. **核心完全离线**：C++ 核心没有任何网络模块。iOS 键盘扩展因此不需要申请"完全访问"权限；英文词库的按需下载只在 Android 设置页提供，其他平台把 `eng.bin` 放进词典目录即可。
 
 ## 候选排序
 
@@ -197,7 +197,7 @@ ime/
 │   ├── run_tests.bat           # Windows 一键：编译并跑全部 C++ 测试 + 清单/构建器检查
 │   ├── run_tests.sh            # Linux / macOS 同上（含 Android 侧 Java 用例）
 │   ├── run_android_tests.sh    # Android 侧纯 Java 逻辑测试（javac + java，不需要模拟器）
-│   ├── android/                # 平台侧用例：回退键行为 + 语音包解压
+│   ├── android/                # 平台侧用例：回退键行为 + 双拼键位表
 │   ├── test_core.cpp           # 命令行交互工具（也作引擎冒烟测试跑）
 │   ├── test_learn.cpp          # 学词链路测试（带断言）
 │   ├── test_user_trie.cpp      # 用户词库快照/WAL 测试
@@ -959,8 +959,7 @@ Android 侧三个 Java 用例。
 Android 侧的按键行为放在 `BackspacePlanner`（纯 Java，不引用 Android 类型）里决策，
 由 `test/android/BackspacePlannerTest.java` 守住——比如「整串拼音选完、中文已上屏
 后再按回退键，必须只是删一个字，不能把中文变回拼音」；`SyllableLayoutTest.java`
-守住声韵双拼的 23 声母 + 10 零声母韵母、394 个声母韵母音节与 ü 映射；
-`VoicePackTest.java` 守住语音包解压 / manifest 校验 / zip-slip 防护。
+守住声韵双拼的 23 声母 + 10 零声母韵母、394 个声母韵母音节与 ü 映射。
 
 失败会打印该条的实际候选列表（`词(消耗拼音数)`）并以退出码 1 结束，适合挂到提交前。
 用户词库写到临时目录（Windows `%TEMP%\dapeng_test_regress`），不碰真实词库。

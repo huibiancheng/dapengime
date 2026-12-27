@@ -20,8 +20,8 @@ import io.flutter.plugin.common.MethodChannel;
  * UI 在 apps/settings_embed（Flutter module 薄壳），Dart 代码与桌面端共用
  * apps/settings 那一份；这个类只负责两件事：
  *   1. 拉起 Flutter 引擎，把设置页画出来；
- *   2. 当原生能力的桥：键盘布局、英文词库/语音包的下载与删除、清空用户词库、
- *      沙盒目录，全部转发给 EngDict / VoicePack / SharedPreferences 这些既有
+ *   2. 当原生能力的桥：键盘布局、英文词库的下载与删除、清空用户词库、
+ *      沙盒目录，全部转发给 EngDict / SharedPreferences 这些既有
  *      Java API；下载进度经 EventChannel 推回 Dart 侧。
  *
  * 通道协议与 apps/settings/lib/src/android_channel.dart 的 AndroidNativeBridge
@@ -31,16 +31,14 @@ import io.flutter.plugin.common.MethodChannel;
  *     getLayoutMode()            -> int（0=26键 1=九宫格 2=声韵双拼）
  *     setLayoutMode(int mode)
  *     getEngStatus()             -> {installed: bool, bytes: long, downloading: bool}
- *     getVoiceStatus()           -> 同上
  *     downloadEng() / removeEng()
- *     downloadVoice() / removeVoice()
  *     clearUserDict()
  *     getSandboxDir()            -> String（getFilesDir 绝对路径）
  *
  *   EventChannel 'dapeng_settings/events'
- *     {kind: 'eng'|'voice', phase: 'progress'|'ready'|'error',
+ *     {kind: 'eng', phase: 'progress'|'ready'|'error',
  *      done: long, total: long, message: String?}
- *     total 未知时推 0（EngDict/VoicePack 用 -1 表示未知）。
+ *     total 未知时推 0（EngDict 用 -1 表示未知）。
  */
 public class SettingsActivity extends FlutterFragmentActivity {
 
@@ -115,16 +113,6 @@ public class SettingsActivity extends FlutterFragmentActivity {
                 return;
             }
 
-            case "getVoiceStatus": {
-                Map<String, Object> m = new HashMap<>();
-                boolean ready = VoicePack.isReady(this);
-                m.put("installed", ready);
-                m.put("bytes", ready ? VoicePack.installedBytes(this) : 0L);
-                m.put("downloading", VoicePack.isDownloading());
-                result.success(m);
-                return;
-            }
-
             case "downloadEng":
                 EngDict.download(this, new EngDict.Listener() {
                     @Override
@@ -147,31 +135,6 @@ public class SettingsActivity extends FlutterFragmentActivity {
 
             case "removeEng":
                 EngDict.remove(this);
-                result.success(null);
-                return;
-
-            case "downloadVoice":
-                VoicePack.download(this, new VoicePack.Listener() {
-                    @Override
-                    public void onProgress(long done, long total) {
-                        emit("voice", "progress", done, total, null);
-                    }
-
-                    @Override
-                    public void onReady() {
-                        emit("voice", "ready", 0, 0, null);
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        emit("voice", "error", 0, 0, message);
-                    }
-                });
-                result.success(null);
-                return;
-
-            case "removeVoice":
-                VoicePack.remove(this);
                 result.success(null);
                 return;
 
@@ -218,7 +181,7 @@ public class SettingsActivity extends FlutterFragmentActivity {
     }
 
     /**
-     * 把下载事件推给 Dart 侧。EngDict/VoicePack 的回调本来就在主线程；
+     * 把下载事件推给 Dart 侧。EngDict 的回调本来就在主线程；
      * 页面已销毁或引擎已断开时 sink 失效，宁可丢事件也不能让下载线程崩进程
      * ——Dart 侧回到前台会重拉状态，丢几条进度无所谓。
      */
@@ -229,7 +192,7 @@ public class SettingsActivity extends FlutterFragmentActivity {
         event.put("kind", kind);
         event.put("phase", phase);
         event.put("done", done);
-        // total 未知时 EngDict/VoicePack 传 -1，Dart 侧把 <=0 当未知
+        // total 未知时 EngDict 传 -1，Dart 侧把 <=0 当未知
         event.put("total", total > 0 ? total : 0);
         if (message != null) event.put("message", message);
         try {

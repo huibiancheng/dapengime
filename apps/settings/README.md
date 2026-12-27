@@ -82,7 +82,7 @@ platforms/android（宿主：SettingsActivity = FlutterFragmentActivity + 通道
   `lib/src/android_channel.dart`（通道协议）、
   `lib/src/pages/android_settings_page.dart`（安卓设置页）。
 - 安卓页没有 config.json 那些项（安卓 IME 不读它），只有：键盘布局、
-  英文词库 / 语音包下载与删除、清空用户词库；原生能力全部由宿主
+  英文词库下载与删除、清空用户词库；原生能力全部由宿主
   Java 侧经 MethodChannel/EventChannel 桥接，下载进度走事件流。
 - 模块壳刻意不带任何原生插件，宿主侧保持零插件。
 

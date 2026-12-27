@@ -20,6 +20,13 @@ public final class ImeEngine implements AutoCloseable {
     public static final int QUERY_UNIFIED = 6; // 统一入口（核心决定合并顺序）
 
     static {
+        // 神经重排的 onnxruntime 运行库先加载（显式加载确保 DT_NEEDED 解析顺序）。
+        // 未编重排的构建不依赖它，加载失败可安全忽略；若构建依赖它而库缺失，
+        // 下面 loadLibrary("dapengime") 会以 UnsatisfiedLinkError 明确报出。
+        try {
+            System.loadLibrary("onnxruntime");
+        } catch (UnsatisfiedLinkError ignored) {
+        }
         System.loadLibrary("dapengime");
     }
 

@@ -1,6 +1,5 @@
 package com.dapeng.ime;
 
-import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -50,10 +49,16 @@ public class DapengImeService extends InputMethodService
             "bigram_seed.bin", "word_bigram.bin", "word_trigram.bin",
             "word_unigram.bin"
     };
+    /* 端侧神经重排模型（可选）：解压到 <ime>/reranker/，引擎按 <词库目录>/reranker
+       派生加载；模型或 onnxruntime 缺失时整句重排自动关闭（引擎优雅降级）。 */
+    private static final String[] RERANKER_ASSETS = {
+            "reranker/lm_step.ort", "reranker/model.json", "reranker/vocab.json"
+    };
     /* 词典副本的版本标记。改这里 = 下次启动把 assets 重新解压一遍。
        升级到 .v4：早期版本可能留下被截断/写了一半的词典副本，读错位会产出
-       「0js」这种拉丁垃圾抢在候选第一位——重新拷一份干净的。 */
-    private static final String ASSET_VERSION = ".v7";
+       「0js」这种拉丁垃圾抢在候选第一位——重新拷一份干净的。
+       升级到 .v8：新增 reranker/ 子目录（神经重排模型），强制重解压。 */
+    private static final String ASSET_VERSION = ".v8";
     /* 无词候选时要逐字铺开同音字，16 条会截断后面的单字；候选栏可横向滚动 */
     private static final int CANDIDATE_LIMIT = 64;
 
@@ -65,26 +70,6 @@ public class DapengImeService extends InputMethodService
     /** 当前服务实例，供设置页触发「清空词库后重建引擎」 */
     private static volatile DapengImeService sInstance;
 
-    private VoiceInput voice;
-    /** 正在按住空格说话 */
-    private boolean voiceListening = false;
-    /** 每次语音输入一个会话号，防止切换输入框后旧回调把文字上到新地方 */
-    private int voiceSession = 0;
-    /** 最近一次实时识别结果：最终回调丢失/为空时用它兜底上屏 */
-    private String lastVoicePartial = "";
-    /** 本次语音是否已经上过屏，避免最终回调和看门狗重复提交 */
-    private boolean voiceFinalCommitted = false;
-    /** 是否已把实时识别结果写进输入框（composing 态），松手时定型 */
-    private boolean voiceStreaming = false;
-    /** 流式上屏节流：最快 100ms 刷新一次，避免长句反复重排输入框 */
-    private long lastVoiceStreamMs = 0;
-    /** 松手后 1.5s 仍没等到最终回调，就用最后一次 partial 上屏 */
-    private final Runnable voiceWatchdog = () -> {
-        if (!voiceListening || voiceFinalCommitted) return;
-        voiceFinalCommitted = true;
-        Log.w("DapengVoice", "final 超时，用 partial 兜底上屏");
-        finishVoice(lastVoicePartial);
-    };
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     /* 候选查询专用后台线程：串行查询，主线程只更新 preedit 与显示 */
@@ -153,8 +138,6 @@ public class DapengImeService extends InputMethodService
         queryThread = qt;
         queryHandler = new Handler(qt.getLooper());
         new Thread(this::initEngine, "ime-init").start();
-        voice = new VoiceInput(this);
-        /* 语音模型改为首次长按时才加载：避免模型初始化异常时连累键盘弹出 */
     }
 
     @Override
@@ -190,7 +173,6 @@ public class DapengImeService extends InputMethodService
     public void onFinishInput() {
         super.onFinishInput();
         if (keyboard != null) keyboard.cancelTouches();
-        cancelVoice();
         cancelPendingQuery();
         buffer.setLength(0);
         composingCursor = 0;
@@ -297,13 +279,11 @@ public class DapengImeService extends InputMethodService
     public void onDestroy() {
         destroyed = true;
         sInstance = null;
-        cancelVoice();
         cancelPendingQuery();
         HandlerThread qt = queryThread;
         queryThread = null;
         queryHandler = null;
         if (qt != null) qt.quit();
-        if (voice != null) voice.release();
         ImeEngine e = engine;
         engine = null;
         if (session != null) { session.close(); session = null; }
@@ -322,7 +302,6 @@ public class DapengImeService extends InputMethodService
 
     /** 关掉旧引擎并重建。词库文件已被设置页删除，重建后就是空词库。 */
     private void reloadEngine() {
-        cancelVoice();
         cancelPendingQuery();   /* 旧引擎上的在途查询作废，结果不能再回填 */
         ImeEngine e = engine;
         engine = null;
@@ -381,6 +360,13 @@ public class DapengImeService extends InputMethodService
                 // 老数据包里可能没有，运行时自动回退
             }
         }
+        for (String name : RERANKER_ASSETS) {
+            try {
+                copyAsset(context, name, dir);
+            } catch (FileNotFoundException ignored) {
+                // 模型可能未打进包（旧 APK / 未启重排的构建），运行时整句重排自动关闭
+            }
+        }
         if (!marker.createNewFile()) {
             throw new IOException("无法写入标记: " + marker);
         }
@@ -390,6 +376,10 @@ public class DapengImeService extends InputMethodService
     private static void copyAsset(Context context, String name, File dir)
             throws IOException {
         File dst = new File(dir, name);
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("无法创建目录: " + parent);
+        }
         File tmp = new File(dir, name + ".tmp");
         byte[] buf = new byte[1 << 20];
         try (InputStream in = context.getAssets().open(name);
@@ -586,211 +576,6 @@ public class DapengImeService extends InputMethodService
     }
 
     // ------------------------------------------------------------------
-    // 语音输入：长按空格说话，松手上屏
-    // ------------------------------------------------------------------
-
-    @Override
-    public void onSpaceLongStart() {
-        /* 上一段录音还在收尾时忽略这次长按 */
-        if (voiceListening || voice == null || voice.isBusy()) return;
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "语音输入需要麦克风权限", Toast.LENGTH_SHORT).show();
-            Intent intent = new Intent(this, VoicePermissionActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            return;
-        }
-
-        /* 语音模型不随 APK 走：没装就先下载，装好后再长按就能直接说话 */
-        if (!VoicePack.isReady(this)) {
-            startVoicePackDownload();
-            return;
-        }
-
-        commitRaw();   /* 先把正在拼的拼音上屏，语音结果接在后面 */
-        voiceListening = true;
-        lastVoicePartial = "";
-        voiceFinalCommitted = false;
-        voiceStreaming = false;
-        lastVoiceStreamMs = 0;
-        final int session = ++voiceSession;
-        if (keyboard != null) {
-            keyboard.setComposing("正在准备语音…");
-            keyboard.setCandidates(Collections.emptyList());
-        }
-
-        voice.start(new VoiceInput.Callback() {
-            @Override
-            public void onPartial(String text) {
-                mainHandler.post(() -> {
-                    if (session != voiceSession) return;
-                    String t = (text == null) ? "" : text;
-                    if (!t.isEmpty()) lastVoicePartial = t;
-                    /* 流式上屏：实时结果先作为 composing text 写进输入框，
-                       松手后再用最终结果（带停顿标点）定型替换。 */
-                    InputConnection ic = getCurrentInputConnection();
-                    if (ic != null) {
-                        long now = SystemClock.uptimeMillis();
-                        if (!voiceStreaming || now - lastVoiceStreamMs >= 100 || t.isEmpty()) {
-                            ic.setComposingText(t, 1);
-                            voiceStreaming = true;
-                            lastVoiceStreamMs = now;
-                        }
-                    }
-                    if (keyboard != null) {
-                        keyboard.setComposing("正在听…");
-                        keyboard.setCandidates(Collections.emptyList());
-                    }
-                });
-            }
-
-            @Override
-            public void onFinal(String text) {
-                mainHandler.post(() -> {
-                    mainHandler.removeCallbacks(voiceWatchdog);
-                    if (session != voiceSession) return;
-                    if (voiceFinalCommitted) return;
-                    voiceFinalCommitted = true;
-                    String t = (text == null) ? "" : text.trim();
-                    if (t.isEmpty()) t = lastVoicePartial;
-                    finishVoice(t);
-                });
-            }
-
-            @Override
-            public void onError(String message) {
-                mainHandler.post(() -> {
-                    if (session != voiceSession) return;
-                    voiceListening = false;
-                    voiceFinalCommitted = true;   /* 别再让看门狗补一个残缺结果 */
-                    mainHandler.removeCallbacks(voiceWatchdog);
-                    if (voiceStreaming) {
-                        InputConnection ic = getCurrentInputConnection();
-                        if (ic != null) {
-                            try { ic.finishComposingText(); } catch (Throwable ignored) { }
-                        }
-                        voiceStreaming = false;
-                    }
-                    resetVoiceStatus();
-                    if (!destroyed) {
-                        Toast.makeText(DapengImeService.this,
-                                "语音识别不可用：" + message, Toast.LENGTH_SHORT).show();
-                    }
-                });
-            }
-        });
-    }
-
-    @Override
-    public void onSpaceLongEnd() {
-        if (voiceListening && voice != null) {
-            voice.stop();
-            /* 收尾解码/最终回调若迟迟不来，用最后一次 partial 兜底上屏 */
-            mainHandler.removeCallbacks(voiceWatchdog);
-            mainHandler.postDelayed(voiceWatchdog, 1500);
-        }
-    }
-
-    /**
-     * 首次使用语音输入：模型没在包里，就地下载。
-     * 下载完不会自动开始录音（长按可能早就松手了），提示用户再长按一次。
-     */
-    private void startVoicePackDownload() {
-        if (VoicePack.isDownloading()) {
-            Toast.makeText(this, "语音包正在下载，请稍等", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        commitRaw();
-        Toast.makeText(this, "首次使用语音输入，需要下载语音包（约 30MB）",
-                Toast.LENGTH_LONG).show();
-        if (keyboard != null) {
-            keyboard.setComposing("正在下载语音包…");
-            keyboard.setCandidates(Collections.emptyList());
-        }
-        VoicePack.download(this, new VoicePack.Listener() {
-            @Override
-            public void onProgress(long done, long total) {
-                if (destroyed || keyboard == null) return;
-                String pct = total > 0 ? String.format(Locale.US, "%d%%", done * 100 / total) : "";
-                String size = String.format(Locale.US, "%.1fMB", done / 1048576.0);
-                String all = total > 0 ? String.format(Locale.US, " / %.1fMB", total / 1048576.0) : "";
-                keyboard.setComposing("正在下载语音包 " + pct + "  " + size + all);
-            }
-
-            @Override
-            public void onReady() {
-                if (destroyed) return;
-                resetVoiceStatus();
-                Toast.makeText(DapengImeService.this,
-                        "语音包已就绪，再长按空格说话", Toast.LENGTH_LONG).show();
-            }
-
-            @Override
-            public void onError(String message) {
-                if (destroyed) return;
-                resetVoiceStatus();
-                Log.w("DapengVoice", "语音包下载失败：" + message);
-                Toast.makeText(DapengImeService.this,
-                        "语音包下载失败：" + message, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void finishVoice(String text) {
-        voiceListening = false;
-        String result = text == null ? "" : text.trim();
-        InputConnection ic = getCurrentInputConnection();
-        if (result.isEmpty()) {
-            /* 没识别出内容：把可能残留的 composing 结束掉，别留半截下划线 */
-            if (ic != null && voiceStreaming) ic.finishComposingText();
-            voiceStreaming = false;
-            resetVoiceStatus();
-            Toast.makeText(this, "没听清，请再说一次", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (ic == null) {
-            Log.e("DapengVoice", "finishVoice: InputConnection 为空，无法上屏");
-            voiceStreaming = false;
-            resetVoiceStatus();
-            Toast.makeText(this, "输入框不可用，请点一下输入框再试", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        /* 最终结果（带标点）替换掉流式阶段的 composing 文本 */
-        ic.commitText(result, 1);
-        ic.finishComposingText();
-        if (session != null) session.reset();   /* 语音整段上屏后不再属于拼音选词链 */
-        committedShownChars = 0;
-        voiceStreaming = false;
-        Log.i("DapengVoice", "voice committed len=" + result.length());
-        resetVoiceStatus();
-    }
-
-    /** 切换输入目标 / 服务销毁：停掉录音并作废旧会话 */
-    private void cancelVoice() {
-        voiceSession++;
-        boolean wasStreaming = voiceStreaming;
-        voiceListening = false;
-        voiceStreaming = false;
-        mainHandler.removeCallbacks(voiceWatchdog);
-        if (voice != null) voice.stop();
-        if (wasStreaming) {
-            /* 已实时写进输入框的文字不要去删，结束 composing 让它定型即可 */
-            InputConnection ic = getCurrentInputConnection();
-            if (ic != null) {
-                try { ic.finishComposingText(); } catch (Throwable ignored) { }
-            }
-        }
-        resetVoiceStatus();
-    }
-
-    private void resetVoiceStatus() {
-        if (keyboard == null) return;
-        keyboard.setComposing("");
-        keyboard.setCandidates(Collections.emptyList());
-    }
-
-    // ------------------------------------------------------------------
     // 组合/上屏
     // ------------------------------------------------------------------
 
@@ -822,7 +607,7 @@ public class DapengImeService extends InputMethodService
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
             }
-            if (keyboard != null && !voiceListening) {
+            if (keyboard != null) {
                 keyboard.resetSyllablePending();   /* 缓冲清空：停在韵母页的话回第一页 */
                 keyboard.setComposing((engine == null) ? "词库初始化中…"
                         : (chineseMode ? "" : "EN"));
@@ -842,7 +627,7 @@ public class DapengImeService extends InputMethodService
         /* 查询挪到后台串行线程：主线程只更新 preedit，候选由查询结果回填；
            新的一次输入会让队列里还没开始的旧查询直接取消 */
         requestQuery();
-        if (keyboard != null && !voiceListening) {
+        if (keyboard != null) {
             /* 候选先保留上一批，等后台结果回填，避免每按一键都闪空/重置候选栏 */
             keyboard.setComposing(buffer.toString());
         }
@@ -922,7 +707,7 @@ public class DapengImeService extends InputMethodService
         if (s != null) s.setCandidates(list);
         candidates = list;
         appliedSeq = seq;
-        if (keyboard != null && !voiceListening) {
+        if (keyboard != null) {
             keyboard.setCandidates(candidates, false);
         }
     }

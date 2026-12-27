@@ -3,9 +3,7 @@ package com.dapeng.ime;
 import android.app.Application;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -15,9 +13,7 @@ import java.util.Locale;
 
 /**
  * 离线崩溃护栏：
- * - Java 未捕获异常写到 filesDir/crash.log（超过 256KB 自动清空重写）；
- * - 启动时检查语音初始化面包屑：若上次停在 start 没到 ok，说明原生层可能直接杀了进程，
- *   把这条线索也记进 crash.log，方便下次排查“键盘反复弹出关闭”这类问题。
+ * - Java 未捕获异常写到 filesDir/crash.log（超过 256KB 自动清空重写）。
  * 全部写本机文件，不联网。
  */
 public class App extends Application {
@@ -28,7 +24,6 @@ public class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        checkLastVoiceInit();
 
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
@@ -40,31 +35,6 @@ public class App extends Application {
                 System.exit(1);
             }
         });
-    }
-
-    private void checkLastVoiceInit() {
-        try {
-            File f = new File(getFilesDir(), "voice_init.state");
-            if (!f.exists()) return;
-            String s = readAll(f).trim();
-            if (s.startsWith("start")) {
-                appendCrash("上次语音识别器初始化未完成，疑似原生层直接终止进程（面包屑=start）", null);
-            } else if (s.startsWith("fail")) {
-                appendCrash("上次语音识别器初始化失败：" + s, null);
-            }
-            f.delete();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private String readAll(File f) throws Exception {
-        ByteArrayOutputStream bo = new ByteArrayOutputStream();
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[1024];
-            int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-        }
-        return bo.toString("UTF-8");
     }
 
     private void appendCrash(String title, Throwable e) {

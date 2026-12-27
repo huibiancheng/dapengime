@@ -25,6 +25,20 @@ def syncImeData = tasks.register('syncImeData', Copy) {
     into imeAssetsDir
 }
 
+def repoModels = new File(repoRoot, 'models/reranker-8m')
+
+// 端侧神经重排模型（models/reranker-8m 已入库，8.2MB）：同步进 assets/reranker/，
+// 安装后由 ensureAssets 解压到私有目录 <ime>/reranker/，引擎按 <词库目录>/reranker
+// 派生路径加载（缺失时整句重排自动关闭）。onnxruntime 运行库由 fetch 脚本提供。
+def syncReranker = tasks.register('syncReranker', Copy) {
+    from(repoModels) {
+        include 'lm_step.ort'
+        include 'model.json'
+        include 'vocab.json'
+    }
+    into "${imeAssetsDir}/reranker"
+}
+
 android {
     namespace 'com.dapeng.ime'
     // compileSdk 36 是 Flutter 3.50 AAR 的硬要求（AAR metadata 声明需
@@ -38,8 +52,8 @@ android {
         applicationId 'com.dapeng.ime'
         minSdk 26
         targetSdk 34
-        versionCode 48
-        versionName '0.1.23'
+        versionCode 49
+        versionName '0.1.25'
 
         // 只发真机包：现代安卓机都是 arm64-v8a，去掉 armv7 与模拟器 x86_64 控制体积
         ndk {
@@ -66,23 +80,11 @@ android {
         }
     }
 
-    androidResources {
-        // sherpa-onnx 用 AssetManager 的文件描述符直接读模型，必须保持未压缩
-        noCompress += ['onnx', 'txt']
-    }
-
     packaging {
-        // 语音识别 so 很大：压缩进 APK，安装时解压，下载体积小一半
+        // native so（libdapengime / libonnxruntime）压缩进 APK，安装时解压，
+        // 下载体积小一半
         jniLibs {
             useLegacyPackaging = true
-            /* 只留 Java 真正用的那一支。dex 里唯一一次 loadLibrary 是
-               "sherpa-onnx-jni"（该 so 有 139 个 Java_ 入口），c-api / cxx-api
-               是给 C/C++ 宿主的纯 C 接口，Java 侧 0 引用，且 jni 的 NEEDED
-               里也没有 c-api —— 删掉省 2.17 MB 压缩体积，不影响语音功能。 */
-            excludes.addAll([
-                    '**/libsherpa-onnx-c-api.so',
-                    '**/libsherpa-onnx-cxx-api.so',
-            ])
         }
     }
 
@@ -100,12 +102,11 @@ android {
 
 tasks.named('preBuild').configure {
     dependsOn syncImeData
+    dependsOn syncReranker
 }
 
 dependencies {
-    // sherpa-onnx 端侧语音识别（AAR 由 tools/fetch_sherpa.sh 下载）
-    implementation fileTree(dir: 'libs', include: ['*.aar'])
-    // AAR 是 Kotlin 实现的，需要 kotlin-stdlib 运行时
+    // Kotlin 运行时（Flutter 设置页模块的 embedding 需要）
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.20'
     // Flutter 设置页模块（add-to-app，AAR 集成）：先在 apps/settings_embed 跑
     // flutter build aar。坐标格式 <androidPackage>:flutter_<mode>:<version>：
@@ -116,6 +117,6 @@ dependencies {
     releaseImplementation 'com.dapeng.settings_embed:flutter_release:1.0'
 }
 
-// 确保合并 assets 之前已经同步好词典
+// 确保合并 assets 之前已经同步好词典与重排模型
 tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
-        .configureEach { dependsOn syncImeData }
+        .configureEach { dependsOn syncImeData; dependsOn syncReranker }

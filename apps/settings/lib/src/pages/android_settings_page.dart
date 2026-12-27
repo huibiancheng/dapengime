@@ -8,7 +8,7 @@ import '../widgets/section_card.dart';
 /// 安卓嵌入版设置页：由 IME 的 SettingsActivity（add-to-app）加载。
 /// 与桌面版 SettingsPage 的差别：
 ///   - 安卓 IME 不读 config.json，所以没有每页候选数/翻页键这些项；
-///   - 键盘布局、词库/语音包下载、清空词库都经 [AndroidNativeBridge]
+///   - 键盘布局、词库下载、清空词库都经 [AndroidNativeBridge]
 ///     走原生，下载进度从 EventChannel 推回来。
 class AndroidSettingsPage extends StatefulWidget {
   const AndroidSettingsPage({super.key, this.bridgeOverride});
@@ -29,9 +29,7 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
   String? _error;
   int _layoutMode = -1;
   DownloadableStatus _eng = DownloadableStatus.unknown;
-  DownloadableStatus _voice = DownloadableStatus.unknown;
   int _engTotal = 0;
-  int _voiceTotal = 0;
   String? _sandboxDir;
 
   @override
@@ -63,15 +61,13 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
       final List<Object?> results = await Future.wait(<Future<Object?>>[
         _bridge.getLayoutMode(),
         _bridge.getEngStatus(),
-        _bridge.getVoiceStatus(),
         _bridge.getSandboxDir(),
       ]);
       if (!mounted) return;
       setState(() {
         _layoutMode = results[0] as int;
         _eng = results[1] as DownloadableStatus;
-        _voice = results[2] as DownloadableStatus;
-        _sandboxDir = results[3] as String?;
+        _sandboxDir = results[2] as String?;
         _loading = false;
       });
     } catch (error) {
@@ -86,13 +82,10 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
   Future<void> _refreshStatuses() async {
     try {
       final DownloadableStatus eng = await _bridge.getEngStatus();
-      final DownloadableStatus voice = await _bridge.getVoiceStatus();
       if (!mounted) return;
       setState(() {
         _eng = eng;
-        _voice = voice;
         _engTotal = 0;
-        _voiceTotal = 0;
       });
     } catch (_) {
       // 刷不出来就算了，下次事件或重进页面再试
@@ -107,17 +100,11 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
           _eng = DownloadableStatus(
               installed: false, bytes: event.done, downloading: true);
           _engTotal = event.total;
-        } else if (event.isVoice) {
-          _voice = DownloadableStatus(
-              installed: false, bytes: event.done, downloading: true);
-          _voiceTotal = event.total;
         }
       });
     } else if (event.phase == 'ready') {
       _refreshStatuses();
-      _toast(event.isEng
-          ? '英文词库已安装，下一次输入英文词就会进候选'
-          : '语音包已安装，可以长按空格说话');
+      _toast('英文词库已安装，下一次输入英文词就会进候选');
     } else if (event.phase == 'error') {
       _refreshStatuses();
       _toast('下载失败：${event.message ?? '未知原因'}');
@@ -136,48 +123,32 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
     }
   }
 
-  Future<void> _download({required bool eng}) async {
+  Future<void> _download() async {
     try {
-      if (eng) {
-        await _bridge.downloadEng();
-      } else {
-        await _bridge.downloadVoice();
-      }
+      await _bridge.downloadEng();
       if (!mounted) return;
       setState(() {
-        if (eng) {
-          _eng = const DownloadableStatus(
-              installed: false, bytes: 0, downloading: true);
-          _engTotal = 0;
-        } else {
-          _voice = const DownloadableStatus(
-              installed: false, bytes: 0, downloading: true);
-          _voiceTotal = 0;
-        }
+        _eng = const DownloadableStatus(
+            installed: false, bytes: 0, downloading: true);
+        _engTotal = 0;
       });
     } catch (error) {
       _toast('发起下载失败：$error');
     }
   }
 
-  Future<void> _removeResource({required bool eng}) async {
+  Future<void> _removeResource() async {
     final bool confirmed = await _confirm(
-      title: eng ? '删除英文词库' : '删除语音包',
-      message: eng
-          ? '删除后英文词不再进候选，中文输入不受影响；\n随时可以在这里重新下载。'
-          : '删除后语音输入暂时不可用，下次长按空格会重新下载。',
+      title: '删除英文词库',
+      message: '删除后英文词不再进候选，中文输入不受影响；\n随时可以在这里重新下载。',
       confirmLabel: '删除',
     );
     if (!confirmed) return;
     try {
-      if (eng) {
-        await _bridge.removeEng();
-      } else {
-        await _bridge.removeVoice();
-      }
+      await _bridge.removeEng();
       await _refreshStatuses();
       if (!mounted) return;
-      _toast(eng ? '已删除英文词库' : '已删除语音包');
+      _toast('已删除英文词库');
     } catch (error) {
       _toast('删除失败：$error');
     }
@@ -289,22 +260,10 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
               nameLabel: '英文词库',
               status: _eng,
               total: _engTotal,
-              eng: true,
               downloadLabel: '下载英文词库（约 400KB）',
               hint: '英文词库约 400KB，不随安装包分发，需要时从 GitHub 下载'
                   '（直连不通会自动换镜像）；下载后下一次输入英文词就会进候选，'
                   '不下载时英文输入没有候选，中文输入不受影响。',
-            ),
-            const SizedBox(height: 16),
-            _buildResourceCard(
-              title: '语音输入',
-              nameLabel: '语音包',
-              status: _voice,
-              total: _voiceTotal,
-              eng: false,
-              downloadLabel: '下载语音包（约 30MB）',
-              hint: '语音模型约 30MB，不随安装包分发，用到时才从 GitHub 下载'
-                  '（直连不通会自动换镜像）；只下载模型，不上传任何输入内容。',
             ),
             const SizedBox(height: 16),
             _buildClearCard(),
@@ -344,7 +303,7 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
               Text(
                 '键盘上长按左下角「中/英」也能随时切布局；这里定默认布局，'
                 '改完收起键盘再点输入框生效。\n'
-                '· 九宫格：2~9 是字母键（标着 ABC/DEF），1 是标点，空格长按说话，'
+                '· 九宫格：2~9 是字母键（标着 ABC/DEF），1 是标点，'
                 '打数字走「符」→「123」。\n'
                 '· 声韵双拼：第一页按声母（b p m f…zh ch sh…）或零声母成字韵母'
                 '（a o e ai ang…），点声母后第二页只列它能拼的韵母，两键出一个音节，'
@@ -359,21 +318,17 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
     );
   }
 
-  /// 英文词库 / 语音包共用的卡片：状态行 + 下载中进度条 + 下载/删除按钮 + 说明。
+  /// 英文词库卡片：状态行 + 下载中进度条 + 下载/删除按钮 + 说明。
   Widget _buildResourceCard({
     required String title,
     required String nameLabel,
     required DownloadableStatus status,
     required int total,
-    required bool eng,
     required String downloadLabel,
     required String hint,
   }) {
     final ThemeData theme = Theme.of(context);
-    // 英文词库按 KB 报，语音包按 MB 报，跟原 Java 页一致。
-    String sizeText(int bytes) => eng
-        ? '${(bytes / 1024).toStringAsFixed(0)}KB'
-        : '${(bytes / 1048576).toStringAsFixed(1)}MB';
+    String sizeText(int bytes) => '${(bytes / 1024).toStringAsFixed(0)}KB';
 
     String statusText;
     if (status.downloading) {
@@ -414,12 +369,12 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
             )
           else if (status.installed)
             OutlinedButton(
-              onPressed: () => _removeResource(eng: eng),
+              onPressed: _removeResource,
               child: Text('删除$nameLabel'),
             )
           else
             FilledButton(
-              onPressed: () => _download(eng: eng),
+              onPressed: _download,
               child: Text(downloadLabel),
             ),
           const SizedBox(height: 10),
@@ -442,7 +397,7 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            '清空后，已学习到的词频和自定义词都会删除，词典本身与语音包不受影响。',
+            '清空后，已学习到的词频和自定义词都会删除，词典本身不受影响。',
             style: theme.textTheme.bodySmall
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),

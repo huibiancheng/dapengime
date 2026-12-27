@@ -21,8 +21,6 @@ class _FakeBridge extends AndroidNativeBridge {
   int layoutMode = 0;
   DownloadableStatus eng = const DownloadableStatus(
       installed: false, bytes: 0, downloading: false);
-  DownloadableStatus voice = const DownloadableStatus(
-      installed: false, bytes: 0, downloading: false);
 
   @override
   Future<int> getLayoutMode() async => layoutMode;
@@ -37,19 +35,10 @@ class _FakeBridge extends AndroidNativeBridge {
   Future<DownloadableStatus> getEngStatus() async => eng;
 
   @override
-  Future<DownloadableStatus> getVoiceStatus() async => voice;
-
-  @override
   Future<void> downloadEng() async => calls.add('downloadEng');
 
   @override
   Future<void> removeEng() async => calls.add('removeEng');
-
-  @override
-  Future<void> downloadVoice() async => calls.add('downloadVoice');
-
-  @override
-  Future<void> removeVoice() async => calls.add('removeVoice');
 
   @override
   Future<void> clearUserDict() async => calls.add('clearUserDict');
@@ -62,7 +51,7 @@ class _FakeBridge extends AndroidNativeBridge {
 }
 
 Future<_FakeBridge> _pumpPage(WidgetTester tester, {_FakeBridge? bridge}) async {
-  // 四张卡片比默认 800x600 高，放大测试画布，
+  // 三张卡片比默认 800x600 高，放大测试画布，
   // 免得 ListView 把下面的卡片判成 offstage 导致 finder 找不到。
   tester.view.physicalSize = const Size(1000, 1800);
   tester.view.devicePixelRatio = 1.0;
@@ -94,7 +83,7 @@ void main() {
 
     test('缺字段给安全默认值，非 Map 视为错误事件', () {
       final ResourceEvent e = ResourceEvent.parse(<String, Object>{
-        'kind': 'voice',
+        'kind': 'eng',
       });
       expect(e.phase, 'error');
       expect(e.done, 0);
@@ -102,15 +91,13 @@ void main() {
     });
   });
 
-  testWidgets('页面渲染：四个区块都在，初始状态是未安装', (WidgetTester tester) async {
+  testWidgets('页面渲染：三个区块都在，初始状态是未安装', (WidgetTester tester) async {
     await _pumpPage(tester);
 
     expect(find.text('键盘布局'), findsOneWidget);
     expect(find.text('英文候选'), findsOneWidget);
-    expect(find.text('语音输入'), findsOneWidget);
     expect(find.text('用户词库'), findsOneWidget);
     expect(find.text('英文词库：未安装'), findsOneWidget);
-    expect(find.text('语音包：未安装'), findsOneWidget);
     expect(find.text('/data/data/com.dapeng.ime/files'), findsOneWidget);
   });
 
@@ -164,14 +151,14 @@ void main() {
     final _FakeBridge bridge = await _pumpPage(tester);
 
     await tester.tap(
-        find.widgetWithText(FilledButton, '下载语音包（约 30MB）'));
+        find.widgetWithText(FilledButton, '下载英文词库（约 400KB）'));
     // 同上：不确定进度条期间不能 pumpAndSettle。
     await tester.pump();
     await tester.pump();
-    expect(bridge.calls, contains('downloadVoice'));
+    expect(bridge.calls, contains('downloadEng'));
 
     bridge.controller.add(const ResourceEvent(
-      kind: 'voice',
+      kind: 'eng',
       phase: 'error',
       message: '网络不通',
     ));
@@ -179,7 +166,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('下载失败：网络不通'), findsOneWidget);
-    expect(find.text('语音包：未安装'), findsOneWidget);
+    expect(find.text('英文词库：未安装'), findsOneWidget);
   });
 
   testWidgets('清空用户词库要走确认对话框', (WidgetTester tester) async {
@@ -196,27 +183,28 @@ void main() {
     expect(find.text('已清空用户词库'), findsOneWidget);
   });
 
-  testWidgets('删除语音包：取消不调原生，确认才删', (WidgetTester tester) async {
+  testWidgets('删除英文词库：取消不调原生，确认才删', (WidgetTester tester) async {
     final _FakeBridge bridge = _FakeBridge();
-    bridge.voice = const DownloadableStatus(
-        installed: true, bytes: 31457280, downloading: false);
+    bridge.eng = const DownloadableStatus(
+        installed: true, bytes: 409600, downloading: false);
     await _pumpPage(tester, bridge: bridge);
 
-    expect(find.text('语音包：已安装（30.0MB）'), findsOneWidget);
-    await tester.tap(find.widgetWithText(OutlinedButton, '删除语音包'));
+    expect(find.text('英文词库：已安装（400KB）'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, '删除英文词库'));
     await tester.pumpAndSettle();
-    expect(find.text('删除后语音输入暂时不可用，下次长按空格会重新下载。'),
+    expect(
+        find.text('删除后英文词不再进候选，中文输入不受影响；\n随时可以在这里重新下载。'),
         findsOneWidget);
 
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(bridge.calls, isEmpty, reason: '取消就不该碰原生侧');
 
-    await tester.tap(find.widgetWithText(OutlinedButton, '删除语音包'));
+    await tester.tap(find.widgetWithText(OutlinedButton, '删除英文词库'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
-    expect(bridge.calls, contains('removeVoice'));
-    expect(find.text('已删除语音包'), findsOneWidget);
+    expect(bridge.calls, contains('removeEng'));
+    expect(find.text('已删除英文词库'), findsOneWidget);
   });
 }
