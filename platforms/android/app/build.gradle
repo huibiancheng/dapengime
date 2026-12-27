@@ -27,7 +27,12 @@ def syncImeData = tasks.register('syncImeData', Copy) {
 
 android {
     namespace 'com.dapeng.ime'
-    compileSdk 34
+    // compileSdk 36 是 Flutter 3.50 AAR 的硬要求（AAR metadata 声明需
+    // API 36+），只影响编译期可用 API；targetSdk 保持 34，运行时行为不变。
+    compileSdk 36
+    // 钉死 NDK 版本：SDK 里若混入残缺/低版本目录，AGP 默认选最低版本会报
+    // CXX1101。26.3.11579264（r26d）与 CMake 3.22.1 组合已实测出包。
+    ndkVersion '26.3.11579264'
 
     defaultConfig {
         applicationId 'com.dapeng.ime'
@@ -103,11 +108,12 @@ dependencies {
     // AAR 是 Kotlin 实现的，需要 kotlin-stdlib 运行时
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.20'
     // Flutter 设置页模块（add-to-app，AAR 集成）：先在 apps/settings_embed 跑
-    // flutter build aar。坐标是工具打印的官方格式 <androidPackage>:flutter_<mode>:<buildNumber>：
-    // androidPackage 来自 settings_embed pubspec 的 module: 段，buildNumber 是其 version 的 +1
-    //（当前 1.0.0+1 → 1）。改模块版本号时同步改这两行。
-    debugImplementation 'com.dapeng.settings_embed:flutter_debug:1'
-    releaseImplementation 'com.dapeng.settings_embed:flutter_release:1'
+    // flutter build aar。坐标格式 <androidPackage>:flutter_<mode>:<version>：
+    // androidPackage 来自 settings_embed pubspec 的 module: 段，version 取自该
+    // pubspec 的 version 去掉 +buildNumber（当前 1.0.0+1 → 1.0，由 Flutter 3.50
+    // 工具实测发布）。改模块版本号时同步改这两行。
+    debugImplementation 'com.dapeng.settings_embed:flutter_debug:1.0'
+    releaseImplementation 'com.dapeng.settings_embed:flutter_release:1.0'
 }
 
 // 确保合并 assets 之前已经同步好词典

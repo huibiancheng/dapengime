@@ -1036,7 +1036,7 @@ TSF 外壳已实现：
 | Windows 一键安装/卸载 exe | ✅ 已实现，UAC 提权 + 卸载项 + 干净卸载，回归测试通过（系统注册需用户实测） |
 | 用户配置（候选数 / 翻页键 / 全角标点 / 配置路径） | ✅ C++ 解析完成（23 项自检通过），Windows 侧已生效 |
 | Flutter 设置页（五平台工程） | ✅ Windows 已构建出包，随安装程序一起部署 |
-| 安卓设置页（Flutter 嵌入） | 🚧 已从原生 Java 页迁到 Flutter add-to-app：Dart 页面 + Java 通道桥 + gradle AAR 接线完成（Dart 测试 28 个全过），待出包机构建 APK 真机验证 |
+| 安卓设置页（Flutter 嵌入） | ✅ 出包机构建验证通过：Flutter 3.50 AAR（release）+ AGP 8.11.1 / Gradle 8.13 / compileSdk 36 出 release APK（versionCode 48，含 Flutter 引擎与全部词典 assets）；修复了 EngDict fetchOnce 缺 File 参数、SettingsActivity EventSink 未限定、AAR 坐标 `:1` 应为 `:1.0` 三处编译错误。仍待真机验证 |
 | 英文候选（可选词库 `eng.bin`） | ✅ 已实现：core 热加载 + Android 设置页按需下载（Release `dicts-eng-1` 已发布），test_english 89 条断言通过（含中英混输）；Windows/macOS/Linux 手动放置 |
 
 ## 后续平台接入

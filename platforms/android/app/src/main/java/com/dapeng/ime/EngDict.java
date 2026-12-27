@@ -187,7 +187,7 @@ public final class EngDict {
         return urls;
     }
 
-    private static void fetchOnce(String url, Listener listener, Handler main)
+    private static void fetchOnce(String url, File out, Listener listener, Handler main)
             throws IOException {
         HttpURLConnection conn = null;
         try {

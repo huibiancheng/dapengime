@@ -1,3 +1,5 @@
 plugins {
-    id 'com.android.application' version '8.5.2' apply false
+    // AGP 8.11.1：compileSdk 36 的最低门槛是 8.9.1，8.11 支持 API 36 且要求
+    // Gradle >= 8.13（见 tools/build-apk.sh 的 GRADLE 默认路径）。
+    id 'com.android.application' version '8.11.1' apply false
 }

@@ -13,7 +13,8 @@ set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ANDROID_DIR=$(CDPATH= cd -- "$HERE/.." && pwd)
-GRADLE=${GRADLE:-/home/peng/opt/gradle-8.7/bin/gradle}
+# AGP 8.11.1 要求 Gradle >= 8.13；8.7 与 AGP 8.11 不兼容。
+GRADLE=${GRADLE:-/home/peng/opt/gradle-8.13/bin/gradle}
 JAVA_HOME=${JAVA_HOME:-/home/peng/opt/jdk17}
 export JAVA_HOME
 export MALLOC_ARENA_MAX=2

@@ -63,7 +63,7 @@ public class SettingsActivity extends FlutterFragmentActivity {
                 flutterEngine.getDartExecutor().getBinaryMessenger(), EVENT_CHANNEL)
                 .setStreamHandler(new EventChannel.StreamHandler() {
                     @Override
-                    public void onListen(Object arguments, EventSink events) {
+                    public void onListen(Object arguments, EventChannel.EventSink events) {
                         progressSink = events;
                     }
 
