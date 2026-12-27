@@ -165,9 +165,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('英文词库：已安装（400KB）'), findsOneWidget);
-    expect(find.text('英文词库已安装，下一次输入英文词就会进候选'),
+    expect(
+        find.text('英文词库已安装并启用，词就会进候选；不想要随时取消勾选'),
         findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, '删除英文词库'), findsOneWidget);
+    /* 英文词库现在也有启用勾选框（默认启用） */
+    expect(find.text('已启用：英文词进候选'), findsOneWidget);
   });
 
   testWidgets('下载失败：错误事件弹提示并回到可重试状态',

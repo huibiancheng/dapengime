@@ -1139,6 +1139,32 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         return n;
     }
 
+    /* 6.4) 非拼音英文输入置顶：整串不是合法拼音切分（bug/code/github 这类），
+       且英文词库恰好收录整串时，英文候选直接置顶。这类输入中文源只能靠
+       纠正/模糊凑候选，用户要的大多就是那个英文词本身；不置顶的话英文
+       排在所有中文源之后推送，会被凑满的中文挤掉（实测 bug：64 个名额
+       全被纠正/模糊的中文占满，一个英文都看不到）。
+       合法拼音（wang/mima/tan）不触发，中文优先的默认排序不变。
+       启用清单同样管这里：enabled.txt 存在且没列 'english' 时跳过。
+       注意先 pro.ensure_fresh 再查 IsEnabled——清单是刚写的，不刷新
+       状态会拿上一次查询的旧值，取消勾选后第一次查询不生效。 */
+    if (letters) {
+        eng->pro.ensure_fresh();
+        if (in_letters >= 2 && !CanSplitAll(in) &&
+            eng->pro.IsEnabled("english")) {
+            eng->english.ensure_fresh();
+            if (eng->english.ready()) {
+                ImeCandidate eg[8];
+                const int en = eng->english.query(in.c_str(), 8, eg);
+                for (int i = 0; i < en; ++i) {
+                    /* 只置顶整串精确命中；前缀补全（cod→code/codes）
+                       留给 6.5 的尾部顺位，不抢中文的位置。 */
+                    if (in == eg[i].word) push(eg[i]);
+                }
+            }
+        }
+    }
+
     /* 先算词组：它知道"整串是否被一个词吃完"，决定后面整句候选要不要让位。
        lajixiang 的整句解码会给出 垃圾+想 这类两段拼接（词库里根本没有这个
        词），而整串恰好是「垃圾箱」的完整拼音——这时候拼接串摆前面就是错的。
@@ -1461,13 +1487,19 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        排在所有中文源之后——中英文同屏时中文优先（中文模式默认）；
        code / github 这类纯英文输入中文源全部落空，由英文顶上。
        ensure_fresh 每次查询核对一次文件：新下载好的 eng.bin 即时生效，
-       不用重启输入法；文件被删则立即停用。 */
+       不用重启输入法；文件被删则立即停用。
+       启用清单同样管英文词库：pro/enabled.txt 存在且没列 'english' 时
+       英文候选停用（设置页的勾选框写的就是这份清单）；清单不存在 =
+       默认启用。 */
     if (letters) {
-        eng->english.ensure_fresh();
-        if (eng->english.ready()) {
-            ImeCandidate eg[12];
-            const int en = eng->english.query(in.c_str(), 12, eg);
-            for (int i = 0; i < en; ++i) push(eg[i]);
+        eng->pro.ensure_fresh();
+        if (eng->pro.IsEnabled("english")) {
+            eng->english.ensure_fresh();
+            if (eng->english.ready()) {
+                ImeCandidate eg[12];
+                const int en = eng->english.query(in.c_str(), 12, eg);
+                for (int i = 0; i < en; ++i) push(eg[i]);
+            }
         }
     }
 

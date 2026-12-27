@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <sys/stat.h>
 
 static int g_fail = 0;
 static int g_checks = 0;
@@ -381,6 +383,46 @@ static void TestRealData() {
         CHECK(eng_marked);  /* 纯英文候选源头打负号 */
     }
 
+    /* 6.4 早期置顶：code 不是合法拼音切分、英文词库又收录整串 →
+       英文候选直接排第一，不再被纠正/模糊凑出的中文挤到后面
+       （bug 实测旧版 64 个名额全被中文占满，一个英文都看不到）。 */
+    {
+        ImeCandidate c2[32];
+        const int cn = ime_query_unified(eng, "code", 32, c2);
+        CHECK(cn > 0);
+        if (cn > 0) CHECK(strcmp(c2[0].word, "code") == 0);
+    }
+
+    /* 启用清单也管英文词库：清单存在且没列 english → 英文候选停用；
+       删掉清单恢复默认启用。（XDG_DATA_HOME 已隔离，写的是测试目录） */
+    {
+        const char* pro_dir = "build/test_english_xdg/dapengime/pro";
+        mkdir("build/test_english_xdg/dapengime", 0755);
+        mkdir(pro_dir, 0755);
+        const char* en_list = "build/test_english_xdg/dapengime/pro/enabled.txt";
+        FILE* f = fopen(en_list, "wb");
+        CHECK(f != nullptr);
+        if (f) { fputs("some_other_dict\n", f); fclose(f); }
+
+        ImeCandidate g2[32];
+        const int gn2 = ime_query_unified(eng, "code", 32, g2);
+        bool has_eng = false;
+        for (int i = 0; i < gn2; ++i) {
+            bool han = false;
+            for (const unsigned char* p = (const unsigned char*)g2[i].word;
+                 *p; ++p) {
+                if (*p >= 0x80) { han = true; break; }
+            }
+            if (!han) { has_eng = true; break; }
+        }
+        CHECK(!has_eng);   /* 清单没列 english：英文候选停用 */
+
+        remove(en_list);
+        const int gn3 = ime_query_unified(eng, "code", 32, g2);
+        CHECK(gn3 > 0);
+        if (gn3 > 0) CHECK(strcmp(g2[0].word, "code") == 0);   /* 恢复启用 */
+    }
+
     TestMixedCandidates(eng);
     ime_close(eng);
     remove("build/test_english_user.txt");
@@ -423,6 +465,12 @@ static void TestDirectLearnGate() {
 int main() {
     const char* fixture = "build/test_english_eng.bin";
     const char* fresh = "build/test_english_fresh.bin";
+
+    /* 配置目录隔离：XDG_DATA_HOME 指到测试目录，引擎的启用清单/配置
+       就不会读到开发者机器上的真实数据（~/.local/share/dapengime 等）。 */
+    mkdir("build", 0755);
+    mkdir("build/test_english_xdg", 0755);
+    setenv("XDG_DATA_HOME", "build/test_english_xdg", 1);
 
     ime::EngIndex idx;
     CHECK(WriteEngBin(fixture, FixtureWords()));

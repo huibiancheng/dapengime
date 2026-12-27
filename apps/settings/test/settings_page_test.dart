@@ -8,15 +8,19 @@ import 'package:material_ui/material_ui.dart';
 
 /// 假词库后端： canned 状态，零 IO——widget test 里确定性渲染。
 class _FakeDictBackend implements DictBackend {
-  _FakeDictBackend({this.proInstalled = false});
+  _FakeDictBackend({this.proInstalled = false, this.engInstalled = false});
 
   /// 专业词库条目是否已安装（测试勾选框场景用）。
   bool proInstalled;
 
-  /// 专业词库当前启用状态（setEnabledPro 会改它，模拟清单写盘）。
-  bool proEnabled = true;
+  /// 英文词库条目是否已安装。
+  bool engInstalled;
 
-  /// setEnabledPro 的调用记录：[id, enabled]。
+  /// 当前启用状态（setEnabledDict 会改它，模拟清单写盘）。
+  bool proEnabled = true;
+  bool engEnabled = true;
+
+  /// setEnabledDict 的调用记录：[id, enabled]。
   final List<List<Object?>> enabledCalls = <List<Object?>>[];
 
   @override
@@ -35,7 +39,8 @@ class _FakeDictBackend implements DictBackend {
           role: 'english',
           targetName: 'eng.bin',
         ),
-        installed: false,
+        installed: engInstalled,
+        enabled: engEnabled,
       ),
       DictItemState(
         entry: const DictEntry(
@@ -63,9 +68,13 @@ class _FakeDictBackend implements DictBackend {
   Future<void> remove(DictEntry entry) async {}
 
   @override
-  Future<void> setEnabledPro(String id, bool enabled) async {
+  Future<void> setEnabledDict(String id, bool enabled) async {
     enabledCalls.add(<Object?>[id, enabled]);
-    proEnabled = enabled;
+    if (id == 'english') {
+      engEnabled = enabled;
+    } else {
+      proEnabled = enabled;
+    }
   }
 
   @override
@@ -168,6 +177,27 @@ void main() {
     expect(backend.enabledCalls, hasLength(2));
     expect(backend.enabledCalls.last[1], isTrue);
     expect(find.text('已启用：相关词进候选'), findsOneWidget);
+  });
+
+  testWidgets('英文词库已安装也出勾选框，停用后英文词不进候选',
+      (WidgetTester tester) async {
+    final _FakeDictBackend backend =
+        _FakeDictBackend(engInstalled: true);
+    await _pumpPage(tester, backend: backend);
+
+    await tester.tap(find.text('词库'));
+    await tester.pumpAndSettle();
+
+    // 英文词库卡片也有启用勾选框（默认启用）
+    expect(find.text('已启用：英文词进候选'), findsOneWidget);
+
+    // 取消勾选 → (english, false)，文案变停用
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    expect(backend.enabledCalls, hasLength(1));
+    expect(backend.enabledCalls.single[0], 'english');
+    expect(backend.enabledCalls.single[1], isFalse);
+    expect(find.text('已停用：英文词不进候选'), findsOneWidget);
   });
 
   testWidgets('改候选数后保存，仓库里是新值', (WidgetTester tester) async {

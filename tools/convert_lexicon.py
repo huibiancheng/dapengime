@@ -140,9 +140,24 @@ def main():
             entries[key] = weight
 
     # 1. THUOCL: CSV 的 pinyin 列是无声调空格分隔, 词级准确
+    #    优先 data/thuocl/*.csv；老布局把 CSV 直接放在 data/ 下（不是每个
+    #    发行包都建 thuocl 子目录）。两处都找不到时直接报错退出——
+    #    静默 0 条会让重建悄悄丢掉 15.5 万 THUOCL 词，之前已经踩过一次。
+    thuocl_csvs = sorted(glob.glob(os.path.join(data_dir, 'thuocl', '*.csv')))
+    if not thuocl_csvs:
+        thuocl_csvs = sorted(glob.glob(os.path.join(data_dir, '*.csv')))
+    if not thuocl_csvs:
+        print(f'错误: 在 {data_dir}/thuocl/ 和 {data_dir}/ 下都找不到 THUOCL CSV',
+              file=sys.stderr)
+        return 1
+    # car.csv 只喂专业词库（build_pro_dicts.py），不进基础词库：它的 DF 来自
+    # 汽车垂类语料，权重严重偏高——磨合 330→511 把 mihss 首位从「模糊搜索」
+    # 顶成「磨合搜索」，前保 102→482 把 qianbao 首位从「钱包」顶成「前保」。
+    thuocl_csvs = [p for p in thuocl_csvs if os.path.basename(p) != 'car.csv']
+    print(f'THUOCL CSV: {len(thuocl_csvs)} 个（{os.path.dirname(thuocl_csvs[0])}）')
     thuocl_count = 0
-    for csv_path in sorted(glob.glob(os.path.join(data_dir, 'thuocl', '*.csv'))):
-        with open(csv_path, encoding='utf-8', newline='') as f:
+    for csv_path in thuocl_csvs:
+        with open(csv_path, encoding='utf-8-sig', newline='') as f:
             for row in csv.DictReader(f):
                 word = row.get('simp_word', '').strip()
                 py = row.get('pinyin', '').strip()
@@ -337,15 +352,59 @@ def main():
                 add(r, word, weight * reading_mult(word, r))
                 single_extra += 1
 
+    # 2.7 声明式补充词表：data/lexicon_extra.txt（语料挖出的新词）
+    #     与 data/lexicon_domain.txt（人工整理的领域词）。两者都是
+    #     「拼音\t词\t权重」，在全部自动来源之后合并：同键取大权重，
+    #     同词新读音直接新增（多音字），不会覆盖掉旧来源里更高的权重。
+    extra_total = 0
+    for extra_name in ('lexicon_extra.txt', 'lexicon_domain.txt'):
+        extra_path = os.path.join(data_dir, extra_name)
+        if not os.path.exists(extra_path):
+            print(f'补充词表 {extra_name}: 不存在，跳过')
+            continue
+        added = updated = ignored = 0
+        with open(extra_path, encoding='utf-8-sig') as f:
+            for line in f:
+                line = line.rstrip('\n').strip()
+                if not line or line.startswith('#'):
+                    continue
+                parts = line.split('\t')
+                if len(parts) < 3:
+                    ignored += 1
+                    continue
+                py = parts[0].strip().lower()
+                word = parts[1].replace('\ufeff', '').strip()
+                try:
+                    weight = float(parts[2])
+                except ValueError:
+                    ignored += 1
+                    continue
+                if (not py or not word or not py.isascii() or not py.isalpha()
+                        or len(word) < 1):
+                    ignored += 1
+                    continue
+                key = (py, word)
+                if key in entries:
+                    if weight > entries[key] + 1e-9:
+                        entries[key] = weight
+                        updated += 1
+                else:
+                    entries[key] = weight
+                    added += 1
+        extra_total += added
+        print(f'补充词表 {extra_name}: 新增 {added}，提权 {updated}，忽略 {ignored}')
+
     # 写出: 按拼音排序
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write('# 拼音\t词\t权重\n')
         f.write('# 来源: THUOCL-pinyin (清华) + mozillazg/phrase-pinyin-data + rime-essay\n')
+        f.write('# 补充: data/lexicon_extra.txt + data/lexicon_domain.txt\n')
         for (py, word), weight in sorted(entries.items()):
             f.write(f'{py}\t{word}\t{weight:.2f}\n')
 
     py_keys = {k[0] for k in entries}
     print(f'THUOCL 读入: {thuocl_count} 条')
+    print(f'补充词表新增: {extra_total} 条')
     print(f'large_pinyin 词级拼音纳入: {phrase_added} / {phrase_total} 条')
     if use_rime:
         print(f'Rime 读入: {rime_total} 条 (词级拼音 {rime_phrase}, 单字兜底 {rime_char}, 繁体跳过 {rime_skip})')

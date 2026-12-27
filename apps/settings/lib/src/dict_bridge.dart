@@ -84,10 +84,10 @@ abstract class DictBackend {
 
   Future<void> remove(DictEntry entry);
 
-  /// 切换专业词库的启用状态：引擎只加载 pro/enabled.txt 里列出的词库
-  /// （清单不存在 = 全启用）。勾选/取消勾选即时生效，不用重启输入法。
-  /// 英文词库没有开关，调用方不会用它。
-  Future<void> setEnabledPro(String id, bool enabled);
+  /// 切换词库的启用状态（英文词库与专业词库都走这里）：引擎只加载
+  /// pro/enabled.txt 里列出的词库（清单不存在 = 全启用）。勾选/取消
+  /// 勾选即时生效，不用重启输入法。
+  Future<void> setEnabledDict(String id, bool enabled);
 
   /// 清空用户词库（学习到的词频/自造词）。
   Future<void> clearUserDict();
@@ -165,25 +165,35 @@ class DesktopDictBackend implements DictBackend {
         entry: entry,
         installed: installed,
         bytes: bytes,
-        // 清单不存在 = 全启用；存在 = 只有列出的启用。
-        // 英文词库没有开关概念，恒 true。
-        enabled: entry.role == 'english' ||
-            enabledList == null ||
-            enabledList.contains(entry.id),
+        // 清单不存在 = 全启用（默认）；存在 = 只有列出的启用。
+        // 英文词库和专业词库统一走这套开关。
+        enabled: enabledList == null || enabledList.contains(entry.id),
       ));
     }
     return out;
   }
 
+  /// 下载成功后把 id 补进启用清单（清单不存在就不管——默认全启用）。
+  Future<void> _addToEnabledList(String id) async {
+    final Set<String>? cur = await _readEnabledList();
+    if (cur == null) return;
+    if (cur.contains(id)) return;
+    cur.add(id);
+    await _enabledFile.writeAsString(
+      cur.isEmpty ? '' : '${cur.join('\n')}\n',
+      flush: true,
+    );
+  }
+
   @override
-  Future<void> setEnabledPro(String id, bool enabled) async {
-    // 清单不存在时先物化成「当前已安装的专业词库全启用」，
+  Future<void> setEnabledDict(String id, bool enabled) async {
+    // 清单不存在时先物化成「当前已安装词库全启用」，
     // 再在这份基础上加/删——和引擎的反序扫描口径一致。
     Set<String>? cur = await _readEnabledList();
     if (cur == null) {
       cur = <String>{};
       for (final DictItemState s in await statuses()) {
-        if (s.entry.role == 'pro' && s.installed) cur.add(s.entry.id);
+        if (s.installed) cur.add(s.entry.id);
       }
     }
     if (enabled) {
@@ -224,6 +234,9 @@ class DesktopDictBackend implements DictBackend {
           throw const _DictException('sha256 校验失败');
         }
         await tmp.rename(target.path);
+        // 清单已存在时把新词库加进启用列表：下载本身就代表用户想用，
+        // 不该出现"下载了却因为清单里没列而停用"的怪事。
+        await _addToEnabledList(entry.id);
         _emit(DictEvent(kind: entry.id, phase: 'ready'));
         return;
       } catch (error) {
@@ -409,8 +422,8 @@ class AndroidDictBackend implements DictBackend {
   Future<void> remove(DictEntry entry) => _bridge.removeEng();
 
   @override
-  Future<void> setEnabledPro(String id, bool enabled) {
-    // 安卓原生侧还没有专业词库下载/启用通道，先空实现；
+  Future<void> setEnabledDict(String id, bool enabled) {
+    // 安卓原生侧还没有词库启用通道，先空实现；
     // 原生侧跟上后改走 MethodChannel 写沙盒里的 pro/enabled.txt。
     return Future<void>.value();
   }

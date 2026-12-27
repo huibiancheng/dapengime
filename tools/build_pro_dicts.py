@@ -26,6 +26,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,9 +68,9 @@ def build_one(csv_path: str, pro_id: str):
     """返回 (行数, {pinyin: {word: weight}})；坏行跳过"""
     entries = {}
     rows = 0
-    with open(csv_path, encoding='utf-8', newline='') as f:
+    with open(csv_path, encoding='utf-8-sig', newline='') as f:
         for row in csv.DictReader(f):
-            word = (row.get('simp_word') or '').strip()
+            word = (row.get('simp_word') or '').replace('\ufeff', '').strip()
             py = (row.get('pinyin') or '').strip()
             freq_text = (row.get('freq') or '').strip()
             if not word or not py or not freq_text:
@@ -103,6 +104,18 @@ def write_tsv(entries, out_path: str) -> int:
                 f.write('%s\t%s\t%s\n' % (py_key, word, weight))
                 total += 1
     return total
+
+
+def update_count_fields(entry: dict, total: int) -> None:
+    """回写 word_count 与 description 里的条数。
+
+    旧实现从不回写：diming 的清单写着 word_count=0 / 「0 条」，设置页显示空词库，
+    实际文件有 44802 行。description 形如「清华 THUOCL 医学词库（18749 条，DF 词频）」。
+    """
+    entry['word_count'] = total
+    desc = entry.get('description')
+    if desc:
+        entry['description'] = re.sub(r'（\d+ 条', f'（{total} 条', desc)
 
 
 def sha256_of(path: str) -> str:
@@ -139,7 +152,7 @@ def main():
         total = write_tsv(entries, out_path)
         size = os.path.getsize(out_path)
         sha = sha256_of(out_path)
-        built[pro_id] = (filename, size, sha)
+        built[pro_id] = (filename, size, sha, total)
         print('  [OK] %-14s %6d 行 → %-18s %8d 字节  sha256=%s…'
               % (pro_id, rows, filename, size, sha[:12]))
 
@@ -157,16 +170,17 @@ def main():
             continue
         pro_id = entry['id']
         if pro_id in built:
-            filename, size, sha = built[pro_id]
+            filename, size, sha, total = built[pro_id]
             entry['url'] = base_url + filename
             entry['size'] = size
             entry['sha256'] = sha
             entry['format'] = 'pro-tsv'
             entry['installed'] = False
             entry['available'] = True
+            update_count_fields(entry, total)
             entry.pop('pending', None)
             changed += 1
-            print('  [OK] %-14s → %s' % (pro_id, filename))
+            print('  [OK] %-14s → %s（%d 条）' % (pro_id, filename, total))
         else:
             entry['available'] = False
             entry['pending'] = '本地缺少带拼音的源数据，暂不可下载'
@@ -187,8 +201,8 @@ def main():
 
     print('\n== 发布提醒 ==')
     print('Release 资产（tag: %s）：' % args.release_tag)
-    for pro_id, (filename, size, sha) in sorted(built.items()):
-        print('  %s  %d 字节  sha256=%s' % (filename, size, sha))
+    for pro_id, (filename, size, sha, total) in sorted(built.items()):
+        print('  %s  %d 字节  %d 条  sha256=%s' % (filename, size, total, sha))
     return 0
 
 

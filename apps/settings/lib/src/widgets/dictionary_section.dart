@@ -113,26 +113,24 @@ class _DictionarySectionState extends State<DictionarySection>
   String _readyMessage(DictEvent event) {
     for (final DictItemState it in _items) {
       if (it.entry.id == event.kind) {
-        if (it.entry.role == 'english') {
-          return '${it.entry.name}已安装，下一次输入英文词就会进候选';
-        }
-        return '${it.entry.name}已安装并启用，相关词就会进候选；'
+        return '${it.entry.name}已安装并启用，词就会进候选；'
             '不想要随时取消勾选';
       }
     }
     return '词库已安装';
   }
 
-  /// 勾选/取消勾选专业词库：写启用清单（pro/enabled.txt），
-  /// 引擎下一次查询即生效，不用重启。
+  /// 勾选/取消勾选词库：写启用清单（pro/enabled.txt），
+  /// 引擎下一次查询即生效，不用重启。英文与专业词库同一套。
   Future<void> _toggleEnabled(DictEntry entry, bool value) async {
     try {
-      await widget.backend.setEnabledPro(entry.id, value);
+      await widget.backend.setEnabledDict(entry.id, value);
       await _refreshStatuses();
       if (!mounted) return;
+      final String what = entry.role == 'english' ? '英文词' : '相关词';
       _toast(value
-          ? '已启用${entry.name}，相关词就会进候选'
-          : '已停用${entry.name}，相关词不再进候选');
+          ? '已启用${entry.name}，$what就会进候选'
+          : '已停用${entry.name}，$what不再进候选');
     } catch (error) {
       if (!mounted) return;
       _toast('操作失败：$error');
@@ -295,11 +293,10 @@ class _DictionarySectionState extends State<DictionarySection>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(statusText, style: theme.textTheme.bodyMedium),
-          /* 启用开关：已下载的专业词库勾选才进候选。英文词库没有
-             这个概念（装了就用），不渲染。
+          /* 启用开关：已下载的词库（英文/专业 alike）勾选才进候选。
              用 Row+Checkbox 而不是 CheckboxListTile：SectionCard 的
              DecoratedBox 背景会触发 ListTile 的 ink 不可见断言。 */
-          if (!isEnglish && item.installed && !item.downloading) ...<Widget>[
+          if (item.installed && !item.downloading) ...<Widget>[
             const SizedBox(height: 4),
             Row(
               children: <Widget>[
@@ -310,8 +307,12 @@ class _DictionarySectionState extends State<DictionarySection>
                 Flexible(
                   child: Text(
                     item.enabled
-                        ? '已启用：相关词进候选'
-                        : '已停用：相关词不进候选',
+                        ? (isEnglish
+                            ? '已启用：英文词进候选'
+                            : '已启用：相关词进候选')
+                        : (isEnglish
+                            ? '已停用：英文词不进候选'
+                            : '已停用：相关词不进候选'),
                     style: theme.textTheme.bodyMedium,
                   ),
                 ),
