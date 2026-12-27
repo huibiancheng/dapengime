@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ime_internal.h"
+#include "ime_rerank.h"
 
 std::string g_last_error;
 
@@ -111,6 +112,15 @@ std::string WordUnigramPathOf(const char* cand_path) {
     return p.substr(0, sep + 1) + "word_unigram.bin";
 }
 
+/* 端侧神经重排器模型目录：候选表同级的 reranker/ 子目录，放 lm_step.ort /
+   model.json / vocab.json。目录或文件缺失时重排自动关闭（句柄为 nullptr）。 */
+std::string RerankerDirOf(const char* cand_path) {
+    std::string p(cand_path ? cand_path : "");
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return "reranker";
+    return p.substr(0, sep + 1) + "reranker";
+}
+
 /* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
 std::string BigramPathOf(const std::string& user_path) {
     size_t sep = user_path.find_last_of("\\/");
@@ -189,6 +199,17 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
        ensure_fresh 会在每次查询时发现新下载好的 eng.bin */
     eng->english.set_path(EngPathOf(cand_path));
     eng->english.load(eng->english.path());
+#ifdef DAPENGIME_HAVE_RERANK
+    /* 端侧神经重排器：模型目录/文件缺失或加载失败时句柄为 nullptr，整句
+       重排自动跳过，不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试
+       对比用）。仅 Linux/deb 构建定义该宏并链接 onnxruntime。 */
+    {
+        const char* rr_env = std::getenv("DAPENGIME_RERANK");
+        if (!rr_env || rr_env[0] != '0') {
+            eng->reranker = NeuralRerankOpen(RerankerDirOf(cand_path).c_str());
+        }
+    }
+#endif
     return eng;
 }
 
@@ -532,6 +553,12 @@ IME_API const char* ime_last_error(void) {
 }
 
 IME_API void ime_close(ImeEngine* eng) {
+#ifdef DAPENGIME_HAVE_RERANK
+    if (eng && eng->reranker) {
+        NeuralRerankClose(eng->reranker);
+        eng->reranker = nullptr;
+    }
+#endif
     delete eng;
 }
 

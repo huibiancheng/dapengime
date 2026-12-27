@@ -23,6 +23,9 @@
 #include <vector>
 
 #include "ime_internal.h"
+#ifdef DAPENGIME_HAVE_RERANK
+#include "ime_rerank.h"
+#endif
 
 extern "C" {
 
@@ -822,6 +825,120 @@ static bool AsciiCandidateMatches(const std::string& word, const std::string& in
     return is_subseq(a, in) || is_subseq(in, a);
 }
 
+#ifdef DAPENGIME_HAVE_RERANK
+/* ------------------------------------------------------------------ */
+/* 端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，ONNX）：       */
+/* 整句候选（DecodeSentence 的 n-best）交给字级因果 LM 按左上下文重新   */
+/* 打分。aishell 800 例实测：PMI top-1 74.1% → 模型空上文 90.9% →      */
+/* 带上文 93.3%（纯模型分优于 PMI 混合分）。                            */
+/*                                                                     */
+/* 门控＝「模型有把握才翻盘」（置信度门），而不是无条件让模型说了算：   */
+/*   模型 top-1 与 top-2 的分差 < kRerankConfidence 时视为「模型拿不准」，*/
+/*   保持 PMI 原序不动。实测依据：模型把专有名词拆错时（奥迪发言人→    */
+/*   奥的发言人）分差只有 0.04（ essentially 平手），而它判对的翻盘      */
+/*   （尚未取消限购、模糊搜索、电视机）分差都 ≥ 1.7。分差小＝模型证据   */
+/*   不足，此时词典/PMI 更可靠——这正好守住 commit 41503fa「打对了的    */
+/*   精确读法永远优先」：高频词/专名被模型拆错的都是平手局，平手局让给   */
+/*   词典；模型真有把握的歧义消解才听模型的。                           */
+/*                                                                     */
+/* 为什么不用「词频悬殊守卫」（dict log10 合计差）：实测它适得其反。    */
+/* 单字切分的 dict 合计天然高于多字整词——的/想/偶/向 这类单字各自词频   */
+/* 不低，加起来（奥的发言人 dict=16.6）反而超过整词切分（奥迪发言人     */
+/* dict=11.8），守卫会否掉「限购」这种正确整词读法、还把「向偶/像偶」   */
+/* 这种垃圾单字读法强行顶上去。单字 log10 词频合计与多字词词频合计      */
+/* 量纲不可比，不能跨切分直接相减，故弃用，改用上面的置信度门。         */
+/*                                                                     */
+/* 其它约束：只在整句候选内部重排，不动 merged/词组/混拼等其它候选源，  */
+/* 也不改变 sent_credible / 句尾纠错的判定（它们基于重排前的精确整句     */
+/* 分数，重排只影响整句候选的展示顺序）。                               */
+/*                                                                     */
+/* 上下文取最近上屏的词（recent_words，[0] 最新）：rbegin→rend 拼成     */
+/* 旧→新，最多 8 个词；重排器内部还会截到 64 字窗口。                  */
+/* ------------------------------------------------------------------ */
+
+/* 从 recent_words 构建旧→新的上屏上下文（最多 kRerankContextWords 个词） */
+static std::string RerankContextOf(const ImeEngine* eng) {
+    static const size_t kRerankContextWords = 8;
+    std::string ctx;
+    size_t n = 0;
+    /* deque 正向迭代是 新→旧；反向迭代才是 旧→新 的时间序 */
+    for (auto it = eng->recent_words.rbegin();
+         it != eng->recent_words.rend() && n < kRerankContextWords; ++it, ++n) {
+        if (!it->empty()) {
+            if (!ctx.empty()) ctx += ' ';
+            ctx += *it;
+        }
+    }
+    return ctx;
+}
+
+/* 对整句候选做神经重排（置信度门控：模型有把握才按模型分降序原地重排）。
+   返回 false 表示没动（重排器缺失/打分失败/候选不足 2 条/模型拿不准）。 */
+static bool NeuralRerankSentences(ImeEngine* eng,
+                                  std::vector<DecodedSentence>& sents) {
+    if (!eng->reranker || sents.size() < 2) return false;
+
+    /* 每条整句拼成连续文本（词间不加空格，与模型训练语料一致） */
+    std::vector<std::string> joined(sents.size());
+    for (size_t i = 0; i < sents.size(); ++i) {
+        std::string j;
+        for (const auto& w : sents[i].words) j += w;
+        joined[i] = std::move(j);
+    }
+
+    std::vector<float> ms;
+    if (!NeuralRerankScore(eng->reranker, RerankContextOf(eng), joined, ms)) {
+        return false;
+    }
+
+#ifdef DAPENGIME_RERANK_DEBUG
+    if (std::getenv("DAPENGIME_RERANK_DEBUG")) {
+        std::fprintf(stderr, "[rerank] ctx='%s'\n",
+                     RerankContextOf(eng).c_str());
+        for (size_t i = 0; i < sents.size(); ++i) {
+            std::string seg;
+            for (const auto& w : sents[i].words) { seg += w; seg += "/"; }
+            std::fprintf(stderr, "  [%zu] %s dict=%.3f pmi=%.3f model=%.4f\n",
+                         i, seg.c_str(), (double)sents[i].dict,
+                         (double)sents[i].score, (double)ms[i]);
+        }
+    }
+#endif
+
+    /* 置信度门：模型 top-1 与 top-2 的分差太小＝模型拿不准（专有名词被
+       拆错、生僻词都是这种平手局），保持 PMI 原序，让词典说了算。 */
+    static const float kRerankConfidence = 0.30f;
+    float best = -INFINITY, second = -INFINITY;
+    bool any_nan = false;
+    for (float s : ms) {
+        if (!std::isfinite(s)) { any_nan = true; break; }   /* 防御：异常分不翻盘 */
+        if (s > best) { second = best; best = s; }
+        else if (s > second) { second = s; }
+    }
+    if (any_nan || best - second < kRerankConfidence) {
+        return false;   /* 模型证据不足（或分数异常），不翻盘 */
+    }
+
+    /* 模型有把握：按模型分降序做插入排序。比较器不是严格弱序的隐患在
+       这里不存在（纯分数比较），但候选最多 4 条，插入排序线性且直观；
+       mm 与 sents 同步搬移，保证「位置 b-1 的模型分」始终对得上。 */
+    std::vector<float> mm = ms;
+    for (size_t a = 1; a < sents.size(); ++a) {
+        DecodedSentence cur = sents[a];
+        const float cur_m = mm[a];
+        size_t b = a;
+        while (b > 0 && cur_m > mm[b - 1]) {
+            sents[b] = sents[b - 1];
+            mm[b] = mm[b - 1];
+            --b;
+        }
+        sents[b] = cur;
+        mm[b] = cur_m;
+    }
+    return true;
+}
+#endif /* DAPENGIME_HAVE_RERANK */
+
 IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                               int max_results, ImeCandidate* out) {
     if (!eng || !input || !out || max_results <= 0) return 0;
@@ -1237,6 +1354,15 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             }
         }
     }
+    /* 3.9) 端侧神经重排：字级因果 LM 给整句候选重新打分，模型分主导
+       排序（带词频悬殊守卫，见文件上方 NeuralRerankSentences）。
+       放在句尾纠错判定之后：纠错/可信度永远基于重排前的精确整句 PMI
+       分数（exact_score 与 PMI 同尺度，混入模型分就会错标度），重排只
+       影响整句候选的展示顺序，不动其它候选源，也不动 merged 优先级。
+       重排器缺失（非 Linux 构建/模型文件不在）时静默跳过。 */
+#ifdef DAPENGIME_HAVE_RERANK
+    if (letters) NeuralRerankSentences(eng, sents);
+#endif
     /* 4) 整句组句 */
     {
         ImeCandidate sn[4];

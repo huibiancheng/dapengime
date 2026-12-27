@@ -37,10 +37,33 @@ for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin
 done
 install -m644 "$ROOT/data/dicts.json" "$STAGE/usr/share/dapengime/dicts.json"
 
+# 端侧神经重排模型（msime/pinyin-ime-keystroke-reranker-8M，Apache-2.0）：
+# 装进 /usr/share/dapengime/reranker/，引擎按 <词库目录>/reranker 派生路径加载；
+# 模型缺失时 NeuralRerankOpen 返回 nullptr，整句重排自动关闭（优雅降级）。
+# LICENSE/NOTICE 一并放进 doc 目录满足 Apache-2.0 署名要求。
+RERANKER_MODEL="$ROOT/models/reranker-8m"
+if [ -f "$RERANKER_MODEL/lm_step.ort" ]; then
+    echo "[deb] 打包神经重排模型: $RERANKER_MODEL"
+    mkdir -p "$STAGE/usr/share/dapengime/reranker"
+    install -m644 "$RERANKER_MODEL/lm_step.ort" \
+                  "$RERANKER_MODEL/model.json" \
+                  "$RERANKER_MODEL/vocab.json" \
+                  "$STAGE/usr/share/dapengime/reranker/"
+    install -m644 "$RERANKER_MODEL/LICENSE" "$RERANKER_MODEL/NOTICE" \
+                  "$STAGE/usr/share/doc/dapeng-ime/" 2>/dev/null || true
+else
+    echo "[deb] 警告: 未找到重排模型 $RERANKER_MODEL/lm_step.ort，跳过（整句重排不可用）。" >&2
+fi
+
 # 设置程序（Flutter）：有构建产物就一并装进包，没有就只装引擎。
 # 先跑 apps/settings/build_linux.sh 生成，或用 DAPENGIME_SETTINGS_BUNDLE 指定。
 SETTINGS_BUNDLE="${DAPENGIME_SETTINGS_BUNDLE:-$ROOT/apps/settings/build/linux/x64/release/bundle}"
 DEPS="ibus (>= 1.5.0), libibus-1.0-5, libglib2.0-0, libstdc++6"
+# 引擎链接了 onnxruntime 就必须声明运行库依赖（精确 soname libonnxruntime.so.1.32
+# 由 libonnxruntime1.32 包提供）；没编重排的引擎不链接它，就不声明这个依赖。
+if ldd "$ENGINE" 2>/dev/null | grep -q libonnxruntime; then
+    DEPS="$DEPS, libonnxruntime1.32"
+fi
 if [ -x "$SETTINGS_BUNDLE/dapeng_settings" ]; then
     echo "[deb] 打包设置程序: $SETTINGS_BUNDLE"
     mkdir -p "$STAGE/usr/lib/dapengime/settings" \
@@ -65,6 +88,10 @@ cat > "$STAGE/usr/share/doc/dapeng-ime/README.md" <<'EOF'
 或直接执行：ibus engine dapeng
 
 词典位于 /usr/share/dapengime，用户词频写入 ~/.local/share/dapengime/user-ibus.txt。
+
+整句候选带端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，模型在
+/usr/share/dapengime/reranker/，按左上下文给整句打分、置信门控排序）。
+想临时关掉重排对比效果：DAPENGIME_RERANK=0 ibus-daemon -drx。
 EOF
 
 SIZE="$(du -sk "$STAGE/usr" | cut -f1)"

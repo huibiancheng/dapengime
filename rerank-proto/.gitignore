@@ -1,0 +1,11 @@
+# 编译产物（用 g++ 现场重编，见各 .cpp 头部注释）
+/dump_nbest
+/verify_rerank
+/test_rerank_e2e
+
+# gen_corpus_testset.py 从 aishell 生成的语料测试集（可重新生成）
+/testset_corpus.jsonl
+/testset_corpus_ctx.jsonl
+
+# 临时/空文件
+/val_err.txt
