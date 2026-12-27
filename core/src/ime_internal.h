@@ -640,6 +640,11 @@ struct ImeEngine {
     std::unordered_map<std::string,
         std::vector<std::pair<std::string, float>>> user_initials;
     bool user_initials_valid = false;
+    /* 缓存构建日（Unix 天数）。声母索引存的是"构建那一刻"的时间衰减值，
+       而引擎是长活进程（IBus 守护 / Android 服务一跑数天）——跨天不重建，
+       遗忘曲线就停在构建日，久不用的词不会淡出声母命中。
+       UserInitials() 每次比对今天，跨天整体重建（学词失效仍走 valid=false）。 */
+    uint16_t user_initials_day = 0;
 
     /* 引擎共享状态串行化锁：平台外壳可能把快照查询（ime_session_query_state）
        放后台线程、主线程同时做选词学习（ime_learn / 简拼索引失效重建），

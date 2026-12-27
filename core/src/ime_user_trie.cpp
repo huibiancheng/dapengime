@@ -352,6 +352,11 @@ int32_t UserTrie::Traverse(const char* key, size_t len, bool create) {
 
 void UserTrie::Add(const std::string& pinyin, const std::string& word,
                    float delta) {
+    AddDay(pinyin, word, delta, TodayDay());
+}
+
+void UserTrie::AddDay(const std::string& pinyin, const std::string& word,
+                      float delta, uint16_t day) {
     if (pinyin.empty() || word.empty() || delta == 0.0f) return;
     if (!IsCjkWord(word)) return;
     if (!Materialize()) return;
@@ -368,8 +373,11 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
             words_[e].count += delta;
             if (words_[e].count < 0.0f) words_[e].count = 0.0f;
             /* 真正选词（delta>0）才刷新"上次使用日"；降级（delta<0）不算使用，
-               不刷新——被改选的旧词 count 已归零，pad 是否新旧都进降级档。 */
-            if (delta > 0.0f) words_[e].pad = TodayDay();
+               不刷新——被改选的旧词 count 已归零，pad 是否新旧都进降级档。
+               day=0（旧版无日期列的 WAL 重放）也不刷新：保留快照里的已知
+               日期，比重置为重放日更接近真相——否则未达整理阈值的用户每次
+               重启遗忘曲线都被冻结，压缩前永远不衰减。 */
+            if (delta > 0.0f && day != 0) words_[e].pad = day;
             existed = true;
             break;
         }
@@ -380,7 +388,8 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
         ne.next = (u_[s].term >= 0) ? (uint32_t)u_[s].term : kNoNext;
         ne.off = (uint32_t)pool_.size();
         ne.len = (uint16_t)word.size();
-        ne.pad = TodayDay();   /* 新词记下首次选择日，供时间衰减 */
+        /* 新词记下首次选择日，供时间衰减；日期未知按今天兜底 */
+        ne.pad = (day != 0) ? day : TodayDay();
         ne.count = delta;
         pool_.append(word.data(), word.size());
         words_.push_back(ne);
@@ -390,9 +399,14 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
     if (!replaying_) {
         /* 计数累加也要落日志：原先只有"新词"才写 WAL，同一个词选第二次时
            内存里 count=2、磁盘上仍是 1，重开引擎后次数倒退回 1 ——
-           "选过 2 次才算常用" 的判断就永远成立不了。 */
+           "选过 2 次才算常用" 的判断就永远成立不了。
+
+           第 4 列 = 事件日（Unix 天数）：重启重放时按真实事件日恢复
+           last_day，不再把 pad 重置为重放日。旧版引擎只读前 3 列
+           （atof 在 \t 处停下），向前兼容。 */
         if (log_out_.is_open()) {
-            log_out_ << pinyin << '\t' << word << '\t' << delta << '\n';
+            log_out_ << pinyin << '\t' << word << '\t' << delta
+                     << '\t' << (int)((day != 0) ? day : TodayDay()) << '\n';
             log_out_.flush();
         }
         MaybeCompact();
@@ -612,7 +626,15 @@ int UserTrie::ReplayLog() {
         /* 负数=降级（同键下用户改选了别的词），必须重放，否则重开后旧词又回来 */
         if (wd.empty() || d == 0.0f) continue;
         if (!IsCjkWord(wd)) continue;   /* 丢掉历史脏数据 */
-        Add(py, wd, d);
+        /* 第 4 列 = 事件日（新格式）。旧版 3 列行没有日期 → day=0，
+           重放不重置已有条目的 last_day（见 AddDay 注释）。 */
+        uint16_t day = 0;
+        const size_t p3 = line.find('\t', p2 + 1);
+        if (p3 != std::string::npos) {
+            const long v = std::atol(line.c_str() + p3 + 1);
+            if (v > 0) day = (uint16_t)v;
+        }
+        AddDay(py, wd, d, day);
         ++n;
     }
     replaying_ = false;

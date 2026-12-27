@@ -97,13 +97,17 @@ IME_API int ime_query_t9(ImeEngine* eng, const char* digits,
        整串数字、一次只出少量候选，选中的映射已经是强证据，再用 10200
        折算下去会落到普通词频（log 3~6）之下，等于白学。这里给 8.0
        起步（相当于词频一亿），多选一次再加，保证下次重打排第一。
+       计数吃时间衰减（UserEffectiveCount，与全键盘路径一致）：8.0 起步是
+       "学过即强证据"的语义、保留，但衰减作用在计数贡献上——久不用的词
+       不会靠当年攒的次数永远霸着九宫格第一位。
        syl=0：用户学过就是最强的证据，不吃单字罚。 */
     {
         std::vector<ime::UserHit> uh;
         eng->user.Exact(digits, uh);
         for (const ime::UserHit& h : uh) {
             if (h.word.empty() || !CandUtf8Valid(h.word.c_str())) continue;
-            const float w = 8.0f + std::log10(1.0f + h.count);
+            const float w = 8.0f +
+                std::log10(1.0f + UserEffectiveCount(h.count, h.last_day));
             auto it = index.find(h.word);
             if (it == index.end()) {
                 index.emplace(h.word, hits.size());

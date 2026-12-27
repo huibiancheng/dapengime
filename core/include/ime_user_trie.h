@@ -14,7 +14,9 @@
  *
  * 持久化：快照 + WAL
  *   xxx.dat  [header][DatUnit × cap][uint32 n][Entry × n][uint32 ps][pool]
- *   xxx.txt  每行 "拼音\t词\t次数"（沿用旧格式，可直接当 WAL 重放）
+ *   xxx.txt  每行 "拼音\t词\t次数\t事件日"（事件日 = 选词当天的 Unix 天数，
+ *            供时间衰减在重启重放后恢复 last_day；旧的 3 列无日期行也兼容——
+ *            重放不重置已有条目的 last_day，新条目按今天兜底）
  *
  * 启动时 .dat 直接 mmap 只读，查询走映射，零拷贝；
  * 只有真正写入（学习新词）或需要重放 WAL 时才拷进可写数组。
@@ -108,6 +110,12 @@ private:
     void UnmapSnapshot();
     int  ReplayLog();
     void MaybeCompact();
+    /* 带事件日的写入：day = 选词事件发生时的 Unix 天数（WAL 第 4 列）。
+       day=0 表示日期未知（旧版无日期列的 WAL）：已有条目保持原 pad 不动
+       （快照里的已知日期比"重置为重放日"更接近真相，否则遗忘曲线在整理
+       前被冻结），新条目按今天兜底。Add() 是活写入口，恒传今天。 */
+    void AddDay(const std::string& pinyin, const std::string& word,
+                float delta, uint16_t day);
 
     /* 只读访问：有快照映射时读映射，否则读可写数组 */
     const DatUnit* U() const { return snap_ ? snap_u_ : u_.data(); }

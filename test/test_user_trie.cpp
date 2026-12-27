@@ -7,9 +7,12 @@
 
 #include "ime_user_trie.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -306,6 +309,81 @@ static void TestPersistence(const char* dat, const char* log) {
     }
 }
 
+/* WAL 日期列：重放必须恢复事件日，而不是把 pad 重置为重放日。
+   旧版 WAL 只有 3 列（无日期），每次重启重放都会把未压缩条目的
+   last_day 刷成"今天"——轻中度用户（写入未达 compact_threshold、
+   迟迟不整理快照）的遗忘曲线被永久冻结，压缩前持续失效。 */
+static void TestWALDay(const char* dat, const char* log) {
+    std::printf("[WAL 日期列与重启衰减]\n");
+    const uint16_t today = (uint16_t)(std::time(nullptr) / 86400);
+
+    /* 1) 新格式 4 列 WAL（无快照直接重放）：last_day 必须等于事件日。
+          旧代码会把 pad 刷成今天 → 这条断言失败，是真正的回归信号。 */
+    {
+        std::remove(dat);
+        std::remove(log);
+        FILE* f = std::fopen(log, "wb");
+        std::fprintf(f, "kaifa\t开发\t1\t1000\n");
+        std::fclose(f);
+        UserTrie t;
+        t.Open(dat, log);
+        std::vector<UserHit> hits;
+        t.Exact("kaifa", hits);
+        Check(hits.size() == 1 && CountOf(hits, "开发") == 1.0f &&
+              hits[0].last_day == 1000,
+              "4 列 WAL 重放恢复事件日（last_day=1000，非今天）");
+    }
+
+    /* 2) 活写 → 重启：WAL 必须带日期列，重启后 last_day = 写入日 */
+    {
+        std::remove(dat);
+        std::remove(log);
+        {
+            UserTrie t;
+            t.Open(dat, log);
+            t.Add("shezhi", "设置", 1.0f);
+            /* 不 Save 直接析构，模拟未达整理阈值 */
+        }
+        {
+            UserTrie t2;
+            t2.Open(dat, log);
+            std::vector<UserHit> hits;
+            t2.Exact("shezhi", hits);
+            Check(hits.size() == 1 && hits[0].count == 1.0f &&
+                  hits[0].last_day == today,
+                  "活写 WAL 带日期列，重启后 last_day=写入日");
+        }
+        std::ifstream lf(log);
+        std::string line;
+        std::getline(lf, line);
+        Check((int)std::count(line.begin(), line.end(), '\t') == 3,
+              "WAL 行是 4 列（拼音/词/次数/日期）");
+    }
+
+    /* 3) 旧 3 列行（升级遗留）：count 正常累加，已有条目 pad 不被重置 */
+    {
+        std::remove(dat);
+        std::remove(log);
+        {
+            UserTrie t;
+            t.Open(dat, log);
+            t.Add("laojian", "老键", 1.0f);
+            t.Save();   /* 快照含 pad，WAL 截断 */
+        }
+        {
+            std::ofstream lf(log, std::ios::app);
+            lf << "laojian\t老键\t1\n";   /* 手工追加旧格式行 */
+        }
+        UserTrie t2;
+        t2.Open(dat, log);
+        std::vector<UserHit> hits;
+        t2.Exact("laojian", hits);
+        Check(hits.size() == 1 && CountOf(hits, "老键") == 2.0f &&
+              hits[0].last_day == today,
+              "旧 3 列行：count 累加、已有条目 pad 不被重置");
+    }
+}
+
 /* 大规模随机数据：正确性 + 性能 + 内存 */
 static void TestScale(const char* dat, const char* log) {
     std::printf("[规模与性能]\n");
@@ -417,6 +495,7 @@ int main() {
     TestDigitKeysAndGuard(dat, log);
     TestRelocation(dat, log);
     TestPersistence(dat, log);
+    TestWALDay(dat, log);
     TestScale(dat, log);
 
     std::remove(dat);

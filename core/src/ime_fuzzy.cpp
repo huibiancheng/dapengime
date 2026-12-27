@@ -54,7 +54,11 @@ static std::string UserInitialsKey(const std::string& pinyin) {
 
 const std::unordered_map<std::string,
     std::vector<std::pair<std::string, float>>>& UserInitials(ImeEngine* eng) {
-    if (!eng->user_initials_valid) {
+    /* 跨天自动失效：缓存存的是构建时刻的衰减值，引擎长活（守护进程/
+       Android 服务跑数天），不跨天刷新的话遗忘曲线停在构建那天。
+       重建是懒触发的（当天首次简拼查询），每天最多一次全库扫描。 */
+    const uint16_t today = (uint16_t)(std::time(nullptr) / 86400);
+    if (!eng->user_initials_valid || eng->user_initials_day != today) {
         eng->user_initials.clear();
         std::vector<ime::UserHit> all;
         eng->user.Prefix("", all);
@@ -73,6 +77,7 @@ const std::unordered_map<std::string,
                                                  UserEffectiveCount(h.count, h.last_day));
         }
         eng->user_initials_valid = true;
+        eng->user_initials_day = today;
     }
     return eng->user_initials;
 }
