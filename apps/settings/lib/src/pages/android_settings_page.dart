@@ -1,15 +1,18 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../android_channel.dart';
+import '../dict_bridge.dart';
+import '../widgets/dictionary_section.dart';
 import '../widgets/section_card.dart';
 
 /// 安卓嵌入版设置页：由 IME 的 SettingsActivity（add-to-app）加载。
+/// 底部 Tab（iOS 风格）分两块：
+///   键盘：26 键 / 九宫格 / 声韵双拼 默认布局
+///   词库：英文词库下载（原生桥代理）+ 清空用户词库
 /// 与桌面版 SettingsPage 的差别：
 ///   - 安卓 IME 不读 config.json，所以没有每页候选数/翻页键这些项；
-///   - 键盘布局、词库下载、清空词库都经 [AndroidNativeBridge]
-///     走原生，下载进度从 EventChannel 推回来。
+///   - 词库卡片与桌面端共用 [DictionarySection]，只是后端走原生桥
+///     （[AndroidDictBackend]），下载进度从 EventChannel 推回来。
 class AndroidSettingsPage extends StatefulWidget {
   const AndroidSettingsPage({super.key, this.bridgeOverride});
 
@@ -21,36 +24,38 @@ class AndroidSettingsPage extends StatefulWidget {
 }
 
 class _AndroidSettingsPageState extends State<AndroidSettingsPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late final AndroidNativeBridge _bridge;
-  StreamSubscription<ResourceEvent>? _events;
+  late final AndroidDictBackend _dictBackend;
+  late final TabController _tab;
 
   bool _loading = true;
   String? _error;
   int _layoutMode = -1;
-  DownloadableStatus _eng = DownloadableStatus.unknown;
-  int _engTotal = 0;
-  String? _sandboxDir;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bridge = widget.bridgeOverride ?? AndroidNativeBridge();
+    _dictBackend = AndroidDictBackend(bridge: _bridge);
+    _tab = TabController(length: 2, vsync: this);
+    _tab.addListener(() {
+      if (!_tab.indexIsChanging) setState(() {});
+    });
     _bootstrap();
-    // 通道断开之类的流错误这里吞掉：状态可以重进页面再拉，不值得弹窗。
-    _events = _bridge.events().listen(_onEvent, onError: (_) {});
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _events?.cancel();
+    _tab.dispose();
+    _dictBackend.dispose();
     super.dispose();
   }
 
-  /// 回到前台重拉一遍状态：下载可能在后台完成，
-  /// 键盘长按「中/英」菜单也可能改过默认布局。
+  /// 回到前台重拉一遍布局状态：键盘长按「中/英」菜单也可能改过默认布局。
+  /// （词库状态由 DictionarySection 自己在回前台时刷新。）
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _bootstrap();
@@ -58,16 +63,10 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
 
   Future<void> _bootstrap() async {
     try {
-      final List<Object?> results = await Future.wait(<Future<Object?>>[
-        _bridge.getLayoutMode(),
-        _bridge.getEngStatus(),
-        _bridge.getSandboxDir(),
-      ]);
+      final int mode = await _bridge.getLayoutMode();
       if (!mounted) return;
       setState(() {
-        _layoutMode = results[0] as int;
-        _eng = results[1] as DownloadableStatus;
-        _sandboxDir = results[2] as String?;
+        _layoutMode = mode;
         _loading = false;
       });
     } catch (error) {
@@ -76,38 +75,6 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
         _error = '$error';
         _loading = false;
       });
-    }
-  }
-
-  Future<void> _refreshStatuses() async {
-    try {
-      final DownloadableStatus eng = await _bridge.getEngStatus();
-      if (!mounted) return;
-      setState(() {
-        _eng = eng;
-        _engTotal = 0;
-      });
-    } catch (_) {
-      // 刷不出来就算了，下次事件或重进页面再试
-    }
-  }
-
-  void _onEvent(ResourceEvent event) {
-    if (!mounted) return;
-    if (event.phase == 'progress') {
-      setState(() {
-        if (event.isEng) {
-          _eng = DownloadableStatus(
-              installed: false, bytes: event.done, downloading: true);
-          _engTotal = event.total;
-        }
-      });
-    } else if (event.phase == 'ready') {
-      _refreshStatuses();
-      _toast('英文词库已安装，下一次输入英文词就会进候选');
-    } else if (event.phase == 'error') {
-      _refreshStatuses();
-      _toast('下载失败：${event.message ?? '未知原因'}');
     }
   }
 
@@ -120,78 +87,6 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
       if (!mounted) return;
       setState(() => _layoutMode = previous);
       _toast('切换布局失败：$error');
-    }
-  }
-
-  Future<void> _download() async {
-    try {
-      await _bridge.downloadEng();
-      if (!mounted) return;
-      setState(() {
-        _eng = const DownloadableStatus(
-            installed: false, bytes: 0, downloading: true);
-        _engTotal = 0;
-      });
-    } catch (error) {
-      _toast('发起下载失败：$error');
-    }
-  }
-
-  Future<void> _removeResource() async {
-    final bool confirmed = await _confirm(
-      title: '删除英文词库',
-      message: '删除后英文词不再进候选，中文输入不受影响；\n随时可以在这里重新下载。',
-      confirmLabel: '删除',
-    );
-    if (!confirmed) return;
-    try {
-      await _bridge.removeEng();
-      await _refreshStatuses();
-      if (!mounted) return;
-      _toast('已删除英文词库');
-    } catch (error) {
-      _toast('删除失败：$error');
-    }
-  }
-
-  Future<bool> _confirm({
-    required String title,
-    required String message,
-    required String confirmLabel,
-  }) async {
-    final bool? ok = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    );
-    return ok ?? false;
-  }
-
-  Future<void> _clearUserDict() async {
-    final bool confirmed = await _confirm(
-      title: '清空用户词库',
-      message: '确定要删除所有学习到的词频和自定义词吗？',
-      confirmLabel: '清空',
-    );
-    if (!confirmed) return;
-    try {
-      await _bridge.clearUserDict();
-      if (!mounted) return;
-      _toast('已清空用户词库');
-    } catch (error) {
-      _toast('清空失败：$error');
     }
   }
 
@@ -208,15 +103,26 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
     return Scaffold(
       appBar: AppBar(
         title: const Text('大鹏输入法 · 设置'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Container(
-            height: 1,
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-        ),
       ),
       body: _buildBody(),
+      bottomNavigationBar: _loading || _error != null
+          ? null
+          : NavigationBar(
+              selectedIndex: _tab.index,
+              onDestinationSelected: (int i) => _tab.animateTo(i),
+              destinations: const <Widget>[
+                NavigationDestination(
+                  icon: Icon(Icons.keyboard_outlined),
+                  selectedIcon: Icon(Icons.keyboard),
+                  label: '键盘',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.menu_book_outlined),
+                  selectedIcon: Icon(Icons.menu_book),
+                  label: '词库',
+                ),
+              ],
+            ),
     );
   }
 
@@ -240,37 +146,41 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
       );
     }
 
-    final ThemeData theme = Theme.of(context);
+    return TabBarView(
+      controller: _tab,
+      children: <Widget>[
+        _buildKeyboardTab(),
+        _buildDictTab(),
+      ],
+    );
+  }
+
+  Widget _pageFrame(List<Widget> children) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 40),
-          children: <Widget>[
-            Text(
-              '改动立即生效，不用重启输入法。',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
-            const SizedBox(height: 16),
-            _buildLayoutCard(),
-            const SizedBox(height: 16),
-            _buildResourceCard(
-              title: '英文候选',
-              nameLabel: '英文词库',
-              status: _eng,
-              total: _engTotal,
-              downloadLabel: '下载英文词库（约 400KB）',
-              hint: '英文词库约 400KB，不随安装包分发，需要时从 GitHub 下载'
-                  '（直连不通会自动换镜像）；下载后下一次输入英文词就会进候选，'
-                  '不下载时英文输入没有候选，中文输入不受影响。',
-            ),
-            const SizedBox(height: 16),
-            _buildClearCard(),
-          ],
+          children: children,
         ),
       ),
     );
+  }
+
+  // ------------------------------------------------------------------
+  // Tab 1：键盘（默认布局）
+  // ------------------------------------------------------------------
+  Widget _buildKeyboardTab() {
+    final ThemeData theme = Theme.of(context);
+    return _pageFrame(<Widget>[
+      Text(
+        '改动立即生效，不用重启输入法。',
+        style: theme.textTheme.bodySmall
+            ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+      const SizedBox(height: 16),
+      _buildLayoutCard(),
+    ]);
   }
 
   Widget _buildLayoutCard() {
@@ -318,112 +228,19 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage>
     );
   }
 
-  /// 英文词库卡片：状态行 + 下载中进度条 + 下载/删除按钮 + 说明。
-  Widget _buildResourceCard({
-    required String title,
-    required String nameLabel,
-    required DownloadableStatus status,
-    required int total,
-    required String downloadLabel,
-    required String hint,
-  }) {
-    final ThemeData theme = Theme.of(context);
-    String sizeText(int bytes) => '${(bytes / 1024).toStringAsFixed(0)}KB';
-
-    String statusText;
-    if (status.downloading) {
-      final String pct = total > 0
-          ? ' ${(status.bytes * 100 / total).toStringAsFixed(0)}%'
-          : '…';
-      statusText = '$nameLabel：下载中$pct'
-          '${status.bytes > 0 ? '（${sizeText(status.bytes)}）' : ''}';
-    } else if (status.installed) {
-      statusText = '$nameLabel：已安装（${sizeText(status.bytes)}）';
-    } else {
-      statusText = '$nameLabel：未安装';
-    }
-
-    return SectionCard(
-      title: title,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(statusText, style: theme.textTheme.bodyMedium),
-          if (status.downloading) ...<Widget>[
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: total > 0
-                    ? (status.bytes / total).clamp(0.0, 1.0)
-                    : null,
-                minHeight: 6,
-              ),
+  // ------------------------------------------------------------------
+  // Tab 2：词库（英文词库下载 + 清空用户词库）
+  // ------------------------------------------------------------------
+  Widget _buildDictTab() {
+    return _pageFrame(<Widget>[
+      Text(
+        '词库下载后立即生效，不用重启输入法；直连 GitHub 不通时会自动换镜像。',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-          ],
-          const SizedBox(height: 12),
-          if (status.downloading)
-            FilledButton(
-              onPressed: null,
-              child: const Text('正在下载'),
-            )
-          else if (status.installed)
-            OutlinedButton(
-              onPressed: _removeResource,
-              child: Text('删除$nameLabel'),
-            )
-          else
-            FilledButton(
-              onPressed: _download,
-              child: Text(downloadLabel),
-            ),
-          const SizedBox(height: 10),
-          Text(
-            hint,
-            style: theme.textTheme.bodySmall
-                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ],
       ),
-    );
-  }
-
-  Widget _buildClearCard() {
-    final ThemeData theme = Theme.of(context);
-    final String? dir = _sandboxDir;
-    return SectionCard(
-      title: '用户词库',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            '清空后，已学习到的词频和自定义词都会删除，词典本身不受影响。',
-            style: theme.textTheme.bodySmall
-                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-          if (dir != null) ...<Widget>[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: theme.colorScheme.outlineVariant),
-              ),
-              child: SelectableText(
-                dir,
-                style: const TextStyle(fontSize: 12.5, height: 1.4),
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-          FilledButton(
-            onPressed: _clearUserDict,
-            child: const Text('清空用户词库'),
-          ),
-        ],
-      ),
-    );
+      const SizedBox(height: 16),
+      DictionarySection(backend: _dictBackend),
+    ]);
   }
 }

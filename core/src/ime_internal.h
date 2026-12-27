@@ -10,6 +10,7 @@
 #include "ime_english.h"
 #include "ime_filemap.h"
 #include "ime_fst.h"
+#include "ime_pro.h"
 #include "ime_syllables.h"
 #include "ime_user_trie.h"
 
@@ -602,6 +603,9 @@ struct ImeEngine {
     ime::EmojiIndex emoji;   /* 表情索引，缺 emoji.bin 时 query 恒返回 0 */
     ime::EngIndex english;   /* 英文词库，缺 eng.bin 时英文候选自动关闭；
                                 ensure_fresh 每次查询核对文件，下载后即时生效 */
+    ime::ProDicts pro;       /* 专业领域词库（按需下载，pro/pro_*.txt），
+                                一个都没有时 ready()=false 自动跳过；
+                                ensure_fresh 每次查询核对，下载后即时生效 */
     ime::UserTrie user;
     std::string user_path;
     std::string user_dat;

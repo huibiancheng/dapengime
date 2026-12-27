@@ -47,7 +47,7 @@ if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 
 echo [1/10] Compiling core sources ...
 set "OBJS="
-set "CORE=ime_fst ime_core ime_session ime_t9 ime_emoji ime_english ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9"
+set "CORE=ime_fst ime_core ime_session ime_t9 ime_emoji ime_english ime_pro ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9"
 for %%s in (%CORE%) do (
     "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" -c "%ROOT%\core\src\%%s.cpp" -o "%OUT%\obj\%%s.obj"
     if errorlevel 1 exit /b 1
@@ -56,7 +56,7 @@ for %%s in (%CORE%) do (
 
 rem --- [2/10] test executables ------------------------------------------------
 echo [2/10] Linking test executables ...
-for %%t in (test_regress test_config test_user_trie test_learn test_english test_core) do (
+for %%t in (test_regress test_config test_user_trie test_learn test_english test_pro test_core) do (
     "%GXX%" -std=c++17 -O2 -I"%ROOT%\core\include" -I"%ROOT%\core\src" -I"%ROOT%\test" "%~dp0%%t.cpp" !OBJS! -o "%OUT%\%%t.exe" -static -lole32 -luser32 -ladvapi32
     if errorlevel 1 exit /b 1
 )
@@ -92,6 +92,10 @@ del "%OUT%\test_learn_user.txt" 2>nul
 
 echo [8/10] test_english ...
 "%OUT%\test_english.exe"
+if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
+
+echo [8b/10] test_pro (专业词库 + 用户词清空) ...
+"%OUT%\test_pro.exe"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 
 echo [9/10] test_core (smoke) ...

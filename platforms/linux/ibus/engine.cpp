@@ -138,6 +138,22 @@ struct EngineState {
         }
         cfg = loaded;
         pageSize = cfg.candidates_per_page;
+
+        /* 设置页「清空用户词库」：设置页删词库文件并写 .clear-user 标记，
+           引擎在这里真正清内存（ime_user_wipe）并删标记。reloadConfig 在
+           焦点切回窗口时也会调，所以"清空后切回打字窗口即生效"。 */
+        char cfg_path[4096];
+        if (ime_config_path(cfg_path, static_cast<int>(sizeof cfg_path)) > 0) {
+            std::string dir(cfg_path);
+            const size_t sep = dir.find_last_of('/');
+            if (sep != std::string::npos) {
+                const std::string marker = dir.substr(0, sep + 1) + ".clear-user";
+                if (fileReadable(marker)) {
+                    ime_user_wipe(g_engine);
+                    std::remove(marker.c_str());
+                }
+            }
+        }
     }
 
     std::string buffer;

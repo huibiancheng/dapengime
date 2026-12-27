@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "note": "打包词库清单：每个运行时产物在这里有名字、角色和默认排序。order 越小优先级越高，weight 是候选分数的相对倍数（1.0 = 不变）。",
+  "dicts": [
+    {
+      "id": "user",
+      "name": "用户词库",
+      "role": "user",
+      "order": 10,
+      "weight": 1.5,
+      "optional": true,
+      "files": [
+        "user.txt"
+      ],
+      "description": "学习到的词频和自造词，存在用户目录，不在包里；权重最高，选过一次就压过基础词库"
+    },
+    {
+      "id": "base",
+      "name": "基础词库",
+      "role": "main",
+      "order": 20,
+      "weight": 1.0,
+      "optional": false,
+      "files": [
+        "base.fst",
+        "keys.bin",
+        "candidates.bin"
+      ],
+      "description": "95 万通用词条 / 64.4 万拼音键，全拼、混拼、整句的主词典"
+    },
+    {
+      "id": "abbrev",
+      "name": "简拼词库",
+      "role": "abbrev-index",
+      "order": 30,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "abbrev.bin"
+      ],
+      "description": "声母简拼索引（wsm → 为什么），缺失时只退化成全拼"
+    },
+    {
+      "id": "initial",
+      "name": "声母单字表",
+      "role": "initial",
+      "order": 40,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "initial.bin"
+      ],
+      "description": "26 个首字母 → 高频单字，声母整句的字级边"
+    },
+    {
+      "id": "bigram_seed",
+      "name": "字级搭配种子",
+      "role": "bigram",
+      "order": 50,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "bigram_seed.bin"
+      ],
+      "description": "字与字的搭配概率，整句组句用"
+    },
+    {
+      "id": "word_bigram",
+      "name": "词级搭配表",
+      "role": "word-bigram",
+      "order": 60,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "word_bigram.bin"
+      ],
+      "description": "词与词的转移概率，决定整句里哪个词接哪个词"
+    },
+    {
+      "id": "word_trigram",
+      "name": "三元搭配表",
+      "role": "word-trigram",
+      "order": 65,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "word_trigram.bin"
+      ],
+      "description": "三个词的条件搭配概率，整句 n-best 重排用"
+    },
+    {
+      "id": "emoji",
+      "name": "表情词库",
+      "role": "emoji",
+      "order": 70,
+      "weight": 1.0,
+      "optional": true,
+      "files": [
+        "emoji.bin"
+      ],
+      "description": "输入 : 触发的表情检索"
+    },
+    {
+      "id": "english",
+      "name": "英文词库",
+      "role": "english",
+      "order": 75,
+      "weight": 1.0,
+      "optional": true,
+      "installed": false,
+      "format": "eng-bin",
+      "files": [
+        "eng.bin"
+      ],
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-eng-1/eng.bin",
+      "size": 408991,
+      "sha256": "567dc3d3a77bc1cc7ace73cf6aeeffc8bf5b76b85ac31d4a60e1591a94ed5857",
+      "word_count": 30119,
+      "license": "SUBTLEX-US 词频数据（研究用途请注明出处）+ 人工整理补充词表",
+      "description": "中英混输的英文候选（30119 词：SUBTLEX-US 口语词频前 3 万 + 科技/品牌补充）。缺 eng.bin 时自动关闭；下载后即时生效，无需重启。构建工具 tools/build_eng.cpp"
+    },
+    {
+      "id": "it",
+      "name": "信息技术词库",
+      "role": "pro",
+      "order": 110,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_it.txt",
+      "size": 536763,
+      "sha256": "c57e4de146f42368309f445c9f5b1c8bb7f24f87d9b7a693970b98d1e3783644",
+      "word_count": 16000,
+      "license": "MIT",
+      "description": "清华 THUOCL 信息技术词库（16000 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "medical",
+      "name": "医学词库",
+      "role": "pro",
+      "order": 120,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_medical.txt",
+      "size": 645658,
+      "sha256": "a8ad004869eaa790589e050de28b6d46f0ee9ef7389abf5c9e4102c92857355f",
+      "word_count": 18749,
+      "license": "MIT",
+      "description": "清华 THUOCL 医学词库（18749 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "law",
+      "name": "法律词库",
+      "role": "pro",
+      "order": 130,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_law.txt",
+      "size": 564474,
+      "sha256": "7b1954d8698ee8340404f18658e9a61aa045a295aa77315df13def8aa7560bf3",
+      "word_count": 9896,
+      "license": "MIT",
+      "description": "清华 THUOCL 法律词库（9896 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "caijing",
+      "name": "财经词库",
+      "role": "pro",
+      "order": 140,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_caijing.txt",
+      "size": 108275,
+      "sha256": "60dd99028e3b57200cad2c9a4ad57c4f45c26a08c82f386f68291669be2095c2",
+      "word_count": 3830,
+      "license": "MIT",
+      "description": "清华 THUOCL 财经词库（3830 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "car",
+      "name": "汽车词库",
+      "role": "pro",
+      "order": 150,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "thuocl-txt",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_car.txt",
+      "size": 32492,
+      "sha256": "58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c",
+      "word_count": 1752,
+      "license": "MIT",
+      "description": "清华 THUOCL 汽车词库（1752 条，DF 词频）",
+      "available": false,
+      "pending": "本地缺少带拼音的源数据，暂不可下载"
+    },
+    {
+      "id": "food",
+      "name": "饮食词库",
+      "role": "pro",
+      "order": 160,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_food.txt",
+      "size": 295355,
+      "sha256": "932071cf9afb10f283c1f729029ebbe3529f075d1ba88760ed8ffc0038ac2584",
+      "word_count": 8973,
+      "license": "MIT",
+      "description": "清华 THUOCL 饮食词库（8973 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "chengyu",
+      "name": "成语词库",
+      "role": "pro",
+      "order": 170,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_chengyu.txt",
+      "size": 291280,
+      "sha256": "fda2d7787b68ce3b9d8a4906f0b855eab2235c234d7ab89303d2b2b3de32fbbe",
+      "word_count": 8519,
+      "license": "MIT",
+      "description": "清华 THUOCL 成语词库（8519 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "diming",
+      "name": "地名词库",
+      "role": "pro",
+      "order": 180,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_diming.txt",
+      "size": 1357444,
+      "sha256": "7eea7e2c20f0577da7db60a2d343dc8d50dc9c189d469d5fda3c786a10df9313",
+      "word_count": 0,
+      "license": "MIT",
+      "description": "清华 THUOCL 地名词库（0 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "lishimingren",
+      "name": "历史名人词库",
+      "role": "pro",
+      "order": 190,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_lishimingren.txt",
+      "size": 345207,
+      "sha256": "76da83a477578a1e597c74e27bcd6d4d49a3a8419e056d354d8493c6f3fd49fe",
+      "word_count": 13658,
+      "license": "MIT",
+      "description": "清华 THUOCL 历史名人词库（13658 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "poem",
+      "name": "诗词词库",
+      "role": "pro",
+      "order": 200,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_poem.txt",
+      "size": 620788,
+      "sha256": "dbbefdef104d52f4b2a572f0e7293f86931a8e182f5141b7ea488007b291955f",
+      "word_count": 13703,
+      "license": "MIT",
+      "description": "清华 THUOCL 诗词词库（13703 条，DF 词频）",
+      "available": true
+    },
+    {
+      "id": "animal",
+      "name": "动物词库",
+      "role": "pro",
+      "order": 210,
+      "weight": 1.2,
+      "optional": true,
+      "installed": false,
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_animal.txt",
+      "size": 648158,
+      "sha256": "bdd15a51bf9f75cd2b06563aabc69414e9ee8a4d3ebb24d0506e611d4a62e372",
+      "word_count": 17287,
+      "license": "MIT",
+      "description": "清华 THUOCL 动物词库（17287 条，DF 词频）",
+      "available": true
+    }
+  ],
+  "remote": {
+    "release": "dicts-thuocl-1",
+    "license": "MIT",
+    "source": "https://github.com/thunlp/THUOCL",
+    "note": "专业词库按需下载；order 决定默认排序，用户可在设置页调整"
+  }
+}

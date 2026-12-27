@@ -46,12 +46,27 @@ bool EngIndex::StatPath(const std::string& path, long long* size,
     return true;
 }
 
-bool EngIndex::load(const std::string& path) {
+bool EngIndex::load() {
     words_.clear();
     loaded_ = false;
+    active_ = -1;
     stat_size_ = -1;
     stat_mtime_ = -1;
+    for (size_t i = 0; i < paths_.size(); ++i) {
+        if (LoadOne(paths_[i], static_cast<int>(i))) return true;
+    }
+    return false;
+}
 
+bool EngIndex::load(const std::string& path) {
+    paths_.clear();
+    if (!path.empty()) paths_.push_back(path);
+    return load();
+}
+
+/* 载入单个候选文件；成功置 loaded_/active_ 并记录签名。
+   失败保持清空状态（功能自动关），由调用方决定要不要试下一个候选。 */
+bool EngIndex::LoadOne(const std::string& path, int idx) {
     std::ifstream in(path.c_str(), std::ios::binary);
     if (!in) return false;
 
@@ -62,7 +77,8 @@ bool EngIndex::load(const std::string& path) {
 
     uint32_t count = 0;
     if (!ReadU32(in, &count) || count == 0 || count > 200000) return false;
-    words_.reserve(count);
+    std::vector<Entry> words;
+    words.reserve(count);
 
     for (uint32_t i = 0; i < count; ++i) {
         uint16_t len = 0;
@@ -74,41 +90,63 @@ bool EngIndex::load(const std::string& path) {
             if (c < 'a' || c > 'z') return false;   /* 只认纯小写词 */
         }
         if (!ReadU32(in, &e.per_million)) return false;
-        words_.push_back(std::move(e));
+        words.push_back(std::move(e));
     }
-    if (words_.empty()) return false;
+    if (words.empty()) return false;
 
     /* 构建器保证升序；这里再排一次防御脏文件（3 万词排序不到 1ms） */
-    std::sort(words_.begin(), words_.end(),
+    std::sort(words.begin(), words.end(),
               [](const Entry& a, const Entry& b) { return a.word < b.word; });
+    words_ = std::move(words);
 
     /* 记录文件签名，供 ensure_fresh 比对 */
     long long sz = 0, mt = 0;
     if (!StatPath(path, &sz, &mt)) return false;
     stat_size_ = sz;
     stat_mtime_ = mt;
+    active_ = idx;
     loaded_ = true;
     return true;
 }
 
 void EngIndex::ensure_fresh() {
-    if (path_.empty()) return;
-    long long sz = 0, mt = 0;
-    const bool exists = StatPath(path_, &sz, &mt);
-    if (loaded_) {
-        if (!exists) {
-            /* 文件被删（卸载词库）：立即停用 */
+    if (paths_.empty()) return;
+
+    /* 按优先级收存在的候选 */
+    std::vector<int> existing;
+    std::vector<long long> esz, emt;
+    for (size_t i = 0; i < paths_.size(); ++i) {
+        long long sz = 0, mt = 0;
+        if (StatPath(paths_[i], &sz, &mt)) {
+            existing.push_back(static_cast<int>(i));
+            esz.push_back(sz);
+            emt.push_back(mt);
+        }
+    }
+    if (existing.empty()) {
+        /* 全部被删（卸载词库）：立即停用 */
+        if (loaded_) {
             words_.clear();
             loaded_ = false;
+            active_ = -1;
             stat_size_ = -1;
             stat_mtime_ = -1;
-        } else if (sz != stat_size_ || mt != stat_mtime_) {
-            /* 文件被更新（重新下载）：重载；失败则停用 */
-            load(path_);
         }
-    } else if (exists) {
-        /* 文件刚出现（首次下载）：载入 */
-        load(path_);
+        return;
+    }
+    /* 当前生效文件没变：不用动 */
+    if (loaded_ && active_ == existing[0] &&
+        esz[0] == stat_size_ && emt[0] == stat_mtime_) {
+        return;
+    }
+    /* 换了文件或文件被更新：按优先级逐个试，装不出来的跳过 */
+    words_.clear();
+    loaded_ = false;
+    active_ = -1;
+    stat_size_ = -1;
+    stat_mtime_ = -1;
+    for (size_t k = 0; k < existing.size(); ++k) {
+        if (LoadOne(paths_[existing[k]], existing[k])) return;
     }
 }
 

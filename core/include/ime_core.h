@@ -50,6 +50,15 @@ IME_API ImeEngine* ime_open(const char* fst_path,
                             const char* user_path);
 
 /*
+ * 清空用户词库：删除用户词 WAL/快照与用户 bigram 文件，并把内存词库
+ * 重开成空（声母索引随之失效重建）。设置页「清空用户词库」专用——
+ * 引擎是长活进程，光删文件不清内存的话，旧词频会被原样写回磁盘。
+ * 必须在引擎 api_mutex 外调用即可（内部自锁）；调用方需保证没有并发
+ * 学习写入（与 ime_learn 同一把锁串行）。
+ */
+IME_API void ime_user_wipe(ImeEngine* eng);
+
+/*
  * 查询候选
  *   pinyin      : 输入拼音（ASCII，如 "zhongwen"）
  *   mode        : IME_QUERY_*

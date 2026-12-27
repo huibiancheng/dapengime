@@ -723,6 +723,9 @@ bool UserTrie::Open(const std::string& dat_path, const std::string& log_path,
         }
     }
     if (!log_path_.empty()) {
+        /* 重入安全：ime_user_wipe 会在同一对象上二次 Open，
+           先关掉旧日志流，否则 open() 静默失败、新写入落到已删文件 */
+        if (log_out_.is_open()) log_out_.close();
         log_out_.open(log_path_, std::ios::app | std::ios::binary);
     }
     return true;

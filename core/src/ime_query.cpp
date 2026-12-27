@@ -280,25 +280,46 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     }
 
     /* 用户词：精确命中必出；前缀/模糊模式下把用户学过的词也纳入补全。
-       UserHit 里的词是临时 std::string，先搬进 pool 保活，view 才不会悬空。 */
+       UserHit 里的词是临时 std::string，先搬进 pool 保活，view 才不会悬空。
+       pool 必须声明在函数作用域：merged 里存的是指向它的 string_view，
+       排序/输出阶段还要用——以前放在块里，块一结束 view 全悬空（UB）。
+       用 deque 而不是 vector：push_back 不让元素引用失效（SSO 短词
+       的字符就存在元素里，vector 扩容会搬走）。 */
+    std::deque<std::string> keep_pool;
     {
         std::vector<ime::UserHit> uh;
         eng->user.Exact(py, uh);
         if (mode != IME_QUERY_EXACT) {
             eng->user.Prefix(py, uh);
         }
-        std::vector<std::string> pool;
-        pool.reserve(uh.size());
-        for (const auto& h : uh) pool.push_back(h.word);
+        for (const auto& h : uh) keep_pool.push_back(h.word);
         for (size_t i = 0; i < uh.size(); ++i) {
             /* 说得通的才要：老版本学进去的垃圾词（键 1 个音节、词 3 个字）
                在这里被挡掉，不用等着清词库也就不再显示 */
             if (!WordFitsPinyinQuery(uh[i].pinyin, uh[i].word)) continue;
             float w = user_boost(UserEffectiveCount(uh[i].count, uh[i].last_day));
-            std::string_view key(pool[i]);
+            std::string_view key(keep_pool[i]);
             auto it = merged.find(key);
             if (it == merged.end() || w > it->second.weight) {
                 merged[key] = Merged{ w, 1 };
+            }
+        }
+    }
+
+    /* 专业领域词库（设置页按需下载）：精确拼音命中直接注入。
+       词表已在域内按权重降序，权重含领域加成（构建期折算），不再二次
+       缩放。只做精确命中、不做前缀/模糊：领域词多是多字专名，用户按
+       全拼打完整词；词同样进 keep_pool 保活。 */
+    if (eng->pro.ready()) {
+        std::vector<std::pair<std::string, float>> ph;
+        eng->pro.Exact(py, &ph);
+        for (const auto& pe : ph) {
+            if (!WordFitsPinyinQuery(py, pe.first)) continue;
+            keep_pool.push_back(pe.first);
+            std::string_view key(keep_pool.back());
+            auto it = merged.find(key);
+            if (it == merged.end() || pe.second > it->second.weight) {
+                merged[key] = Merged{ pe.second, 0 };
             }
         }
     }

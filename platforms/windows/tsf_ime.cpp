@@ -842,6 +842,20 @@ void CTsfTextService::ReloadConfig() {
 
     ime_config_load(config_path_.c_str(), &cfg_);
 
+    /* 设置页「清空用户词库」：设置页删词库文件并写 .clear-user 标记，
+       引擎在这里真正清内存（ime_user_wipe）并删标记。ReloadConfig 在
+       激活/焦点变化时调用，清空后切回打字窗口即生效。 */
+    {
+        const size_t sep = config_path_.find_last_of("\\/");
+        if (sep != std::string::npos) {
+            const std::string marker = config_path_.substr(0, sep + 1) + ".clear-user";
+            if (GetFileAttributesA(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                ime_user_wipe(engine_);
+                DeleteFileA(marker.c_str());
+            }
+        }
+    }
+
     int ps = cfg_.candidates_per_page;
     if (ps < IME_PAGE_SIZE_MIN) ps = IME_PAGE_SIZE_MIN;
     if (ps > IME_PAGE_SIZE_MAX) ps = IME_PAGE_SIZE_MAX;

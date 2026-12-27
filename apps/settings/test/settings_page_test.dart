@@ -1,8 +1,61 @@
 import 'package:dapeng_settings/src/config.dart';
 import 'package:dapeng_settings/src/config_store.dart';
+import 'package:dapeng_settings/src/dict_bridge.dart';
+import 'package:dapeng_settings/src/dict_manifest.dart';
 import 'package:dapeng_settings/src/pages/settings_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// 假词库后端： canned 状态，零 IO——widget test 里确定性渲染。
+class _FakeDictBackend implements DictBackend {
+  @override
+  String get dataDir => '/fake-data';
+
+  @override
+  Future<List<DictItemState>> statuses() async {
+    return <DictItemState>[
+      DictItemState(
+        entry: const DictEntry(
+          id: 'english',
+          name: '英文词库',
+          url: 'https://example.invalid/eng.bin',
+          size: 408991,
+          sha256: 'x',
+          role: 'english',
+          targetName: 'eng.bin',
+        ),
+        installed: false,
+      ),
+      DictItemState(
+        entry: const DictEntry(
+          id: 'it',
+          name: '信息技术词库',
+          url: 'https://example.invalid/pro_it.txt',
+          size: 536763,
+          sha256: 'x',
+          role: 'pro',
+          targetName: 'pro/pro_it.txt',
+        ),
+        installed: false,
+      ),
+    ];
+  }
+
+  @override
+  Stream<DictEvent> events() => const Stream<DictEvent>.empty();
+
+  @override
+  Future<void> download(DictEntry entry) async {}
+
+  @override
+  Future<void> remove(DictEntry entry) async {}
+
+  @override
+  Future<void> clearUserDict() async {}
+
+  @override
+  void dispose() {}
+}
 
 Future<MemoryConfigRepository> _pumpPage(
   WidgetTester tester, {
@@ -16,20 +69,56 @@ Future<MemoryConfigRepository> _pumpPage(
 
   final MemoryConfigRepository repo = MemoryConfigRepository(initial);
   await tester.pumpWidget(
-    MaterialApp(home: SettingsPage(repositoryOverride: repo)),
+    MaterialApp(
+      home: SettingsPage(
+        repositoryOverride: repo,
+        dictBackendOverride: _FakeDictBackend(),
+      ),
+    ),
   );
   await tester.pumpAndSettle();
   return repo;
 }
 
 void main() {
-  testWidgets('设置页能正常渲染，三张卡片都在', (WidgetTester tester) async {
+  testWidgets('设置页能正常渲染：输入页两张卡片 + 底栏都在',
+      (WidgetTester tester) async {
     await _pumpPage(tester);
 
     expect(find.text('候选词'), findsOneWidget);
     expect(find.text('翻页键'), findsOneWidget);
-    expect(find.text('配置文件'), findsOneWidget);
     expect(find.text('配置已是最新'), findsOneWidget);
+    // 顶部 Tab 在
+    expect(find.text('输入'), findsOneWidget);
+    expect(find.text('词库'), findsOneWidget);
+    expect(find.text('配置'), findsOneWidget);
+  });
+
+  testWidgets('配置文件卡片在「配置」Tab', (WidgetTester tester) async {
+    await _pumpPage(tester);
+
+    // 默认在「输入」页，配置文件卡片还不可见
+    expect(find.text('配置文件'), findsNothing);
+    await tester.tap(find.text('配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('配置文件'), findsOneWidget);
+    // 离开输入页后保存条收起
+    expect(find.text('配置已是最新'), findsNothing);
+  });
+
+  testWidgets('词库 Tab 渲染下载卡片与清空用户词库',
+      (WidgetTester tester) async {
+    await _pumpPage(tester);
+
+    await tester.tap(find.text('词库'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('英文候选'), findsOneWidget);
+    expect(find.textContaining('英文词库：未安装'), findsOneWidget);
+    expect(find.text('用户词库'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '清空用户词库'), findsOneWidget);
+    // 专业词库条目来自内置清单（信息技术/医学/法律…）
+    expect(find.textContaining('信息技术词库'), findsWidgets);
   });
 
   testWidgets('改候选数后保存，仓库里是新值', (WidgetTester tester) async {

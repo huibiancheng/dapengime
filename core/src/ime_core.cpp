@@ -24,6 +24,7 @@
 
 #include "ime_internal.h"
 #include "ime_rerank.h"
+#include "ime_config.h"
 
 std::string g_last_error;
 
@@ -71,6 +72,21 @@ std::string EngPathOf(const char* cand_path) {
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "eng.bin";
     return p.substr(0, sep + 1) + "eng.bin";
+}
+
+/* 取路径的目录部分（含结尾分隔符）；没有分隔符返回空 */
+std::string DirOf(const std::string& p) {
+    size_t sep = p.find_last_of("\\/");
+    if (sep == std::string::npos) return {};
+    return p.substr(0, sep + 1);
+}
+
+/* 目录 + 文件名（目录为空时只返回文件名） */
+std::string JoinPath(const std::string& dir, const std::string& name) {
+    if (dir.empty()) return name;
+    char last = dir[dir.size() - 1];
+    if (last == '/' || last == '\\') return dir + name;
+    return dir + "/" + name;
 }
 
 /* 字级搭配种子与候选表同目录：优先 bigram_seed.bin，缺失时退回 .txt */
@@ -195,10 +211,47 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     eng->initial.open(InitialPathOf(cand_path).c_str());
     /* 表情索引同样可选，缺失不影响文字输入 */
     eng->emoji.load(EmojiPathOf(cand_path));
-    /* 英文词库同样可选：缺失时英文候选自动关闭；记录路径后
+    /* 数据目录候选（按需下载的词库放这里）：系统词典目录（candidates.bin
+       同目录）、用户数据目录（user_path 所在目录）、配置目录
+       （ime_config_data_dir，XDG_DATA_HOME 被设置时与用户目录不同）。
+       英文词库/专业词库都在这几个目录里找，设置页下载即生效。 */
+    std::vector<std::string> data_dirs;
+    auto add_data_dir = [&data_dirs](const std::string& d) {
+        if (d.empty()) return;
+        for (const std::string& e : data_dirs) {
+            if (e == d) return;
+        }
+        data_dirs.push_back(d);
+    };
+    add_data_dir(DirOf(cand_path ? cand_path : ""));
+    if (user_path) add_data_dir(DirOf(user_path));
+    {
+        char cdir[512];
+        if (ime_config_data_dir(cdir, (int)sizeof cdir) > 0) {
+            add_data_dir(cdir);
+        }
+    }
+    /* 英文词库同样可选：缺失时英文候选自动关闭。多候选路径按
+       配置/用户目录优先（设置页按需下载的版本），系统词典目录兜底；
        ensure_fresh 会在每次查询时发现新下载好的 eng.bin */
-    eng->english.set_path(EngPathOf(cand_path));
-    eng->english.load(eng->english.path());
+    {
+        std::vector<std::string> eng_paths;
+        for (auto it = data_dirs.rbegin(); it != data_dirs.rend(); ++it) {
+            const std::string p = JoinPath(*it, "eng.bin");
+            bool dup = false;
+            for (const std::string& e : eng_paths) {
+                if (e == p) { dup = true; break; }
+            }
+            if (!dup) eng_paths.push_back(p);
+        }
+        if (eng_paths.empty()) eng_paths.push_back(EngPathOf(cand_path));
+        eng->english.set_paths(eng_paths);
+        eng->english.load();
+    }
+    /* 专业领域词库（按需下载）：扫描各数据目录的 pro/ 子目录，
+       一个文件都没有时自动关闭；ensure_fresh 查询时核对，下载即时生效 */
+    eng->pro.set_dirs(data_dirs);
+    eng->pro.load_all();
 #ifdef DAPENGIME_HAVE_RERANK
     /* 端侧神经重排器：模型目录/文件缺失或加载失败时句柄为 nullptr，整句
        重排自动跳过，不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试
@@ -211,6 +264,25 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     }
 #endif
     return eng;
+}
+
+IME_API void ime_user_wipe(ImeEngine* eng) {
+    if (!eng) return;
+    std::lock_guard<std::mutex> lock(eng->api_mutex);
+    /* 删旧文件（用户词 WAL/快照、用户 bigram），再把内存词库重开成空。
+       设置页「清空用户词库」走平台外壳的标记文件协议调到这儿：
+       光删文件不行——引擎进程里的 UserTrie 还持有旧数据，学习时会
+       把旧内容原样写回磁盘。 */
+    if (eng->has_user_path) {
+        std::remove(eng->user_path.c_str());
+        std::remove(eng->user_dat.c_str());
+        eng->user.Open(eng->user_dat, eng->user_path);
+    }
+    if (eng->has_bigram_path) {
+        std::remove(eng->bigram_path.c_str());
+        eng->bigram.clear();
+    }
+    eng->user_initials_valid = false;   /* 声母索引下次查询重建 */
 }
 
 IME_API int ime_query_sentence(ImeEngine* eng, const char* pinyin,

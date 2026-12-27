@@ -1,25 +1,41 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
 import '../config_store.dart';
+import '../dict_bridge.dart';
 import '../key_names.dart';
 import '../widgets/candidate_preview.dart';
+import '../widgets/dictionary_section.dart';
 import '../widgets/section_card.dart';
 
+/// 桌面端设置页（Linux / Windows / macOS）：顶部 Tab 分三块——
+///   输入：候选词个数、翻页键（保存后切回打字窗口生效）
+///   词库：英文词库 + 专业词库按需下载、清空用户词库（立即生效）
+///   配置：配置文件位置
+/// 移动端（安卓嵌入版）是另一套底部 Tab 的 [AndroidSettingsPage]，
+/// 两端共用 [DictionarySection] 的词库卡片。
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.repositoryOverride});
+  const SettingsPage({
+    super.key,
+    this.repositoryOverride,
+    this.dictBackendOverride,
+  });
 
   /// 测试用：注入内存实现，避免在测试里做真实文件 IO
   final ConfigRepository? repositoryOverride;
+
+  /// 测试用：注入词库后端（默认按配置目录建 [DesktopDictBackend]）
+  final DictBackend? dictBackendOverride;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    with SingleTickerProviderStateMixin {
   ConfigRepository? _store;
   ImeConfig _saved = const ImeConfig();
   ImeConfig _draft = const ImeConfig();
@@ -27,13 +43,28 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _saving = false;
   String? _error;
 
+  late final TabController _tabController;
+  DictBackend? _dictBackend;
+
   bool get _dirty => _draft != _saved;
   bool get _isDefault => _draft == const ImeConfig();
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(() {
+      // Tab 切换时重建底栏（保存条只在「输入」页出现）
+      if (!_tabController.indexIsChanging) setState(() {});
+    });
     _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _dictBackend?.dispose();
+    super.dispose();
   }
 
   Future<void> _bootstrap() async {
@@ -48,6 +79,8 @@ class _SettingsPageState extends State<SettingsPage> {
         _draft = config;
         _loading = false;
       });
+      _dictBackend = widget.dictBackendOverride ??
+          DesktopDictBackend(store.location.directory);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -114,16 +147,20 @@ class _SettingsPageState extends State<SettingsPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('大鹏输入法 · 设置'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Container(
-            height: 1,
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
+        bottom: TabBar(
+          controller: _tabController,
+          tabs: const <Widget>[
+            Tab(text: '输入'),
+            Tab(text: '词库'),
+            Tab(text: '配置'),
+          ],
         ),
       ),
       body: _buildBody(),
-      bottomNavigationBar: _loading || _error != null ? null : _buildSaveBar(),
+      bottomNavigationBar:
+          _loading || _error != null || _tabController.index != 0
+              ? null
+              : _buildSaveBar(),
     );
   }
 
@@ -147,28 +184,44 @@ class _SettingsPageState extends State<SettingsPage> {
       );
     }
 
+    return TabBarView(
+      controller: _tabController,
+      children: <Widget>[
+        _buildInputTab(),
+        _buildDictTab(),
+        _buildConfigTab(),
+      ],
+    );
+  }
+
+  Widget _pageFrame(List<Widget> children) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 40),
-          children: <Widget>[
-            Text(
-              '改动保存后，切回正在打字的窗口即可生效，不用重启。',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            ),
-            const SizedBox(height: 16),
-            _buildCandidateCard(),
-            const SizedBox(height: 16),
-            _buildPageKeyCard(),
-            const SizedBox(height: 16),
-            _buildConfigFileCard(),
-          ],
+          children: children,
         ),
       ),
     );
+  }
+
+  // ------------------------------------------------------------------
+  // Tab 1：输入（候选词个数、翻页键）
+  // ------------------------------------------------------------------
+  Widget _buildInputTab() {
+    return _pageFrame(<Widget>[
+      Text(
+        '改动保存后，切回正在打字的窗口即可生效，不用重启。',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+      ),
+      const SizedBox(height: 16),
+      _buildCandidateCard(),
+      const SizedBox(height: 16),
+      _buildPageKeyCard(),
+    ]);
   }
 
   Widget _buildCandidateCard() {
@@ -263,6 +316,35 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+  }
+
+  // ------------------------------------------------------------------
+  // Tab 2：词库（下载 + 清空用户词库）
+  // ------------------------------------------------------------------
+  Widget _buildDictTab() {
+    final DictBackend? backend = _dictBackend;
+    if (backend == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return _pageFrame(<Widget>[
+      Text(
+        '词库下载后立即生效，不用重启输入法；直连 GitHub 不通时会自动换镜像。',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+      ),
+      const SizedBox(height: 16),
+      DictionarySection(backend: backend),
+    ]);
+  }
+
+  // ------------------------------------------------------------------
+  // Tab 3：配置（配置文件位置）
+  // ------------------------------------------------------------------
+  Widget _buildConfigTab() {
+    return _pageFrame(<Widget>[
+      _buildConfigFileCard(),
+    ]);
   }
 
   Widget _buildConfigFileCard() {

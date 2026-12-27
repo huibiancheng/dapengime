@@ -127,13 +127,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_IT.txt",
-      "size": 308187,
-      "sha256": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_it.txt",
+      "size": 536763,
+      "sha256": "c57e4de146f42368309f445c9f5b1c8bb7f24f87d9b7a693970b98d1e3783644",
       "word_count": 16000,
       "license": "MIT",
-      "description": "清华 THUOCL 信息技术词库（16000 条，DF 词频）"
+      "description": "清华 THUOCL 信息技术词库（16000 条，DF 词频）",
+      "available": true
     },
     {
       "id": "medical",
@@ -143,13 +144,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_medical.txt",
-      "size": 308805,
-      "sha256": "a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_medical.txt",
+      "size": 645658,
+      "sha256": "a8ad004869eaa790589e050de28b6d46f0ee9ef7389abf5c9e4102c92857355f",
       "word_count": 18749,
       "license": "MIT",
-      "description": "清华 THUOCL 医学词库（18749 条，DF 词频）"
+      "description": "清华 THUOCL 医学词库（18749 条，DF 词频）",
+      "available": true
     },
     {
       "id": "law",
@@ -159,13 +161,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_law.txt",
-      "size": 277745,
-      "sha256": "8ef1a5f41052ac95dedde88b167c5031a43b3e0211bf128b6125736cc76ef7b2",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_law.txt",
+      "size": 564474,
+      "sha256": "7b1954d8698ee8340404f18658e9a61aa045a295aa77315df13def8aa7560bf3",
       "word_count": 9896,
       "license": "MIT",
-      "description": "清华 THUOCL 法律词库（9896 条，DF 词频）"
+      "description": "清华 THUOCL 法律词库（9896 条，DF 词频）",
+      "available": true
     },
     {
       "id": "caijing",
@@ -175,13 +178,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_caijing.txt",
-      "size": 62296,
-      "sha256": "68e63d2009e59c6f388eeaa789d19b6a681657de3e8e56cc3479b21cd8548542",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_caijing.txt",
+      "size": 108275,
+      "sha256": "60dd99028e3b57200cad2c9a4ad57c4f45c26a08c82f386f68291669be2095c2",
       "word_count": 3830,
       "license": "MIT",
-      "description": "清华 THUOCL 财经词库（3830 条，DF 词频）"
+      "description": "清华 THUOCL 财经词库（3830 条，DF 词频）",
+      "available": true
     },
     {
       "id": "car",
@@ -197,7 +201,9 @@
       "sha256": "58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c",
       "word_count": 1752,
       "license": "MIT",
-      "description": "清华 THUOCL 汽车词库（1752 条，DF 词频）"
+      "description": "清华 THUOCL 汽车词库（1752 条，DF 词频）",
+      "available": false,
+      "pending": "本地缺少带拼音的源数据，暂不可下载"
     },
     {
       "id": "food",
@@ -207,13 +213,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_food.txt",
-      "size": 144749,
-      "sha256": "084caa96ad4f976720003e9420097ba7cb5ddbb17f9f8c8f76bc4b8e0cc777fd",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_food.txt",
+      "size": 295355,
+      "sha256": "932071cf9afb10f283c1f729029ebbe3529f075d1ba88760ed8ffc0038ac2584",
       "word_count": 8973,
       "license": "MIT",
-      "description": "清华 THUOCL 饮食词库（8973 条，DF 词频）"
+      "description": "清华 THUOCL 饮食词库（8973 条，DF 词频）",
+      "available": true
     },
     {
       "id": "chengyu",
@@ -223,13 +230,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_chengyu.txt",
-      "size": 166549,
-      "sha256": "c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_chengyu.txt",
+      "size": 291280,
+      "sha256": "fda2d7787b68ce3b9d8a4906f0b855eab2235c234d7ab89303d2b2b3de32fbbe",
       "word_count": 8519,
       "license": "MIT",
-      "description": "清华 THUOCL 成语词库（8519 条，DF 词频）"
+      "description": "清华 THUOCL 成语词库（8519 条，DF 词频）",
+      "available": true
     },
     {
       "id": "diming",
@@ -239,13 +247,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_diming.txt",
-      "size": 640673,
-      "sha256": "ca5574399da5750a2c36dc373f36e31a66ed1f8a4b21646df6ca44ec0b888d89",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_diming.txt",
+      "size": 1357444,
+      "sha256": "7eea7e2c20f0577da7db60a2d343dc8d50dc9c189d469d5fda3c786a10df9313",
       "word_count": 0,
       "license": "MIT",
-      "description": "清华 THUOCL 地名词库（0 条，DF 词频）"
+      "description": "清华 THUOCL 地名词库（0 条，DF 词频）",
+      "available": true
     },
     {
       "id": "lishimingren",
@@ -255,13 +264,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_lishimingren.txt",
-      "size": 163136,
-      "sha256": "d0e5094016e6db8c55d363dc022f48f7b1753cf6d07e216f63cf522ce8e53605",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_lishimingren.txt",
+      "size": 345207,
+      "sha256": "76da83a477578a1e597c74e27bcd6d4d49a3a8419e056d354d8493c6f3fd49fe",
       "word_count": 13658,
       "license": "MIT",
-      "description": "清华 THUOCL 历史名人词库（13658 条，DF 词频）"
+      "description": "清华 THUOCL 历史名人词库（13658 条，DF 词频）",
+      "available": true
     },
     {
       "id": "poem",
@@ -271,13 +281,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_poem.txt",
-      "size": 294695,
-      "sha256": "f7045571f57114a3a70d2eaaeec8f991897d536be808f93161709f1289c8108c",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_poem.txt",
+      "size": 620788,
+      "sha256": "dbbefdef104d52f4b2a572f0e7293f86931a8e182f5141b7ea488007b291955f",
       "word_count": 13703,
       "license": "MIT",
-      "description": "清华 THUOCL 诗词词库（13703 条，DF 词频）"
+      "description": "清华 THUOCL 诗词词库（13703 条，DF 词频）",
+      "available": true
     },
     {
       "id": "animal",
@@ -287,13 +298,14 @@
       "weight": 1.2,
       "optional": true,
       "installed": false,
-      "format": "thuocl-txt",
-      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-thuocl-1/THUOCL_animal.txt",
-      "size": 320553,
-      "sha256": "bcdc95a32fe713d4bc32957ae26174e3b464908e318e821c9abb295e90249145",
+      "format": "pro-tsv",
+      "url": "https://github.com/huibiancheng/dapengime/releases/download/dicts-pro-1/pro_animal.txt",
+      "size": 648158,
+      "sha256": "bdd15a51bf9f75cd2b06563aabc69414e9ee8a4d3ebb24d0506e611d4a62e372",
       "word_count": 17287,
       "license": "MIT",
-      "description": "清华 THUOCL 动物词库（17287 条，DF 词频）"
+      "description": "清华 THUOCL 动物词库（17287 条，DF 词频）",
+      "available": true
     }
   ],
   "remote": {
