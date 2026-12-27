@@ -37,6 +37,10 @@ struct UserHit {
     std::string pinyin;
     std::string word;
     float count;
+    /* 上次使用日（Unix 天数，= time(nullptr)/86400）。0 = 旧库未记录/未知，
+       调用方按"今天用过"处理（age=0），不惩罚。用于时间衰减：久不用的词
+       有效次数按 age 衰减，避免旧学习长期置顶。存在 Entry.pad 里。 */
+    uint16_t last_day = 0;
 };
 
 struct UserTrieOptions {
@@ -90,7 +94,9 @@ private:
         uint32_t next;   /* 同键下一个候选，kNoNext 结尾 */
         uint32_t off;    /* 词池偏移 */
         uint16_t len;    /* UTF-8 字节数 */
-        uint16_t pad;
+        uint16_t pad;    /* 上次使用日（Unix 天数低 16 位）。旧字段是纯 padding，
+                            现复用存 last_day：2026 年约 2 万天，远小于 65535（2149 年
+                            才回绕）。0 = 旧库未记录，查询/迁移时按"今天"补。 */
         float    count;
     };
 

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <utility>
 
@@ -54,6 +55,12 @@ std::string CleanKey(const std::string& s) {
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
     }
     return out;
+}
+
+/* 当前"天"计数（Unix 天数）。存进 Entry.pad 做时间衰减的"上次使用日"。
+   2026 年约 2 万天，uint16 到 2149 年才回绕；衰减计算按差值，回绕无关紧要。 */
+inline uint16_t TodayDay() {
+    return (uint16_t)(std::time(nullptr) / 86400);
 }
 
 /* 用户词必须是合法的 CJK 字符串。旧版本或断电写坏的半行会留下非法 UTF-8，
@@ -360,6 +367,9 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
             std::memcmp(pool_.data() + old.off, word.data(), word.size()) == 0) {
             words_[e].count += delta;
             if (words_[e].count < 0.0f) words_[e].count = 0.0f;
+            /* 真正选词（delta>0）才刷新"上次使用日"；降级（delta<0）不算使用，
+               不刷新——被改选的旧词 count 已归零，pad 是否新旧都进降级档。 */
+            if (delta > 0.0f) words_[e].pad = TodayDay();
             existed = true;
             break;
         }
@@ -370,7 +380,7 @@ void UserTrie::Add(const std::string& pinyin, const std::string& word,
         ne.next = (u_[s].term >= 0) ? (uint32_t)u_[s].term : kNoNext;
         ne.off = (uint32_t)pool_.size();
         ne.len = (uint16_t)word.size();
-        ne.pad = 0;
+        ne.pad = TodayDay();   /* 新词记下首次选择日，供时间衰减 */
         ne.count = delta;
         pool_.append(word.data(), word.size());
         words_.push_back(ne);
@@ -415,6 +425,7 @@ void UserTrie::Exact(const std::string& pinyin, std::vector<UserHit>& out) const
         h.word = WordOf(w[e]);
         if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
         h.count = w[e].count;
+        h.last_day = w[e].pad;
         out.push_back(h);
     }
 }
@@ -449,6 +460,7 @@ void UserTrie::Dfs(int32_t s, std::string& cur, std::vector<UserHit>& out,
             h.word = WordOf(w[e]);
             if (!IsCjkWord(h.word)) continue;   /* 快照里的脏数据不往外给 */
             h.count = w[e].count;
+            h.last_day = w[e].pad;
             out.push_back(h);
         }
     };
@@ -558,6 +570,13 @@ bool UserTrie::Materialize() {
         if (snap_pool_n_ > 0) pool_.assign(snap_pool_, snap_pool_n_);
     } catch (...) {
         return false;
+    }
+    /* 旧库条目 pad=0（没记过上次使用日）：补成"今天"，之后正常按它衰减。
+       只读不写的旧快照不必整理——查询侧把 last_day==0 当"今天"处理（age=0）。
+       幂等：Save 落盘后条目都有真实 pad，再 Materialize 无 pad==0 可补。 */
+    uint16_t today = TodayDay();
+    for (Entry& e : words_) {
+        if (e.pad == 0) e.pad = today;
     }
     UnmapSnapshot();
     return true;
