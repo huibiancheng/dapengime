@@ -535,6 +535,9 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     if (S <= 0) return false;
 
     std::vector<std::string> pool_word;
+    /* 与 pool_word 平行的词典词频池（log10 尺度、未混 unigram）：
+       上层搭配翻盘规则要用它判断两条句子的词频是否悬殊 */
+    std::vector<float> pool_dict;
     std::vector<std::vector<SentState>> dp(S + 1);
     dp[0].push_back(SentState{0.0f, -1, -1, -1});
 
@@ -573,6 +576,12 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     if (w > 10000.0f) w -= 10000.0f;   /* 去掉精确命中的置顶常数 */
                     wl = w / 100.0f;                   /* log10(freq) */
                 }
+                /* 记下"纯词典"词频（还没混 unigram），给上层翻盘守卫用。
+                   哈/虾之争里两者都是 ha 键的合法精确读法，拼上句后总分只差
+                   0.003，上层搭配紧密度会翻盘；翻盘只该发生在词频接近的
+                   读法之间（打/大），哈(3.79) vs 虾(2.70) 这种 12 倍差距必须
+                   由词典说了算。 */
+                const float dict_wl = wl;
                 /* 4.83 亿字语料重统的 unigram 与词典词频量纲不同：语料单字
                    普遍比词典高约 1 个 log10（分词时单字作为构词成分重复计），
                    多字词大体同量级；直接替换会打乱按词典标定的单字惩罚、
@@ -599,6 +608,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                 }
 
                 pool_word.push_back(buf[t].word);
+                pool_dict.push_back(dict_wl);
                 const int wid = (int)pool_word.size() - 1;
                 if (g_sent_debug) {
                     std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
@@ -691,6 +701,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
         std::string joined;
         for (int wid : path) {
             d.words.push_back(pool_word[wid]);
+            d.dict += pool_dict[wid];
             joined += pool_word[wid];
         }
         auto it = seen.find(joined);

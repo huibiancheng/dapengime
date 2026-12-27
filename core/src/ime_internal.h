@@ -656,10 +656,13 @@ struct SyllableIndex {
     }
 };
 
-/* 一条解码结果：词序列 + 总分 */
+/* 一条解码结果：词序列 + 总分 + 词典词频合计（log10 尺度，未混入
+   语料 unigram）。用于上层判断"两条句子的词频是否悬殊"——
+   搭配紧密度只允许在词频接近的读法之间翻盘，频率悬殊时词典说了算。 */
 struct DecodedSentence {
     std::vector<std::string> words;
     float score;
+    float dict = 0.0f;
 };
 
 struct DecodedInitials {

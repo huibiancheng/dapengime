@@ -1080,22 +1080,48 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     /* 分数咬得很紧的整句读法，按词内字级搭配紧密度打破平手：
        打模型/大模型 都是「X + 模型」，单字「打」(402.9) 只比「大」(402.4)
        高 0.5，但 大→模 有搭配证据、打→模 没有。只动近分的一小段，
-       不改变明显更优的读法。 */
+       不改变明显更优的读法。
+
+       词频悬殊守卫（永远对的优先）：紧密度翻盘只允许发生在词典词频
+       接近的读法之间。yiqichiha 的「一起吃哈」与「一起吃虾」总分只差
+       0.003，但 哈 的词典词频(3.79) 是 虾(2.70，虾蟆的 há 音) 的 12 倍
+       ——打对了的精确读法必须永远压过低频读法，哪怕后者搭配更紧密。
+       差值超过 guard(log10 单位，约 3 倍词频) 时翻盘一票否决；
+       打/大 词频几乎相同(差 ~0.005)，翻盘照常生效。 */
     if (sents.size() > 1) {
         const float tie = 0.05f;
+        const float guard = 0.5f;
         for (size_t i = 0; i + 1 < sents.size();) {
             size_t j = i + 1;
             while (j < sents.size() && sents[i].score - sents[j].score <= tie) {
                 ++j;
             }
             if (j - i > 1) {
-                std::stable_sort(sents.begin() + i, sents.begin() + j,
-                    [eng](const DecodedSentence& a, const DecodedSentence& b) {
-                        std::string wa, wb;
-                        for (const auto& w : a.words) wa += w;
-                        for (const auto& w : b.words) wb += w;
-                        return WordTightness(eng, wa) > WordTightness(eng, wb);
-                    });
+                /* 比较器带条件否决、不是严格弱序，std::sort 遇到非法
+                   比较器行为未定义；组内最多 4 条，插入排序线性且安全。 */
+                for (size_t a = i + 1; a < j; ++a) {
+                    DecodedSentence cur = sents[a];
+                    size_t b = a;
+                    while (b > i) {
+                        const DecodedSentence& prev = sents[b - 1];
+                        bool cur_first;   /* cur 是否应插到 prev 前面 */
+                        if (cur.dict - prev.dict > guard) {
+                            cur_first = true;     /* cur 词频明显更高，词典说了算 */
+                        } else if (prev.dict - cur.dict > guard) {
+                            cur_first = false;    /* prev 词频明显更高，否决翻盘 */
+                        } else {
+                            std::string wa, wb;
+                            for (const auto& w : cur.words) wa += w;
+                            for (const auto& w : prev.words) wb += w;
+                            cur_first = WordTightness(eng, wa) >
+                                        WordTightness(eng, wb);
+                        }
+                        if (!cur_first) break;
+                        sents[b] = prev;
+                        --b;
+                    }
+                    sents[b] = cur;
+                }
             }
             i = j;
         }
@@ -1150,8 +1176,15 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     /* 3.5) 句尾单键错纠正：句尾虚词（了/的/吗/呢/吧…）常被按成相邻键，
        精确整句只能拼出不自然的结尾（我要吃饭可）。把最后一个音节换成
        相邻键变体再整句解码，若上下文得分（DecodeSentence 的字频/词频 +
-       bigram）明显更高，就排到精确整句前面。不硬编码任何虚词，
-       正误只由句子自身的上下文打分决定。 */
+       bigram）明显更高，就给出纠错句。不硬编码任何虚词，
+       正误只由句子自身的上下文打分决定。
+
+       纠错永远是兜底：拼音能精确解出整句时（用户打对了），纠错候选
+       只排在精确整句之后，绝不插到前面——yiqichiha 打的是「一起吃哈」，
+       句尾纠错把 ha 当 ma 的错键给出「一起吃嘛」，置顶就是拿兜底行为
+       盖用户打对的字。 */
+    ImeCandidate tail_fix{};
+    bool has_tail_fix = false;
     if (letters && sent_credible && !whole_word && !sents.empty() &&
         Utf8CharCount(sents[0].words.back()) == 1) {
         /* 只有精确整句末尾是"孤零零一个单字"时才怀疑句尾错键；
@@ -1193,13 +1226,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                    却被改了字。 */
                 if (!best_word.empty() && best_score > exact_score + 0.25f &&
                     best_score > 0.0f) {
-                    ImeCandidate c{};
-                    std::strncpy(c.word, best_word.c_str(), sizeof(c.word) - 1);
-                    c.word[sizeof(c.word) - 1] = '\0';
-                    c.weight = best_score;
-                    c.is_user = 0;
-                    c.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
-                    push(c);
+                    std::strncpy(tail_fix.word, best_word.c_str(),
+                                 sizeof(tail_fix.word) - 1);
+                    tail_fix.word[sizeof(tail_fix.word) - 1] = '\0';
+                    tail_fix.weight = best_score;
+                    tail_fix.is_user = 0;
+                    tail_fix.pinyin_len = in_letters;   /* 选中吃掉整串输入 */
+                    has_tail_fix = true;
                 }
             }
         }
@@ -1210,6 +1243,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         const int n = FormatSentenceCandidates(sents, in_letters, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
     }
+    /* 3.5 的纠错句在这里兜底入列：精确整句在前，纠错句紧跟其后。
+       真打错了的用户在第二三位就能选到纠正句，打对了的用户不被打扰。 */
+    if (has_tail_fix) push(tail_fix);
     /* 5) 没有整词覆盖时才轮到词组（yingwd / pingpq 这类靠前缀扩展的输入） */
     if (!whole_word) {
         for (int i = 0; i < pn; ++i) push(ph[(size_t)i]);

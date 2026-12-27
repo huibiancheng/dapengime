@@ -816,19 +816,22 @@ static void TestSentence(ImeEngine* e) {
         Check(Find(v, "我要西安") >= 0, "sentence woyaoqi'an 含 我要西安", Dump(v, 3));
     }
 
-    /* 句尾单键错（ke 打成 le 的相邻键）：精确整句只剩一个孤字结尾时，
-       用上下文得分（DecodeSentence 的上下文/bigram）纠成 了 并置顶。 */
+    /* 句尾单键错（ke 打成 le 的相邻键）：纠错永远是兜底——拼音能精确
+       解出整句时，精确句在前，纠正句紧跟其后，绝不插到最前。
+       （yiqichiha 反馈：打对了的拼音，纠错结果置顶盖住用户打的字） */
     {
-        struct Case { const char* py; const char* want; };
+        struct Case { const char* py; const char* exact; const char* fix; };
         const Case fixes[] = {
-            {"woyaochifanke", "我要吃饭了"},
-            {"chifanke",      "吃饭了"},
-            {"wanshangke",    "晚上了"},
+            {"woyaochifanke", "我要吃饭可", "我要吃饭了"},
+            {"chifanke",      "吃饭可",      "吃饭了"},
+            {"wanshangke",    "晚上可",      "晚上了"},
         };
         for (const auto& c : fixes) {
             auto v = Unified(e, c.py, 16);
-            Check(!v.empty() && First(v) == c.want,
-                  std::string("句尾纠错 ") + c.py + " 首位=" + c.want,
+            Check(!v.empty() && std::strcmp(v[0].word, c.exact) == 0 &&
+                      Find(v, c.fix) > 0,
+                  std::string("句尾纠错兜底 ") + c.py + " 首位=" + c.exact +
+                  " 且含 " + c.fix,
                   Dump(v, 6));
         }
         /* 末尾已是完整词（时刻）不能被动；打对了的 le 也不能变 */
@@ -844,6 +847,20 @@ static void TestSentence(ImeEngine* e) {
         auto dt = Unified(e, "dongsitong", 16);
         Check(!dt.empty() && First(dt) == "东四同",
               "句尾纠错不误纠 dongsitong（首位=东四同，不是 东四用）", Dump(dt, 6));
+    }
+    {
+        /* 打对了拼音 → 精确读法永远优先（永远对的优先）：yiqichiha 的
+           「一起吃哈」(哈 词典词频 3.79) 必须排在「一起吃虾」(虾蟆 há 音，
+           2.70) 前——搭配紧密度翻盘只允许发生在词频接近的读法之间；
+           句尾纠错（ha→ma 的「一起吃嘛」）同样是兜底，不得排前。 */
+        auto v = Unified(e, "yiqichiha", 16);
+        Check(!v.empty() && std::strcmp(v[0].word, "一起吃哈") == 0,
+              "yiqichiha 首位=一起吃哈（打对了，精确读法置顶）", Dump(v, 6));
+        int ih = Find(v, "一起吃哈"), ix = Find(v, "一起吃虾");
+        Check(ih >= 0 && ix > ih, "yiqichiha 一起吃哈 排在 一起吃虾 前",
+              Dump(v, 6));
+        Check(Find(v, "一起吃嘛") > 0,
+              "yiqichiha 句尾纠错 一起吃嘛 只兜底", Dump(v, 6));
     }
 
     /* n-best 重排（word_bigram.bin + word_trigram.bin）：DP 里的搭配加分必须封顶、
