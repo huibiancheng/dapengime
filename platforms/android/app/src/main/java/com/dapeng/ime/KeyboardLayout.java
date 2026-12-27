@@ -1202,7 +1202,12 @@ public class KeyboardLayout extends LinearLayout {
         final float x = rawX(ev, index), y = rawY(ev, index);
         View k = hitTest(x, y, 0);
         /* 按在键缝/边缘上：空间模型按后验概率兜底，置信不够才放弃 */
-        if (k == null) k = spatialRescue(x, y);
+        if (k == null) {
+            k = spatialRescue(x, y);
+        } else {
+            /* 命中了，但手指明显偏向某字母邻键：边界纠偏（只字母↔字母） */
+            k = spatialCorrect(k, x, y);
+        }
         if (k == null) return null;
         /* 菜单开着时按到键区：先收起菜单，这一下照常上屏。
            点在菜单按钮上时 hitTest 为空（没登记进 keyActions），不会误收。 */
@@ -1257,7 +1262,12 @@ public class KeyboardLayout extends LinearLayout {
            但退格不是滑动落点，手指滑到退格上仍按原字母上屏 */
         View k = hitTest(rawX(ev, index), rawY(ev, index), 0);
         /* 抬在键缝/边缘上：同样交给空间模型兜底；置信不够才按取消处理 */
-        if (k == null) k = spatialRescue(rawX(ev, index), rawY(ev, index));
+        if (k == null) {
+            k = spatialRescue(rawX(ev, index), rawY(ev, index));
+        } else {
+            /* 命中了，但手指明显偏向某字母邻键：边界纠偏（只字母↔字母） */
+            k = spatialCorrect(k, rawX(ev, index), rawY(ev, index));
+        }
         if (k != null && !isRepeatKey(k)) {
             st.key = k;
         } else if (k == null) {
@@ -1314,6 +1324,18 @@ public class KeyboardLayout extends LinearLayout {
         }
         View k = SpatialModel.bestKey(keyActions, x, y);
         if (k != null && isRepeatKey(k)) return null;
+        return k;
+    }
+
+    /**
+     * 边界纠偏：几何已命中 hitKey，但若手指落点明显偏向某字母邻键（后验达阈值），
+     * 纠正到那个键。只在字母↔字母之间纠，空格/退格/符号永不参与（退格被纠成字母
+     * 会误上屏、字母被纠成退格会误删）。不需要纠时原样返回 hitKey，绝不返回 null。
+     */
+    private View spatialCorrect(View hitKey, float x, float y) {
+        View k = SpatialModel.overrideKey(keyActions, hitKey, x, y);
+        if (k == null) return hitKey;
+        if (isRepeatKey(k)) return hitKey;   /* 保险：退格永不做纠偏目标 */
         return k;
     }
 
