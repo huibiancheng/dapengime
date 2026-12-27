@@ -44,6 +44,25 @@ int main(int argc, char** argv) {
     show(e, "tianqizhenhao", 5);          /* context 今天 我们 -> 天气真好 */
     show(e, "yiqubar", 5);                /* context-aware reading */
 
+    /* Part C：连续上屏 12 个词（>8），验证重排上下文取的是「最近 8 个」而不是
+       「最旧 8 个」。配 DAPENGIME_RERANK_DEBUG=1 跑，[rerank] ctx= 应打印
+       杭州 成都 武汉 西安 南京 苏州 厦门 青岛（最近 8 个，旧→新）；
+       修复前的旧实现会从 rbegin 取，打印成 北京 上海 广州 深圳 杭州 成都 武汉 西安。 */
+    printf("---- Part C: >8 words, context must be the MOST RECENT 8 ----\n");
+    ime_learn(e, "beijing",  "北京", 1.0f);   /* 旧，应被挤出上下文 */
+    ime_learn(e, "shanghai", "上海", 1.0f);   /* 旧 */
+    ime_learn(e, "guangzhou","广州", 1.0f);   /* 旧 */
+    ime_learn(e, "shenzhen", "深圳", 1.0f);   /* 旧 */
+    ime_learn(e, "hangzhou", "杭州", 1.0f);   /* ┐ */
+    ime_learn(e, "chengdu",  "成都", 1.0f);   /* │ 最近 8 个 */
+    ime_learn(e, "wuhan",    "武汉", 1.0f);   /* │ */
+    ime_learn(e, "xian",     "西安", 1.0f);   /* │ */
+    ime_learn(e, "nanjing",  "南京", 1.0f);   /* │ */
+    ime_learn(e, "suzhou",   "苏州", 1.0f);   /* │ */
+    ime_learn(e, "xiamen",   "厦门", 1.0f);   /* │ */
+    ime_learn(e, "qingdao",  "青岛", 1.0f);   /* ┘ 最新 */
+    show(e, "tianqizhenhao", 3);          /* 触发一次重排，debug 打印 ctx */
+
     ime_close(e);
     return 0;
 }

@@ -865,22 +865,27 @@ static bool AsciiCandidateMatches(const std::string& word, const std::string& in
 /* 也不改变 sent_credible / 句尾纠错的判定（它们基于重排前的精确整句     */
 /* 分数，重排只影响整句候选的展示顺序）。                               */
 /*                                                                     */
-/* 上下文取最近上屏的词（recent_words，[0] 最新）：rbegin→rend 拼成     */
-/* 旧→新，最多 8 个词；重排器内部还会截到 64 字窗口。                  */
+/* 上下文取最近上屏的词（recent_words，[0] 最新）：从队首起最多取 8 个、 */
+/* 倒序拼成旧→新；重排器内部还会截到 64 字窗口。                         */
 /* ------------------------------------------------------------------ */
 
-/* 从 recent_words 构建旧→新的上屏上下文（最多 kRerankContextWords 个词） */
+/* 从 recent_words 构建旧→新的上屏上下文（取最近 kRerankContextWords 个词） */
 static std::string RerankContextOf(const ImeEngine* eng) {
     static const size_t kRerankContextWords = 8;
-    std::string ctx;
+    /* recent_words 是 [0] 最新（push_front 入、pop_back 丢最旧）。从队首起取
+       前 kRerankContextWords 个（即最近的几个），再倒序拼成旧→新。
+       旧实现从 rbegin（最旧端）起取，上屏词一旦超过 8 个，拿到的全是最旧词，
+       最近上下文完全丢失——重排等于用几十词前的旧语境给当前候选打分。 */
+    const std::string* recent[kRerankContextWords];
     size_t n = 0;
-    /* deque 正向迭代是 新→旧；反向迭代才是 旧→新 的时间序 */
-    for (auto it = eng->recent_words.rbegin();
-         it != eng->recent_words.rend() && n < kRerankContextWords; ++it, ++n) {
-        if (!it->empty()) {
-            if (!ctx.empty()) ctx += ' ';
-            ctx += *it;
-        }
+    for (const auto& w : eng->recent_words) {
+        if (n == kRerankContextWords) break;
+        if (!w.empty()) recent[n++] = &w;
+    }
+    std::string ctx;
+    for (size_t i = n; i-- > 0;) {   /* 倒着拼 = 旧→新 */
+        if (!ctx.empty()) ctx += ' ';
+        ctx += *recent[i];
     }
     return ctx;
 }
