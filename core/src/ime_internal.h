@@ -14,7 +14,9 @@
 #include "ime_user_trie.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -38,6 +40,22 @@ inline bool IsPureLowerEnglish(const std::string& s) {
         if (c < 'a' || c > 'z') return false;
     }
     return true;
+}
+
+/* 用户词时间衰减：有效次数 = 原始次数 * 0.5^(距上次使用天数 / 半衰期)。
+   久不用的词有效次数指数衰减，避免旧学习长期置顶——工业级输入法的
+   "遗忘曲线"。last_day==0（旧库没记过使用日）按"今天用过"处理（age=0），
+   不惩罚；时钟回拨导致 last_day>today 也按 age=0 兜底。
+   半衰期 60 天：一次误学/旧词约两个月不用就衰减一半，半年多基本淡出。 */
+inline float UserEffectiveCount(float count, uint16_t last_day) {
+    if (count <= 0.0f) return 0.0f;
+    float age = 0.0f;
+    if (last_day != 0) {
+        const uint32_t today = (uint32_t)(std::time(nullptr) / 86400);
+        if (today > last_day) age = (float)(today - last_day);
+    }
+    /* 0.5^(age/60) == exp(-age * ln2 / 60)；ln2 ≈ 0.6931471805599453 */
+    return count * std::exp(-age * 0.6931471805599453f / 60.0f);
 }
 
 /* ------------------------------------------------------------------ */

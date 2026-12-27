@@ -67,7 +67,10 @@ const std::unordered_map<std::string,
             }
             /* 一个声母对应一个字：打 dst 只能吃掉 3 个字母，字数对不上会错位 */
             if (chars != (int)key.size()) continue;
-            eng->user_initials[key].emplace_back(h.word, h.count);
+            /* 存"时间衰减后的有效次数"而非原始次数：声母索引是缓存（学词才
+               重建），查询侧 user_boost 直接吃它，久不用的词随时间淡出声母命中。 */
+            eng->user_initials[key].emplace_back(h.word,
+                                                 UserEffectiveCount(h.count, h.last_day));
         }
         eng->user_initials_valid = true;
     }

@@ -29,20 +29,33 @@
 
 extern "C" {
 
-/* 用户权重：选过 2 次以上才给置顶大常数；只选过 1 次只当"一个中频词"。
+/* 用户词权重：输入是「时间衰减后的有效次数」（见 UserEffectiveCount），
+ * 输出候选权重。三档设计，每档都落在下游还原词频逻辑不会误读的"安全权重段"：
  *
- * 原来 count=1 就给 100000，等于一次误选永久钉死：rmjfj 手滑选了
- * 「人们解放军」，之后任何路径都压不过它，还得手动清词库。第一次改成
- * 10200（相当于词频 200 的位置）——比生僻词高，被常见词压得过；
- * 同一条再选一次才升到置顶常数，与"确实常用"的语义对齐。 */
+ *   eff <= 0      → 5000     降级档：被"改选"归零的旧词，排到任何真选过的词
+ *                            之下，但仍留在词库可改选回来。
+ *   0 < eff < 2   → 10200+   中频档：只选过 1 次，或时间衰减到不足 2 次有效。
+ *                            一次手滑不置顶（防误学）；旧词久不用衰减到这里，
+ *                            不再霸榜——这就是"时间衰减"的落点。
+ *   eff >= 2      → 100000+  置顶档：确实常用（≥2 次且不久之前）。随有效次数
+ *                            渐进上升：2 次→100000、3 次→~106600、5 次→~115800、
+ *                            10 次→~125900，趋近 130000 上限，不再是一刀切常数。
+ *
+ * 为什么置顶档从 100000 起、不往下探：下游多处靠权重数值识别"用户词"——
+ * DecodeSentence/InitEdgeScore 用 >50000 决定回词典取真实词频，T9 用
+ * >=100000 决定权重原样保留，整词分档用 >=100000 给 7.0。1 万~5 万段会被
+ * 误当成"超高频词"（还原出 wl=6 满分）。让用户词恒 >=100000 或 <=10200，
+ * 这些识别点零改动；衰减词落到 10200 中频档同样安全。
+ *
+ * "渐进"体现在置顶档内（用得多→权重高，平滑饱和）；1 次→2 次的台阶是
+ * 刻意的防手滑边界（一次误选不该置顶），与旧版语义一致。 */
 const float kUserOnceWeight = 10200.0f;
 
-float user_boost(float count) {
-    if (count >= 2.0f) return 100000.0f + std::log(1.0f + count);
-    if (count >= 1.0f) return kUserOnceWeight + std::log(1.0f + count);
-    /* 被"新选择"降级的旧默认：计数归零后仍留在词库（可改选回来），
-       但排序掉到一次选择之下，避免旧词靠历史误选长期占位。 */
-    return 5000.0f + std::log(1.0f + count);
+float user_boost(float eff) {
+    if (eff <= 0.0f) return 5000.0f;                          /* 降级档 */
+    if (eff < 2.0f) return kUserOnceWeight + std::log(1.0f + eff);   /* 中频档 */
+    /* 置顶档：100000 基线 + 30000 饱和增量；eff=2→0、10→~25900、上限 ~130000 */
+    return 100000.0f + 30000.0f * (1.0f - std::exp(-0.25f * (eff - 2.0f)));
 }
 
 IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
@@ -85,7 +98,7 @@ IME_API int ime_query_abbrev(ImeEngine* eng, const char* abbrev,
             /* 单字不是"缩写"（一个音节就是它自己）。老库里的
                bj→兵 这类误学条目不能在这里被当成 2 字母简拼命中。 */
             if (chars == 1) continue;
-            float w = user_boost(h.count);
+            float w = user_boost(UserEffectiveCount(h.count, h.last_day));
             auto it = merged.find(h.word);
             if (it == merged.end() || w > it->second.weight) {
                 merged[h.word] = Merged{ w, 1, chars };
@@ -281,7 +294,7 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
             /* 说得通的才要：老版本学进去的垃圾词（键 1 个音节、词 3 个字）
                在这里被挡掉，不用等着清词库也就不再显示 */
             if (!WordFitsPinyinQuery(uh[i].pinyin, uh[i].word)) continue;
-            float w = user_boost(uh[i].count);
+            float w = user_boost(UserEffectiveCount(uh[i].count, uh[i].last_day));
             std::string_view key(pool[i]);
             auto it = merged.find(key);
             if (it == merged.end() || w > it->second.weight) {
@@ -712,7 +725,7 @@ IME_API int ime_query_mix(ImeEngine* eng, const char* input,
                 /* 学习端存的本来就是声母键（dbsc），用 Query 的完整拼音校验会误杀 */
                 if (!WordFitsPinyinLearn(uk.key, h.word)) continue;
                 if (!uk.pre.empty() && !word_fits_pre(uk.key, h.word, uk.pre)) continue;
-                float w = user_boost(h.count);
+                float w = user_boost(UserEffectiveCount(h.count, h.last_day));
                 user_words.insert(h.word);
                 auto it = merged.find(h.word);
                 if (it == merged.end() || w > it->second) merged[h.word] = w;

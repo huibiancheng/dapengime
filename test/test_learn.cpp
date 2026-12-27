@@ -53,6 +53,36 @@ int main(int argc, char** argv) {
     check(n > 0, "学习后 wukai 仍有候选");
     check(found, "学习后 wukai 候选包含 五开");
 
+    /* 用户词权重分档回归（渐进加分 + 时间衰减改造后）：
+       学一次 = 中频档（<100000，一次手滑不置顶）；
+       学两次 = 置顶档（>=100000，确实常用才钉住）。 */
+    {
+        ImeCandidate o[12];
+        const int nn = ime_query_phrase(eng, "wukai", 12, o);
+        for (int i = 0; i < nn; ++i) {
+            if (std::strcmp(o[i].word, "五开") == 0) {
+                check(o[i].weight < 100000.0f,
+                      "五开学一次在中频档(<100000, 防手滑不置顶)");
+                break;
+            }
+        }
+    }
+    ime_learn(eng, "wukai", "五开", 1.0f);   /* 第二次 */
+    {
+        ImeCandidate o[12];
+        const int nn = ime_query_phrase(eng, "wukai", 12, o);
+        bool seen = false;
+        for (int i = 0; i < nn; ++i) {
+            if (std::strcmp(o[i].word, "五开") == 0) {
+                seen = true;
+                check(o[i].weight >= 100000.0f,
+                      "五开学两次进置顶档(>=100000)");
+                break;
+            }
+        }
+        check(seen, "五开学两次后仍在候选");
+    }
+
     ime_close(eng);
     std::printf("==== %s（失败 %d 项）====\n", g_fail == 0 ? "全部通过" : "存在失败", g_fail);
     return g_fail == 0 ? 0 : 1;
