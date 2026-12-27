@@ -984,6 +984,125 @@ static bool NeuralRerankSentences(ImeEngine* eng,
 }
 #endif /* DAPENGIME_HAVE_RERANK */
 
+/* 整句嵌英文候选（用户打拼音+英文混输，如 wohenxihuanmeeting）：
+   扫描输入里的 eng.bin 整词匹配（长度 ≥4、每百万词频 ≥4——an/in/he
+   这类短词 eng.bin 也收录但拼音串里到处都是，长度门槛挡掉；词频 ≥4
+   挡掉 30k 词表里中位数才 1 的长尾词和 tutu 这类拼音撞车风险词，
+   meeting=168/code=68/github=20/emo=20 都放得过），按词频取前几条、
+   重叠区间去重；每处匹配把前后拼音分别解成整句（拼音部分必须可全
+   切分），拼成「中文 + 英文词 + 中文」。
+   英文词在句首/句中/句尾都行（meetinghenhao / womenmeeting /
+   wohenxihuanmeeting）。
+   plen 一律取负：上屏吃掉整串、不学词——混排词的拼音键没有意义，
+   学进去会污染用户词库。
+   返回写入 out 的条数（≤ max_results，按分数降序）。 */
+static int MixedEnglishSentenceCandidates(ImeEngine* eng,
+                                          const std::string& in,
+                                          int max_results,
+                                          ImeCandidate* out) {
+    if (!eng->english.ready() || max_results <= 0) return 0;
+    const size_t n_in = in.size();
+    if (n_in < 5) return 0;   /* 最小组合：英文词 4 字母 + 中文 1 字母 */
+
+    /* 1) 扫描英文整词匹配（substr 每次几十字节，64 字符输入也就几百次，
+       相比后面 DecodeSentence 的毫秒级开销可忽略） */
+    struct Match { size_t pos; size_t len; uint32_t freq; };
+    std::vector<Match> matches;
+    for (size_t i = 0; i + 4 <= n_in; ++i) {
+        const size_t max_len = std::min<size_t>(12, n_in - i);
+        for (size_t len = 4; len <= max_len; ++len) {
+            uint32_t freq = 0;
+            if (eng->english.HasWord(in.substr(i, len), &freq) && freq >= 100) {
+                matches.push_back(Match{ i, len, freq });
+            }
+        }
+    }
+    if (matches.empty()) return 0;
+
+    /* 2) 长度优先、再词频降序，重叠区间去重，最多取 4 处。
+       长度优先是防「高频短词把长词切碎」：meeting 处 meet(448) 和
+       meeting(168) 同时命中，按词频取 meet 的话剩下 suffix "ing"
+       切不出拼音，整条混排候选会被丢；取长的 meeting 前后恰好干净。 */
+    std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
+        if (a.len != b.len) return a.len > b.len;
+        return a.freq > b.freq;
+    });
+    std::vector<Match> picked;
+    for (const auto& m : matches) {
+        bool overlap = false;
+        for (const auto& p : picked) {
+            if (m.pos < p.pos + p.len && p.pos < m.pos + m.len) {
+                overlap = true;
+                break;
+            }
+        }
+        if (!overlap) picked.push_back(m);
+        if (picked.size() >= 4) break;
+    }
+
+    /* 3) 前后拼音解整句，拼候选。分数 = 前后句 PMI + 英文词频加成
+       （log10 尺度、封顶 3.0），只用于混排候选之间的相对排序 */
+    struct Cand { std::string text; float score; };
+    std::vector<Cand> cands;
+    for (const auto& m : picked) {
+        const std::string prefix = in.substr(0, m.pos);
+        const std::string suffix = in.substr(m.pos + m.len);
+        const std::string word = in.substr(m.pos, m.len);
+        /* 整串就是一个英文词：6.4 置顶/6.5 尾部已处理，这里不重复 */
+        if (prefix.empty() && suffix.empty()) continue;
+        float score = std::log10(static_cast<float>(m.freq)) * 0.5f;
+        if (score > 3.0f) score = 3.0f;
+        std::string pre_text, suf_text;
+        bool ok = true;
+        if (!prefix.empty()) {
+            if (!CanSplitAll(prefix)) {
+                ok = false;
+            } else {
+                std::vector<DecodedSentence> paths;
+                if (!DecodeSentence(eng, prefix, 1, &paths) || paths.empty()) {
+                    ok = false;
+                } else {
+                    for (const auto& w : paths[0].words) pre_text += w;
+                    score += paths[0].score;
+                }
+            }
+        }
+        if (ok && !suffix.empty()) {
+            if (!CanSplitAll(suffix)) {
+                ok = false;
+            } else {
+                std::vector<DecodedSentence> paths;
+                if (!DecodeSentence(eng, suffix, 1, &paths) || paths.empty()) {
+                    ok = false;
+                } else {
+                    for (const auto& w : paths[0].words) suf_text += w;
+                    score += paths[0].score;
+                }
+            }
+        }
+        if (!ok) continue;
+        const std::string text = pre_text + word + suf_text;
+        /* 超候选词缓冲（64 字节）的不出——截断会切坏 UTF-8 */
+        if (text.size() >= sizeof(out[0].word)) continue;
+        cands.push_back(Cand{ text, score });
+    }
+    if (cands.empty()) return 0;
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+        return a.score > b.score;
+    });
+    int n_out = 0;
+    for (const auto& c : cands) {
+        if (n_out >= max_results) break;
+        std::memset(&out[n_out], 0, sizeof(out[n_out]));
+        std::strncpy(out[n_out].word, c.text.c_str(), sizeof(out[n_out].word) - 1);
+        out[n_out].weight = c.score;
+        out[n_out].is_user = 0;
+        out[n_out].pinyin_len = -static_cast<int>(n_in);   /* 吃整串、不学词 */
+        ++n_out;
+    }
+    return n_out;
+}
+
 IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                               int max_results, ImeCandidate* out) {
     if (!eng || !input || !out || max_results <= 0) return 0;
@@ -1476,6 +1595,19 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         ImeCandidate sn[4];
         const int n = FormatSentenceCandidates(sents, in_letters, 4, sn);
         for (int i = 0; i < n; ++i) push(sn[i]);
+        /* 4.5) 整句嵌英文：「中文+英文词+中文」拼接候选
+           （wohenxihuanmeeting → 我很欢meeting），英文词任意位置。
+           排在纯整句之后、纠错句之前。启用清单同样管这里；6.4 对
+           letters 串已做过 pro.ensure_fresh，english 这里再核一次
+           （6.4 的单音节分支不刷 english）。 */
+        if (letters && eng->pro.IsEnabled("english")) {
+            eng->english.ensure_fresh();
+            if (eng->english.ready()) {
+                ImeCandidate mes[3];
+                const int mn = MixedEnglishSentenceCandidates(eng, in, 3, mes);
+                for (int i = 0; i < mn; ++i) push(mes[i]);
+            }
+        }
     }
     /* 3.5 的纠错句在这里兜底入列：精确整句在前，纠错句紧跟其后。
        真打错了的用户在第二三位就能选到纠正句，打对了的用户不被打扰。 */

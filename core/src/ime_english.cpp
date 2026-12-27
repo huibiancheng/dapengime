@@ -196,4 +196,17 @@ int EngIndex::query(const char* prefix, int max_results,
     return n;
 }
 
+bool EngIndex::HasWord(const std::string& word, uint32_t* freq) const {
+    if (!loaded_ || word.empty()) return false;
+    /* words_ 全表升序：二分找第一个 >= word 的位置，比对是否精确相等 */
+    auto it = std::lower_bound(
+        words_.begin(), words_.end(), word,
+        [](const Entry& e, const std::string& v) { return e.word < v; });
+    if (it != words_.end() && it->word == word) {
+        if (freq) *freq = it->per_million;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace ime

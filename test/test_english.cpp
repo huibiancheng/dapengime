@@ -520,6 +520,74 @@ static void TestPinRules() {
     remove("build/test_english_engpin/user.txt");
 }
 
+/* 整句嵌英文：拼音+英文混输串直接出「中文+英文+中文」拼接候选
+   （英文词在句首/句中/句尾都行）；eng.bin 里 an/in 这类短英文词不
+   在拼音串里乱匹配（长度 <4 门槛）。data/eng.bin 缺失时跳过。 */
+static void TestMixedEnglishSentences() {
+    FILE* probe = fopen("data/eng.bin", "rb");
+    if (!probe) {
+        printf("      [SKIP] data/eng.bin not present - mixed-english checks skipped\n");
+        return;
+    }
+    fclose(probe);
+
+    const char* user = "build/test_english_mixeng_user.txt";
+    remove(user);
+    ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
+                              "data/candidates.bin", user);
+    if (!eng) {
+        printf("      [SKIP] ime_open failed - mixed-english checks skipped\n");
+        return;
+    }
+
+    ImeCandidate u[32];
+    /* 1) 句尾嵌：wohenxihuanmeeting → 我很欢meeting */
+    const int n1 = ime_query_unified(eng, "wohenxihuanmeeting", 32, u);
+    bool found_end = false;
+    for (int i = 0; i < n1; ++i) {
+        if (strstr(u[i].word, "meeting") != nullptr && HasHan(u[i].word)) {
+            found_end = true;
+            CHECK(u[i].pinyin_len < 0);   /* 混排候选不学词、吃整串 */
+            break;
+        }
+    }
+    CHECK(found_end);
+
+    /* 2) 句首嵌：meetinghenhao → meeting很好 */
+    const int n2 = ime_query_unified(eng, "meetinghenhao", 32, u);
+    bool found_start = false;
+    for (int i = 0; i < n2; ++i) {
+        if (strstr(u[i].word, "meeting") != nullptr && HasHan(u[i].word)) {
+            found_start = true;
+            break;
+        }
+    }
+    CHECK(found_start);
+
+    /* 3) 句中嵌：womenmeetinghenmang → 我们meeting很忙 */
+    const int n3 = ime_query_unified(eng, "womenmeetinghenmang", 32, u);
+    bool found_mid = false;
+    for (int i = 0; i < n3; ++i) {
+        if (strstr(u[i].word, "meeting") != nullptr && HasHan(u[i].word)) {
+            found_mid = true;
+            break;
+        }
+    }
+    CHECK(found_mid);
+
+    /* 4) 短词守卫：pingan（平安）里含 an（eng.bin 收录），长度 <4
+       不该匹配；整串不出任何英文候选 */
+    const int n4 = ime_query_unified(eng, "pingan", 32, u);
+    bool has_ascii = false;
+    for (int i = 0; i < n4; ++i) {
+        if (!HasHan(u[i].word)) has_ascii = true;
+    }
+    CHECK(!has_ascii);
+
+    ime_close(eng);
+    remove(user);
+}
+
 int main() {
     const char* fixture = "build/test_english_eng.bin";
     const char* fresh = "build/test_english_fresh.bin";
@@ -539,6 +607,7 @@ int main() {
 
     TestRealData();
     TestPinRules();
+    TestMixedEnglishSentences();
     TestSessionMixed();
     TestDirectLearnGate();
 

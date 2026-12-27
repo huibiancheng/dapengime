@@ -47,6 +47,10 @@ public:
        同屏时中文优先；纯英文输入不受影响）。 */
     int query(const char* prefix, int max_results, ImeCandidate* out) const;
 
+    /* 整词精确查找：词库收录该词返回 true；freq 非空时带出每百万词频。
+       供「句内嵌英文」扫描输入里的英文词用（words_ 升序，二分 O(log n)）。 */
+    bool HasWord(const std::string& word, uint32_t* freq = nullptr) const;
+
 private:
     struct Entry {
         std::string word;      /* 纯小写 a-z，全表升序 */
