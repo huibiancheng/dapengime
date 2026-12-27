@@ -306,10 +306,12 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
         }
     }
 
-    /* 专业领域词库（设置页按需下载）：精确拼音命中直接注入。
-       词表已在域内按权重降序，权重含领域加成（构建期折算），不再二次
-       缩放。只做精确命中、不做前缀/模糊：领域词多是多字专名，用户按
-       全拼打完整词；词同样进 keep_pool 保活。
+    /* 专业领域词库（设置页按需下载）：精确拼音命中直接注入，权重乘
+       kQueryWeightBoost（1.5×）——用户主动勾选了领域词库，其词就该
+       明显压过普通词典的前缀命中（100~700 量级），但仍低于词典精确
+       命中（≥10000）和用户词（>100000）。只做精确命中、不做前缀/
+       模糊：领域词多是多字专名，用户按全拼打完整词；词同样进
+       keep_pool 保活。
        ensure_fresh 每次查询核对文件与启用清单签名：新下载/勾选变化
        即时生效，不用重启输入法。 */
     eng->pro.ensure_fresh();
@@ -320,9 +322,10 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
             if (!WordFitsPinyinQuery(py, pe.first)) continue;
             keep_pool.push_back(pe.first);
             std::string_view key(keep_pool.back());
+            const float w = pe.second * ime::kQueryWeightBoost;
             auto it = merged.find(key);
-            if (it == merged.end() || pe.second > it->second.weight) {
-                merged[key] = Merged{ pe.second, 0 };
+            if (it == merged.end() || w > it->second.weight) {
+                merged[key] = Merged{ w, 0 };
             }
         }
     }
@@ -1139,18 +1142,25 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         return n;
     }
 
-    /* 6.4) 非拼音英文输入置顶：整串不是合法拼音切分（bug/code/github 这类），
-       且英文词库恰好收录整串时，英文候选直接置顶。这类输入中文源只能靠
-       纠正/模糊凑候选，用户要的大多就是那个英文词本身；不置顶的话英文
-       排在所有中文源之后推送，会被凑满的中文挤掉（实测 bug：64 个名额
-       全被纠正/模糊的中文占满，一个英文都看不到）。
-       合法拼音（wang/mima/tan）不触发，中文优先的默认排序不变。
+    /* 6.4) 整串不是单音节时英文置顶：英文词库恰好收录整串时，英文候选
+       直接排最前。两种情形：
+       ① 整串不是合法拼音切分（bug/code/github）——中文源只能靠纠正/
+          模糊凑候选，用户要的大多就是那个英文词本身（实测 bug：旧版
+          64 个名额全被中文占满，一个英文都看不到）；
+       ② 整串是多音节拼音（meeting=mei+ting）——中文解读通常很弱
+          （没听/梅婷），用户打完整英文词要的就是那个词（实测 meeting
+          排 #11，每页 9 个刚好被挤到第二页）。
+       单音节串不触发（tan/bin/fan/ai——eng.bin 确实收录了这几个）：
+       打这些的用户要的是 谈/宾/反/爱 这类汉字，中文优先不变。
+       只置顶整串精确命中；前缀补全（cod→code）留给 6.5 的尾部顺位。
        启用清单同样管这里：enabled.txt 存在且没列 'english' 时跳过。
        注意先 pro.ensure_fresh 再查 IsEnabled——清单是刚写的，不刷新
        状态会拿上一次查询的旧值，取消勾选后第一次查询不生效。 */
     if (letters) {
         eng->pro.ensure_fresh();
-        if (in_letters >= 2 && !CanSplitAll(in) &&
+        const bool single_syllable =
+            SyllableIndex::IsSyllable(in, 0, in.size());
+        if (in_letters >= 2 && !single_syllable &&
             eng->pro.IsEnabled("english")) {
             eng->english.ensure_fresh();
             if (eng->english.ready()) {

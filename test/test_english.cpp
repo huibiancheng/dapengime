@@ -211,8 +211,10 @@ static bool HasHan(const char* w) {
 }
 
 /* 中英混排同屏候选："ai"/"emo" 既是合法拼音（中文候选必然存在），又是
-   eng_curated 精选词（eng.bin 里必定有）。unified 的 push 顺序即名次：
-   英文源排在所有中文来源之后。 */
+   eng_curated 精选词（eng.bin 里必定有）。
+   - "ai" 单音节：不触发 6.4 置顶，英文排中文之后（中文优先）；
+   - "emo" 多音节（e+mo）：触发 6.4 置顶，英文排最前，恶魔 等中文
+     候选仍在（被挤到后面，不丢）。 */
 static void TestMixedCandidates(ImeEngine* eng) {
     ImeCandidate u[64];
 
@@ -232,8 +234,8 @@ static void TestMixedCandidates(ImeEngine* eng) {
         else if (first_en < 0) first_en = i;
     }
     CHECK(found_emo);            /* 精选词 "emo" 必在词库里（6 条 < 12 上限，无截断） */
-    CHECK(last_zh >= 0);         /* 恶魔 等中文候选在前 */
-    CHECK(first_en > last_zh);   /* 纯英文整体排在中文之后 */
+    CHECK(last_zh >= 0);         /* 恶魔 等中文候选仍在（置顶后被挤到后面） */
+    CHECK(first_en == 0);        /* 多音节拼音精确命中 → 6.4 置顶第一 */
 }
 
 /* 会话级中英混输：① 选中文→再打英文→回车原样上屏（吗code）；
@@ -462,6 +464,62 @@ static void TestDirectLearnGate() {
     remove("build/test_english_direct_user.dat");
 }
 
+/* 6.4 置顶规则 fixture 测试（不依赖 data/eng.bin，CI 也跑）：
+   用户目录放一份 fixture eng.bin（code/meeting/tan 整串收录），验证：
+   - 多音节拼音 meeting（mei+ting）→ 置顶（实测旧版排 #11 被挤到第二页）；
+   - 单音节 tan → 不置顶，中文优先（打 tan 要的是 谈/弹 这类字）；
+   - 非拼音 code → 置顶（回归守卫）。 */
+static void TestPinRules() {
+    FILE* probe = fopen("data/base.fst", "rb");
+    if (!probe) {
+        printf("      [SKIP] data/base.fst not present - pin rule checks skipped\n");
+        return;
+    }
+    fclose(probe);
+
+    mkdir("build", 0755);
+    mkdir("build/test_english_engpin", 0755);
+    /* 清掉上次残留（含配置目录的 enabled.txt，避免门控测试留下的
+       「english 停用」清单干扰置顶断言） */
+    remove("build/test_english_engpin/eng.bin");
+    remove("build/test_english_engpin/user.txt");
+    remove("build/test_english_xdg/dapengime/pro/enabled.txt");
+
+    /* fixture 词表按单词升序：code < meeting < tan */
+    const std::vector<WordFreq> pin_words = {
+        {"code", 800000}, {"meeting", 300000}, {"tan", 50000},
+    };
+    CHECK(WriteEngBin("build/test_english_engpin/eng.bin", pin_words));
+
+    ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
+                              "data/candidates.bin",
+                              "build/test_english_engpin/user.txt");
+    if (!eng) {
+        printf("      [SKIP] ime_open failed - pin rule checks skipped\n");
+        return;
+    }
+
+    ImeCandidate c[32];
+    /* 多音节拼音：meeting 精确命中 → 置顶 */
+    const int n1 = ime_query_unified(eng, "meeting", 32, c);
+    CHECK(n1 > 0);
+    if (n1 > 0) CHECK(strcmp(c[0].word, "meeting") == 0);
+
+    /* 单音节：tan 精确命中也不置顶，中文在前 */
+    const int n2 = ime_query_unified(eng, "tan", 32, c);
+    CHECK(n2 > 0);
+    if (n2 > 0) CHECK(strcmp(c[0].word, "tan") != 0);
+
+    /* 非拼音：code 置顶（回归守卫） */
+    const int n3 = ime_query_unified(eng, "code", 32, c);
+    CHECK(n3 > 0);
+    if (n3 > 0) CHECK(strcmp(c[0].word, "code") == 0);
+
+    ime_close(eng);
+    remove("build/test_english_engpin/eng.bin");
+    remove("build/test_english_engpin/user.txt");
+}
+
 int main() {
     const char* fixture = "build/test_english_eng.bin";
     const char* fresh = "build/test_english_fresh.bin";
@@ -480,6 +538,7 @@ int main() {
     TestMissingAndFresh(fresh);
 
     TestRealData();
+    TestPinRules();
     TestSessionMixed();
     TestDirectLearnGate();
 

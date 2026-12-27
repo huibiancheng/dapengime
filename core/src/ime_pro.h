@@ -8,6 +8,13 @@
 
 namespace ime {
 
+/* 已启用专业词库的运行时权重加成：用户主动勾选了某个领域词库，
+   该词库的词就该明显压过普通词典的前缀命中（100~700 量级），但
+   仍低于词典精确命中（≥10000）和用户词（>100000）——层级不乱。
+   与构建期的 1.2× 领域加成叠加，实际约 1.8× 抬升。
+   在查询注入处（ime_query.cpp）相乘，ProDicts 本身保持纯数据。 */
+constexpr float kQueryWeightBoost = 1.5f;
+
 /* 专业领域词库（按需下载）：THUOCL 等开源词表经 tools/build_pro_dicts.py
    转成的 TSV，每行 "拼音\t词\t权重"。
    - 拼音 = 无声调、无空格的全拼串联（"zi fu chuan" → "zifuchuan"），

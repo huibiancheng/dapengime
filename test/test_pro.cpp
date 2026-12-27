@@ -196,8 +196,9 @@ static void TestEngineIntegration() {
     for (int i = 0; i < n; ++i) {
         if (strcmp(out[i].word, "测试用词") == 0) {
             found = true;
-            /* 权重就是文件里的 650（含领域加成，不再二次缩放） */
-            CHECK(out[i].weight > 649.0f && out[i].weight < 651.0f);
+            /* 文件里的 650 × 运行时加成 1.5（用户勾选了词库就该
+               压过普通词典前缀词）= 975 */
+            CHECK(out[i].weight > 974.0f && out[i].weight < 976.0f);
             break;
         }
     }
