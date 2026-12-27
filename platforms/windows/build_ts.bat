@@ -76,6 +76,8 @@ copy /Y "%ROOT%\data\keys.bin"       "%PKG%\keys.bin"       >nul
 copy /Y "%ROOT%\data\candidates.bin" "%PKG%\candidates.bin" >nul
 if exist "%ROOT%\data\abbrev.bin" copy /Y "%ROOT%\data\abbrev.bin" "%PKG%\abbrev.bin" >nul
 if exist "%ROOT%\data\initial.bin" copy /Y "%ROOT%\data\initial.bin" "%PKG%\initial.bin" >nul
+rem Emoji data; core derives <cand dir>/emoji.bin and skips it when absent.
+if exist "%ROOT%\data\emoji.bin" copy /Y "%ROOT%\data\emoji.bin" "%PKG%\emoji.bin" >nul
 rem Word-pair collocations from corpus stats (zhongguo -> renmin), used by
 rem the initial-letter sentence decoder. Optional: core skips it when absent.
 if exist "%ROOT%\data\word_bigram.bin" copy /Y "%ROOT%\data\word_bigram.bin" "%PKG%\word_bigram.bin" >nul
@@ -98,7 +100,7 @@ echo [5/5] Creating launchers...
 echo.
 echo Done.
 echo   Release package: %PKG%
-echo   Files: ime_setup.exe + ime_tsf.dll + dapeng_tray.exe + 3 dictionaries + launchers
+echo   Files: ime_setup.exe + ime_tsf.dll + dapeng_tray.exe + dictionaries + emoji + launchers
 echo.
 echo Usage:
 echo   Double-click ime_setup.exe for GUI wizard, or use /install /uninstall /dryrun.
