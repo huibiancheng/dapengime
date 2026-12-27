@@ -116,10 +116,28 @@ class _DictionarySectionState extends State<DictionarySection>
         if (it.entry.role == 'english') {
           return '${it.entry.name}已安装，下一次输入英文词就会进候选';
         }
-        return '${it.entry.name}已安装，相关词就会进候选';
+        return '${it.entry.name}已安装并启用，相关词就会进候选；'
+            '不想要随时取消勾选';
       }
     }
     return '词库已安装';
+  }
+
+  /// 勾选/取消勾选专业词库：写启用清单（pro/enabled.txt），
+  /// 引擎下一次查询即生效，不用重启。
+  Future<void> _toggleEnabled(DictEntry entry, bool value) async {
+    try {
+      await widget.backend.setEnabledPro(entry.id, value);
+      await _refreshStatuses();
+      if (!mounted) return;
+      _toast(value
+          ? '已启用${entry.name}，相关词就会进候选'
+          : '已停用${entry.name}，相关词不再进候选');
+    } catch (error) {
+      if (!mounted) return;
+      _toast('操作失败：$error');
+      await _refreshStatuses();
+    }
   }
 
   Future<void> _download(DictEntry entry) async {
@@ -277,6 +295,29 @@ class _DictionarySectionState extends State<DictionarySection>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(statusText, style: theme.textTheme.bodyMedium),
+          /* 启用开关：已下载的专业词库勾选才进候选。英文词库没有
+             这个概念（装了就用），不渲染。
+             用 Row+Checkbox 而不是 CheckboxListTile：SectionCard 的
+             DecoratedBox 背景会触发 ListTile 的 ink 不可见断言。 */
+          if (!isEnglish && item.installed && !item.downloading) ...<Widget>[
+            const SizedBox(height: 4),
+            Row(
+              children: <Widget>[
+                Checkbox(
+                  value: item.enabled,
+                  onChanged: (bool? v) => _toggleEnabled(entry, v ?? false),
+                ),
+                Flexible(
+                  child: Text(
+                    item.enabled
+                        ? '已启用：相关词进候选'
+                        : '已停用：相关词不进候选',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (item.downloading) ...<Widget>[
             const SizedBox(height: 10),
             ClipRRect(

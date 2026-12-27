@@ -309,7 +309,10 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
     /* 专业领域词库（设置页按需下载）：精确拼音命中直接注入。
        词表已在域内按权重降序，权重含领域加成（构建期折算），不再二次
        缩放。只做精确命中、不做前缀/模糊：领域词多是多字专名，用户按
-       全拼打完整词；词同样进 keep_pool 保活。 */
+       全拼打完整词；词同样进 keep_pool 保活。
+       ensure_fresh 每次查询核对文件与启用清单签名：新下载/勾选变化
+       即时生效，不用重启输入法。 */
+    eng->pro.ensure_fresh();
     if (eng->pro.ready()) {
         std::vector<std::pair<std::string, float>> ph;
         eng->pro.Exact(py, &ph);

@@ -62,6 +62,14 @@ bool StatFile(const std::string& path, long long* size, long long* mtime) {
     return true;
 }
 
+/* pro_<id>.txt → <id>；命名不合规返回空。 */
+std::string ProIdOfName(const std::string& name) {
+    const std::string prefix = "pro_";
+    if (name.size() <= prefix.size() + 4) return std::string();
+    if (name.compare(0, prefix.size(), prefix) != 0) return std::string();
+    return name.substr(prefix.size(), name.size() - prefix.size() - 4);
+}
+
 std::string Trim(const std::string& s) {
     size_t b = 0, e = s.size();
     while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r')) ++b;
@@ -80,10 +88,39 @@ bool IsPinyinKey(const std::string& s) {
 
 }  // namespace
 
+bool ProDicts::LoadEnabledList() {
+    enabled_.clear();
+    enabled_file_exists_ = false;
+    /* 反序扫描（配置/用户目录在前）：设置页把清单写在它的数据目录，
+       引擎这里以找到的第一份为准；都没有 = 全启用默认。 */
+    for (auto it = dirs_.rbegin(); it != dirs_.rend(); ++it) {
+        const std::string path = *it + "/pro/enabled.txt";
+        std::ifstream in(path.c_str(), std::ios::binary);
+        if (!in) continue;
+        enabled_file_exists_ = true;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::string id = Trim(line);
+            if (id.empty() || id[0] == '#') continue;
+            enabled_[id] = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool ProDicts::IsEnabled(const std::string& id) const {
+    /* 清单文件不存在 = 全部启用（默认行为，和"下载即生效"一致） */
+    if (!enabled_file_exists_) return true;
+    return enabled_.find(id) != enabled_.end();
+}
+
 int ProDicts::load_all() {
     by_pinyin_.clear();
     entry_count_ = 0;
     sigs_.clear();
+    LoadEnabledList();
 
     for (const std::string& base : dirs_) {
         const std::string pro_dir = base + "/pro";
@@ -92,10 +129,15 @@ int ProDicts::load_all() {
         std::sort(names.begin(), names.end());
 
         for (const std::string& name : names) {
+            /* 启用清单过滤：清单存在时只加载列出的词库。
+               签名照记（含被跳过的文件），这样取消勾选 → 清单变 →
+               ensure_fresh 能感知；反之重新勾选也能感知。 */
+            const bool on = IsEnabled(ProIdOfName(name));
             const std::string path = pro_dir + "/" + name;
             long long sz = 0, mt = 0;
             if (!StatFile(path, &sz, &mt)) continue;
             sigs_.emplace_back(path, std::make_pair(sz, mt));
+            if (!on) continue;
 
             std::ifstream in(path.c_str(), std::ios::binary);
             if (!in) continue;
@@ -139,6 +181,21 @@ int ProDicts::load_all() {
         v.swap(uniq);
     }
     entry_count_ = total;
+    /* 启用清单文件也纳入签名：内容/存在性一变，下次 ensure_fresh 就重载。
+       各目录都收；一个都不存在时记一个固定哨兵占位。 */
+    bool any_enabled_file = false;
+    for (const std::string& base : dirs_) {
+        const std::string ep = base + "/pro/enabled.txt";
+        long long sz = 0, mt = 0;
+        if (StatFile(ep, &sz, &mt)) {
+            sigs_.emplace_back(ep, std::make_pair(sz, mt));
+            any_enabled_file = true;
+        }
+    }
+    if (!any_enabled_file && !dirs_.empty()) {
+        sigs_.emplace_back(dirs_.front() + "/pro/enabled.txt\0(absent)",
+                           std::make_pair(-1LL, -1LL));
+    }
     std::sort(sigs_.begin(), sigs_.end());
     return entry_count_;
 }
@@ -147,7 +204,8 @@ void ProDicts::ensure_fresh() {
     if (dirs_.empty()) return;
 
     /* 先收当前文件签名；与上次一致就直接返回（常见路径：目录不存在，
-       只有两三次失败的 stat） */
+       只有两三次失败的 stat）。被取消勾选跳过的文件也收——它们的存在性
+       变化同样要触发重载。 */
     std::vector<std::pair<std::string, std::pair<long long, long long>>> cur;
     for (const std::string& base : dirs_) {
         const std::string pro_dir = base + "/pro";
@@ -159,6 +217,21 @@ void ProDicts::ensure_fresh() {
             if (!StatFile(path, &sz, &mt)) continue;
             cur.emplace_back(path, std::make_pair(sz, mt));
         }
+    }
+    /* 启用清单文件的存在性/内容变化也要被感知：各目录都收，
+       一个都不存在时记与 load_all 相同的哨兵。 */
+    bool any_enabled_file = false;
+    for (const std::string& base : dirs_) {
+        const std::string ep = base + "/pro/enabled.txt";
+        long long sz = 0, mt = 0;
+        if (StatFile(ep, &sz, &mt)) {
+            cur.emplace_back(ep, std::make_pair(sz, mt));
+            any_enabled_file = true;
+        }
+    }
+    if (!any_enabled_file && !dirs_.empty()) {
+        cur.emplace_back(dirs_.front() + "/pro/enabled.txt\0(absent)",
+                         std::make_pair(-1LL, -1LL));
     }
     std::sort(cur.begin(), cur.end());
     if (cur == sigs_) return;

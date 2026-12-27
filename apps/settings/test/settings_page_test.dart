@@ -8,6 +8,17 @@ import 'package:material_ui/material_ui.dart';
 
 /// 假词库后端： canned 状态，零 IO——widget test 里确定性渲染。
 class _FakeDictBackend implements DictBackend {
+  _FakeDictBackend({this.proInstalled = false});
+
+  /// 专业词库条目是否已安装（测试勾选框场景用）。
+  bool proInstalled;
+
+  /// 专业词库当前启用状态（setEnabledPro 会改它，模拟清单写盘）。
+  bool proEnabled = true;
+
+  /// setEnabledPro 的调用记录：[id, enabled]。
+  final List<List<Object?>> enabledCalls = <List<Object?>>[];
+
   @override
   String get dataDir => '/fake-data';
 
@@ -36,7 +47,8 @@ class _FakeDictBackend implements DictBackend {
           role: 'pro',
           targetName: 'pro/pro_it.txt',
         ),
-        installed: false,
+        installed: proInstalled,
+        enabled: proEnabled,
       ),
     ];
   }
@@ -51,6 +63,12 @@ class _FakeDictBackend implements DictBackend {
   Future<void> remove(DictEntry entry) async {}
 
   @override
+  Future<void> setEnabledPro(String id, bool enabled) async {
+    enabledCalls.add(<Object?>[id, enabled]);
+    proEnabled = enabled;
+  }
+
+  @override
   Future<void> clearUserDict() async {}
 
   @override
@@ -60,6 +78,7 @@ class _FakeDictBackend implements DictBackend {
 Future<MemoryConfigRepository> _pumpPage(
   WidgetTester tester, {
   ImeConfig initial = const ImeConfig(),
+  DictBackend? backend,
 }) async {
   // 三张卡片加起来比默认 800x600 高，放大测试画布，
   // 免得 ListView 把下面的卡片判成 offstage 导致 finder 找不到。
@@ -72,7 +91,7 @@ Future<MemoryConfigRepository> _pumpPage(
     MaterialApp(
       home: SettingsPage(
         repositoryOverride: repo,
-        dictBackendOverride: _FakeDictBackend(),
+        dictBackendOverride: backend ?? _FakeDictBackend(),
       ),
     ),
   );
@@ -119,6 +138,36 @@ void main() {
     expect(find.widgetWithText(FilledButton, '清空用户词库'), findsOneWidget);
     // 专业词库条目来自内置清单（信息技术/医学/法律…）
     expect(find.textContaining('信息技术词库'), findsWidgets);
+    // 未安装时不渲染启用勾选框
+    expect(find.byType(Checkbox), findsNothing);
+  });
+
+  testWidgets('专业词库已安装：出启用勾选框，取消勾选后停用',
+      (WidgetTester tester) async {
+    final _FakeDictBackend backend = _FakeDictBackend(proInstalled: true);
+    await _pumpPage(tester, backend: backend);
+
+    await tester.tap(find.text('词库'));
+    await tester.pumpAndSettle();
+
+    // 已安装 → 勾选框出现，默认启用
+    expect(find.text('已启用：相关词进候选'), findsOneWidget);
+    expect(find.byType(Checkbox), findsOneWidget);
+
+    // 取消勾选 → 后端收到 (it, false)，状态刷新为停用
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    expect(backend.enabledCalls, hasLength(1));
+    expect(backend.enabledCalls.single[0], 'it');
+    expect(backend.enabledCalls.single[1], isFalse);
+    expect(find.text('已停用：相关词不进候选'), findsOneWidget);
+
+    // 再勾上 → (it, true) 恢复启用
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    expect(backend.enabledCalls, hasLength(2));
+    expect(backend.enabledCalls.last[1], isTrue);
+    expect(find.text('已启用：相关词进候选'), findsOneWidget);
   });
 
   testWidgets('改候选数后保存，仓库里是新值', (WidgetTester tester) async {

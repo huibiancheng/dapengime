@@ -34,6 +34,7 @@ class DictItemState {
     this.downloading = false,
     this.done = 0,
     this.total = 0,
+    this.enabled = true,
   });
 
   final DictEntry entry;
@@ -43,12 +44,17 @@ class DictItemState {
   final int done;
   final int total;
 
+  /// 是否处于「启用」状态（仅专业词库有意义：已下载且勾选了才进候选）。
+  /// 英文词库恒 true（没有开关，装了就用）。
+  final bool enabled;
+
   DictItemState copyWith({
     bool? installed,
     int? bytes,
     bool? downloading,
     int? done,
     int? total,
+    bool? enabled,
   }) {
     return DictItemState(
       entry: entry,
@@ -57,6 +63,7 @@ class DictItemState {
       downloading: downloading ?? this.downloading,
       done: done ?? this.done,
       total: total ?? this.total,
+      enabled: enabled ?? this.enabled,
     );
   }
 }
@@ -76,6 +83,11 @@ abstract class DictBackend {
   Future<void> download(DictEntry entry);
 
   Future<void> remove(DictEntry entry);
+
+  /// 切换专业词库的启用状态：引擎只加载 pro/enabled.txt 里列出的词库
+  /// （清单不存在 = 全启用）。勾选/取消勾选即时生效，不用重启输入法。
+  /// 英文词库没有开关，调用方不会用它。
+  Future<void> setEnabledPro(String id, bool enabled);
 
   /// 清空用户词库（学习到的词频/自造词）。
   Future<void> clearUserDict();
@@ -113,9 +125,28 @@ class DesktopDictBackend implements DictBackend {
   File _targetFile(DictEntry entry) =>
       File('$dataDir/${entry.targetName}');
 
+  File get _enabledFile => File('$dataDir/pro/enabled.txt');
+
+  /// 读启用清单：null = 文件不存在（全启用默认）；否则是列出的 id 集合
+  /// （空集合 = 一个都没勾，什么都不加载）。
+  Future<Set<String>?> _readEnabledList() async {
+    try {
+      final File f = _enabledFile;
+      if (!await f.exists()) return null;
+      final List<String> lines = await f.readAsLines();
+      return lines
+          .map((String l) => l.trim())
+          .where((String l) => l.isNotEmpty && !l.startsWith('#'))
+          .toSet();
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Future<List<DictItemState>> statuses() async {
     final List<DictEntry> entries = await DictEntry.loadFromAssets();
+    final Set<String>? enabledList = await _readEnabledList();
     final List<DictItemState> out = <DictItemState>[];
     for (final DictEntry entry in entries) {
       if (!entry.available) continue;
@@ -134,9 +165,39 @@ class DesktopDictBackend implements DictBackend {
         entry: entry,
         installed: installed,
         bytes: bytes,
+        // 清单不存在 = 全启用；存在 = 只有列出的启用。
+        // 英文词库没有开关概念，恒 true。
+        enabled: entry.role == 'english' ||
+            enabledList == null ||
+            enabledList.contains(entry.id),
       ));
     }
     return out;
+  }
+
+  @override
+  Future<void> setEnabledPro(String id, bool enabled) async {
+    // 清单不存在时先物化成「当前已安装的专业词库全启用」，
+    // 再在这份基础上加/删——和引擎的反序扫描口径一致。
+    Set<String>? cur = await _readEnabledList();
+    if (cur == null) {
+      cur = <String>{};
+      for (final DictItemState s in await statuses()) {
+        if (s.entry.role == 'pro' && s.installed) cur.add(s.entry.id);
+      }
+    }
+    if (enabled) {
+      cur.add(id);
+    } else {
+      cur.remove(id);
+    }
+    final File f = _enabledFile;
+    await f.parent.create(recursive: true);
+    // 空集合写空文件：引擎视为「一个都没勾」，全部停用。
+    await f.writeAsString(
+      cur.isEmpty ? '' : '${cur.join('\n')}\n',
+      flush: true,
+    );
   }
 
   @override
@@ -346,6 +407,13 @@ class AndroidDictBackend implements DictBackend {
 
   @override
   Future<void> remove(DictEntry entry) => _bridge.removeEng();
+
+  @override
+  Future<void> setEnabledPro(String id, bool enabled) {
+    // 安卓原生侧还没有专业词库下载/启用通道，先空实现；
+    // 原生侧跟上后改走 MethodChannel 写沙盒里的 pro/enabled.txt。
+    return Future<void>.value();
+  }
 
   @override
   Future<void> clearUserDict() => _bridge.clearUserDict();

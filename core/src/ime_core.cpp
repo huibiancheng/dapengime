@@ -249,7 +249,9 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         eng->english.load();
     }
     /* 专业领域词库（按需下载）：扫描各数据目录的 pro/ 子目录，
-       一个文件都没有时自动关闭；ensure_fresh 查询时核对，下载即时生效 */
+       一个文件都没有时自动关闭；ensure_fresh 查询时核对，下载即时生效。
+       启用清单（设置页勾选框写的 enabled.txt）在 LoadEnabledList 里
+       按目录反序扫描，找到的第一份为准。 */
     eng->pro.set_dirs(data_dirs);
     eng->pro.load_all();
 #ifdef DAPENGIME_HAVE_RERANK

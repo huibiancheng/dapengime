@@ -3,8 +3,10 @@
  * Part A：ProDicts 单元——合成 pro_*.txt fixture 验证 TSV 解析、权重降序、
  *         重复词去重留大、坏行跳过、ensure_fresh 热加载（新文件即时生效）。
  * Part B：引擎集成——用户数据目录放 pro/ fixture，ime_open 后 ime_query 应出
- *         专业词；再验证 ime_user_wipe 清内存 + 删文件（学习词消失、
- *         WAL/快照/bigram 文件都不在）。
+ *         专业词（含启用清单停用/恢复）；再验证 ime_user_wipe 清内存 +
+ *         删文件（学习词消失、WAL/快照/bigram 文件都不在）。
+ * Part C：启用清单单元——pro/enabled.txt 不存在=全启用；存在=只加载列出的；
+ *         空清单=什么都不加载；清单增删由 ensure_fresh 即时感知。
  * 工作目录约定：仓库根目录（run_tests.* 会先 cd 过去）。
  */
 #include "ime_pro.h"
@@ -108,6 +110,64 @@ static void TestProDictsUnit() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Part C：启用清单（pro/enabled.txt，设置页勾选框写的就是这份）      */
+/* ------------------------------------------------------------------ */
+static void TestEnabledList() {
+    const char* base = "build/test_pro_en";
+    MkDir("build");
+    MkDir(base);
+    MkDir("build/test_pro_en/pro");
+    CHECK(WriteFile("build/test_pro_en/pro/pro_ena.txt",
+                    "cenaci\t词A一\t600\n"));
+    CHECK(WriteFile("build/test_pro_en/pro/pro_enb.txt",
+                    "cenbi\t词B一\t610\n"));
+
+    ime::ProDicts p;
+    p.set_dirs(std::vector<std::string>{base});
+    p.load_all();
+
+    /* 清单文件不存在：全部启用（默认） */
+    CHECK(p.ready());
+    CHECK(p.IsEnabled("ena"));
+    CHECK(p.IsEnabled("enb"));
+    std::vector<std::pair<std::string, float>> v;
+    CHECK(p.Exact("cenaci", &v) == 1);
+    CHECK(p.Exact("cenbi", &v) == 1);
+
+    /* 只勾选 ena：enb 停用 */
+    CHECK(WriteFile("build/test_pro_en/pro/enabled.txt", "ena\n"));
+    p.ensure_fresh();
+    CHECK(!p.IsEnabled("enb"));
+    CHECK(p.IsEnabled("ena"));
+    CHECK(p.Exact("cenaci", &v) == 1);
+    CHECK(p.Exact("cenbi", &v) == 0);
+    CHECK(p.entry_count() == 1);
+
+    /* 两个都勾上：恢复 */
+    CHECK(WriteFile("build/test_pro_en/pro/enabled.txt", "ena\nenb\n"));
+    p.ensure_fresh();
+    CHECK(p.Exact("cenbi", &v) == 1);
+    CHECK(p.entry_count() == 2);
+
+    /* 清单删掉：回到全启用默认 */
+    remove("build/test_pro_en/pro/enabled.txt");
+    p.ensure_fresh();
+    CHECK(p.IsEnabled("enb"));
+    CHECK(p.Exact("cenbi", &v) == 1);
+
+    /* 空清单（一个都没勾）：什么都不加载 */
+    CHECK(WriteFile("build/test_pro_en/pro/enabled.txt", "\n"));
+    p.ensure_fresh();
+    CHECK(!p.ready());
+    CHECK(p.Exact("cenaci", &v) == 0);
+
+    /* 清理，避免影响后续 */
+    remove("build/test_pro_en/pro/enabled.txt");
+    remove("build/test_pro_en/pro/pro_ena.txt");
+    remove("build/test_pro_en/pro/pro_enb.txt");
+}
+
+/* ------------------------------------------------------------------ */
 /* Part B：引擎集成（需要 data/ 真实词典）                           */
 /* ------------------------------------------------------------------ */
 static void TestEngineIntegration() {
@@ -142,6 +202,35 @@ static void TestEngineIntegration() {
         }
     }
     CHECK(found);
+
+    /* 启用清单：清单存在但没列它 → 查询即停用（ime_query 内部
+       ensure_fresh 核对签名，无需重启）；删掉清单恢复启用 */
+    CHECK(WriteFile("build/test_pro_engine/pro/enabled.txt", "other\n"));
+    {
+        const int nx = ime_query(eng, "ceshiyongci", IME_QUERY_PREFIX,
+                                 0, 16, out);
+        bool gone = true;
+        for (int i = 0; i < nx; ++i) {
+            if (strcmp(out[i].word, "测试用词") == 0) {
+                gone = false;
+                break;
+            }
+        }
+        CHECK(gone);
+    }
+    remove("build/test_pro_engine/pro/enabled.txt");
+    {
+        const int ny = ime_query(eng, "ceshiyongci", IME_QUERY_PREFIX,
+                                 0, 16, out);
+        bool back = false;
+        for (int i = 0; i < ny; ++i) {
+            if (strcmp(out[i].word, "测试用词") == 0) {
+                back = true;
+                break;
+            }
+        }
+        CHECK(back);
+    }
 
     /* 学习词 → wipe 后消失、文件被删 */
     const char* user_txt = "build/test_pro_engine/user.txt";
@@ -211,6 +300,7 @@ static void TestEngineIntegration() {
 
 int main() {
     TestProDictsUnit();
+    TestEnabledList();
     TestEngineIntegration();
     printf("test_pro: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
