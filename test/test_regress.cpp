@@ -597,6 +597,32 @@ static void TestWholeWordOnly(ImeEngine* e) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 6b2. 多音字白名单：假读音不能进候选                                  */
+/* ------------------------------------------------------------------ */
+
+static void TestPolyphoneWhitelist(ImeEngine* e) {
+    Section("多音字读音白名单");
+
+    /* 词级拼音表噪声（如「坚定地: jiān deng de」）曾把「定」统计成 deng，
+       导致打 deng 时候选末尾出现「定」。pinyin_full 白名单必须挡住假读音。 */
+    auto deng = Unified(e, "deng", 64);
+    Check(Find(deng, "定") < 0,
+          "deng 候选中不出「定」", Dump(deng, 12));
+
+    auto ding = Unified(e, "ding", 64);
+    Check(!ding.empty() && std::strcmp(ding[0].word, "定") == 0,
+          "ding 首候选仍是「定」", Dump(ding, 5));
+
+    /* 真正的多音字不受白名单影响 */
+    auto tan = Unified(e, "tan", 64);
+    Check(Find(tan, "弹") >= 0, "tan 仍能出「弹」", Dump(tan, 8));
+    auto hang = Unified(e, "hang", 64);
+    Check(Find(hang, "行") >= 0, "hang 仍能出「行」", Dump(hang, 8));
+    auto chong = Unified(e, "chong", 64);
+    Check(Find(chong, "重") >= 0, "chong 仍能出「重」", Dump(chong, 8));
+}
+
+/* ------------------------------------------------------------------ */
 /* 6c. 统一入口（所有外壳唯一调用点）                                   */
 /* ------------------------------------------------------------------ */
 
@@ -2232,6 +2258,7 @@ int main(int argc, char** argv) {
         TestAbbrevMix(eng.e);
         TestAbbrevSentence(eng.e);
         TestWholeWordOnly(eng.e);
+        TestPolyphoneWhitelist(eng.e);
         TestUnifiedOrder(eng.e);
         TestUnified(eng.e);
         TestMixedCombinations(eng.e);

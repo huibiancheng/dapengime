@@ -11,6 +11,11 @@
         子弹 zǐ dàn  -> 弹=dàn
     读音按出现次数排序，次数越多越常用。
 
+读音白名单：
+    词级拼音表有少量对齐噪声（如「坚定地: jiān deng de」把「定」标成 deng），
+    光靠次数阈值挡不住。这里用 pinyin_full.txt（全量单字拼音表）校验：
+    该字本来就没有的读音直接丢弃，避免「定」被统计成 deng 这种假多音字。
+
 用法:
     python tools/build_polyphone.py data [--min-count 2] [--out data/polyphone.txt]
 输出格式（UTF-8，制表符分隔，按字排序）:
@@ -33,6 +38,33 @@ def strip_tone(s):
 
 def is_hanzi(ch):
     return '\u4e00' <= ch <= '\u9fff'
+
+
+def load_valid_readings(path):
+    """字 -> 合法读音集合（来自 pinyin_full.txt，含全部多音读音）"""
+    table = {}
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#') or ':' not in line:
+                continue
+            cp, rest = line.split(':', 1)
+            cp = cp.strip()
+            if not cp.startswith('U+'):
+                continue
+            try:
+                ch = chr(int(cp[2:], 16))
+            except ValueError:
+                continue
+            pys = set()
+            for item in rest.split('#')[0].strip().split(','):
+                item = item.strip()
+                if item:
+                    pys.add(strip_tone(item))
+            table[ch] = pys
+    return table
 
 
 def load_pairs(path):
@@ -73,11 +105,17 @@ def main():
         else:
             i += 1
 
+    # 读音白名单：pinyin_full.txt 里该字真实存在的读音才收
+    valid = load_valid_readings(os.path.join(data_dir, 'pinyin_full.txt'))
+    if valid is None:
+        print('警告: 缺少 pinyin_full.txt，跳过读音白名单校验')
+
     # 汉字的「字-音节」对齐统计: char -> {reading: count}
     seen = defaultdict(lambda: defaultdict(int))
     multi = 0
     aligned = 0
     mismatch = 0
+    invalid = 0
 
     for name in ('large_pinyin.txt', 'phrase_pinyin.txt'):
         path = os.path.join(data_dir, name)
@@ -94,6 +132,9 @@ def main():
                 continue
             aligned += 1
             for ch, py in zip(chars, syllables):
+                if valid is not None and py not in valid.get(ch, ()):
+                    invalid += 1
+                    continue
                 seen[ch][py] += 1
             if len(chars) >= 2:
                 multi += 1
@@ -114,7 +155,8 @@ def main():
                 parts.append(str(n))
             f.write('\t'.join(parts) + '\n')
 
-    print(f'对齐词条: {aligned}（多字词 {multi}），长度不符跳过: {mismatch}')
+    print(f'对齐词条: {aligned}（多字词 {multi}），长度不符跳过: {mismatch}，'
+          f'非法读音丢弃: {invalid}')
     print(f'多音字: {poly} 个（min_count={min_count}）')
     print(f'写出: {out_path}')
     return 0

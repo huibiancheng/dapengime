@@ -13,7 +13,7 @@
 | **全拼** | 完整拼音，词优先于字 | `nihao` → 你好 |
 | **简拼** | 只打声母也出词，多长词就吃几个字母 | `nh` → 你好、`wsm` → 为什么、`zgrm` → 中国人民 |
 | **混拼** | 前几个字打全拼、后面只打声母，两种打法不用切换 | `fenghl` → 风火轮、`zhongguor` → 中国人、`nihaom` → 你好吗、`pingpq` → 乒乓球 |
-| **多音字全读音** | 571 个多音字的每个读音都入库，不存在“打 tan 出不来弹” | `tan` → 弹、`hang` → 行、`chong` → 重 |
+| **多音字全读音** | 523 个多音字的每个读音都入库，不存在“打 tan 出不来弹” | `tan` → 弹、`hang` → 行、`chong` → 重 |
 | **词级读音** | 多音词用它在词里的真实读音，而不是拼单字 | `chongqing` → 重庆（不是 zhongqing） |
 | **v 代 ü** | 与主流输入法一致，`v` 直接当 ü 用 | `lv` → 绿、`nve` → 虐、`lve` → 略 |
 | **模糊容错** | 默认生效：整串没有被词完整覆盖时，按编辑距离 1→2→3 找回整词 | `fenghangling` → 凤凰岭（30 µs）、`beijng` → 北京 |
@@ -70,7 +70,7 @@
 
 | 项 | 数值 |
 |---|---|
-| 词库 | 95.0 万词条 / 64.4 万拼音键 |
+| 词库 | 91.7 万词条 / 61.6 万拼音键 |
 | 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（10 个运行时文件合计 50.5 MB（2026-12-22 加入词频 unigram 后），v2 为 77.1 MB） |
 | 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
@@ -120,7 +120,7 @@ score = log10(词频 + 1)
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) | 单字拼音兜底（8105 简体字表） | 8105 字 | MIT |
 | [subtlex-word-frequencies](https://www.npmjs.com/package/subtlex-word-frequencies)（SUBTLEX-US） | 英文电影字幕词频表（Brysbaer & Davis, 2011），英文候选排序用 | 7.4 万词（取前 3 万） | ISC（npm 包） |
 
-转换后合并去重：**95.0 万条词条，64.4 万个拼音键**。
+转换后合并去重：**91.7 万条词条，61.6 万个拼音键**。
 
 - 词级拼音优先（准确），单字表仅作兜底（权重 ×0.8 降权）。
 - 繁体词已过滤（Rime 里 30 万条繁体词跳过），只保留简体输入法候选。
@@ -132,14 +132,17 @@ score = log10(词频 + 1)
 只有 `dan 弹`，用户打 `tan` 一个字都出不来——不只是"弹"，所有多音字都缺另一半。
 
 `tools/build_polyphone.py` 从 46 万条词级拼音里反推：把「词的字」和「词的音节」
-对齐（字数必须等于音节数，46 万条里只有 3 条对不上），统计每个字实际出现过的读音：
+对齐（字数必须等于音节数，46 万条里只有 3 条对不上），统计每个字实际出现过的读音。
+词级拼音表存在少量对齐噪声（如「坚定地: jiān deng de」把「定」标成 `deng`），
+所以每个读音还要过一遍 `pinyin_full.txt` 白名单：该字本来没有的读音直接丢弃
+（共剔除 763 个非法对齐读音，例如「定」不再被当成 `deng`）。
 
 ```
 弹  dan 417  tan 159      长  chang 1779  zhang 464
 行  xing 2712 hang 353    重  zhong 1301 chong 513
 ```
 
-得到 **571 个多音字**（只收出现 ≥2 次的读音，避免对齐噪声）。写入词库时：
+得到 **523 个多音字**（只收出现 ≥2 次的读音，且必须通过白名单校验）。写入词库时：
 
 - **单字**：主读音保持原权重，其余读音按占比定系数——
   占比 ≥10% 视作常用读音（不打折），否则 ×0.45。
@@ -795,7 +798,7 @@ Android 除 26 键和九宫格外的第三种布局（`LAYOUT_SY`）：第一页
 
 ```bash
 python -m pip install zhconv          # 仅构建期需要：把 rime-essay 的繁体词转简体
-python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt）
+python tools/build_polyphone.py data            # 多音字表（依赖 large_pinyin.txt + pinyin_full.txt）
 python tools/convert_lexicon.py data data/lexicon.txt
 python tools/build_dict_v2.py data/lexicon.txt data/base.fst data/candidates.bin data/keys.bin
 python tools/build_abbrev.py data/lexicon.txt data/abbrev.bin   # 简拼/混拼索引 v3（2~6 字）
@@ -897,7 +900,7 @@ python3 tools/eval_ngram.py --corpus lccc_valid.txt \
 不转换的话「因为/现在/已经/他们」这类高频虚词拿不到真实词频，会被同音生僻词
 （淫威、易经）压到候选后面。
 
-实测：95.0 万词条 / 64.4 万拼音键，`build_dict_v2.py` 约 17 秒 / 1.3 GB 内存，`verify_format_v2.py` 三种查询全通过。
+实测：91.7 万词条 / 61.6 万拼音键，`build_dict_v2.py` 约 13 秒 / 1.3 GB 内存，`verify_format_v2.py` 三种查询全通过。
 
 ### 方式二：C++ 核心引擎（MinGW 已验证）
 
@@ -1015,12 +1018,12 @@ TSF 外壳已实现：
 
 | 组件 | 状态 |
 |---|---|
-| 开源词库下载 + 转换（95.0 万词条 / 64.4 万键） | ✅ 完成 |
+| 开源词库下载 + 转换（91.7 万词条 / 61.6 万键） | ✅ 完成 |
 | FST v3 / DAWG 压缩（结构压缩 75.9%，全套体积 -45%） | ✅ 已实现并通过 Python 验证与回归 |
 | 精确 / 前缀 / 模糊查询 | ✅ 全部验证通过 |
 | 简拼索引（`abbrev.bin`，18.1 万键） | ✅ 已实现，缺文件自动降级为全拼 |
 | 混拼（`fenghl`→风火轮） | ✅ 折简拼键 + 拼音校验，7~33 µs |
-| 多音字全读音（571 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
+| 多音字全读音（523 字） | ✅ `tan`→弹、`hang`→行、`chong`→重 实测通过 |
 | 整句组句（字母级 DAG + Viterbi + n-best 重排） | ✅ 原先 21 句中 18 句正确（86%）；加 bigram/trigram 重排后公开列出的 3 个错例（现在几点了 / 明天见 / 这是我的责任）均首位正确 |
 | 声母整句（`wsm`→为什么） | ✅ 首字母词格 + beam，支持混打；词级 bigram 自举（`zgrm`→中国人民） |
 | 全角标点转换 | ✅ 可配置开关，默认开启 |
