@@ -1372,6 +1372,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     const bool do_correct = letters && !covered && !real_word;
 
     /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信" */
+    static const int kUnifiedSents = []() {
+        const char* v = std::getenv("DAPENG_UNIFIED_SENTS");
+        int n = (v && *v) ? std::atoi(v) : 4;
+        if (n < 1) n = 1;
+        if (n > 16) n = 16;
+        return n;
+    }();
     std::vector<DecodedSentence> sents;
     bool sent_credible = false;
     if (letters) {
@@ -1387,7 +1394,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                     }
                 }
                 sents.push_back(c);
-                if ((int)sents.size() >= 4) break;
+                if ((int)sents.size() >= kUnifiedSents) break;
             }
         }
     }
@@ -1438,6 +1445,32 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                 }
             }
             i = j;
+        }
+    }
+
+    /* 4.4) 整句嵌英文候选先算好，按「混排是否明显优于纯中文整句」定排位：
+       打 meetinghenhao 这类拼音+英文混输时，整串切出来的中文句是硬凑的
+       垃圾（PMI 为负，么哦听很好…），混排候选（meeting很好）才是用户要
+       的——明显更优（超过最佳整句 0.5 以上）就提到纠错/整句前面置顶。
+       womenhenmang 这类中文整句本就可信（我们很忙 PMI 正）的，混排
+       （women很忙）只是英文词巧合命中，分数不占优，仍排到整句后面
+       （保持原行为，不让 women很忙 抢 我们很忙 的位）。
+       mes/mn/mixed_early 留在函数作用域，4.5 未置顶时在此复用。 */
+    ImeCandidate mes[3];
+    int mn = 0;
+    bool mixed_early = false;
+    if (letters) {
+        eng->pro.ensure_fresh();
+        if (eng->pro.IsEnabled("english")) {
+            eng->english.ensure_fresh();
+            if (eng->english.ready()) {
+                mn = MixedEnglishSentenceCandidates(eng, in, 3, mes);
+                const float best_sent = sents.empty() ? -1e9f : sents[0].score;
+                if (mn > 0 && mes[0].weight > best_sent + 0.5f) {
+                    for (int i = 0; i < mn; ++i) push(mes[i]);
+                    mixed_early = true;
+                }
+            }
         }
     }
 
@@ -1592,21 +1625,14 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
 #endif
     /* 4) 整句组句 */
     {
-        ImeCandidate sn[4];
-        const int n = FormatSentenceCandidates(sents, in_letters, 4, sn);
+        std::vector<ImeCandidate> sn((size_t)kUnifiedSents);
+        const int n = FormatSentenceCandidates(sents, in_letters, kUnifiedSents, sn.data());
         for (int i = 0; i < n; ++i) push(sn[i]);
-        /* 4.5) 整句嵌英文：「中文+英文词+中文」拼接候选
-           （wohenxihuanmeeting → 我很欢meeting），英文词任意位置。
-           排在纯整句之后、纠错句之前。启用清单同样管这里；6.4 对
-           letters 串已做过 pro.ensure_fresh，english 这里再核一次
-           （6.4 的单音节分支不刷 english）。 */
-        if (letters && eng->pro.IsEnabled("english")) {
-            eng->english.ensure_fresh();
-            if (eng->english.ready()) {
-                ImeCandidate mes[3];
-                const int mn = MixedEnglishSentenceCandidates(eng, in, 3, mes);
-                for (int i = 0; i < mn; ++i) push(mes[i]);
-            }
+        /* 4.5) 整句嵌英文兜底：中文整句可信（4.4 未置顶）的场合，混排
+           候选排在整句之后，如 womenhenmang 的「women很忙」。明显更优的
+           已在 4.4 提前置顶，这里跳过（mixed_early）。 */
+        if (mn > 0 && !mixed_early) {
+            for (int i = 0; i < mn; ++i) push(mes[i]);
         }
     }
     /* 3.5 的纠错句在这里兜底入列：精确整句在前，纠错句紧跟其后。

@@ -584,6 +584,17 @@ static void TestMixedEnglishSentences() {
     }
     CHECK(!has_ascii);
 
+    /* 5) 混排明显优于中文整句时置顶：meetinghenhao 的中文整句是硬凑垃圾
+       （PMI 负），混排「meeting很好」应排第一，不被垃圾句压到后面 */
+    const int n5 = ime_query_unified(eng, "meetinghenhao", 32, u);
+    CHECK(n5 > 0 && strstr(u[0].word, "meeting") != nullptr &&
+          HasHan(u[0].word));
+
+    /* 6) 中文整句可信时混排不抢位：womenhenmang 的「我们很忙」是正常整句，
+       应排第一；混排「women很忙」只是英文词巧合，不能顶掉它 */
+    const int n6 = ime_query_unified(eng, "womenhenmang", 32, u);
+    CHECK(n6 > 0 && strcmp(u[0].word, "我们很忙") == 0);
+
     ime_close(eng);
     remove(user);
 }
