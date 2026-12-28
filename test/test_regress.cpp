@@ -803,6 +803,43 @@ static void TestMixedCombinations(ImeEngine* e) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 6b. 中英混输（英文词嵌入拼音句，需 eng.bin 在场）                  */
+/* ------------------------------------------------------------------ */
+static void TestEnglishMix(ImeEngine* e, const std::string& data) {
+    Section("中英混输（英文词嵌入拼音句）");
+    FILE* ep = fopen((data + "/eng.bin").c_str(), "rb");
+    const bool has_eng = (ep != nullptr);
+    if (ep) fclose(ep);
+    if (!has_eng) {
+        std::printf("  [skip] eng.bin 不在场，跳过中英混输用例（混输自动关闭）\n");
+        return;
+    }
+    /* 每例：拼音串 → 期望混排候选，断言它出现在前 8 候选里。
+       混输准入 freq>=1 全放行 + 四道 junk 防线（去重替换/同形词低频过滤/
+       回溯约束/端侧模型负向过滤），见 ime_query.cpp
+       MixedEnglishSentenceCandidates 的注释。deliverable 不在词表里、
+       由 deliver+able 相邻双词拼接覆盖。 */
+    struct Case { const char* py; const char* expect; };
+    const Case cases[] = {
+        {"zhegerenhaomean",           "这个人好mean"},
+        {"zhegefanganhaorandom",      "这个方案好random"},
+        {"zhexuyaonimensupportyixia", "这需要你们support一下"},
+        {"dengwenjianloadyixia",      "等文件load一下"},
+        {"nilaishareyixia",           "你来share一下"},
+        {"womendeprojectdedeadlineshishenmeshihou",
+         "我们的project的deadline是什么时候"},
+    };
+    for (const auto& c : cases) {
+        auto v = Unified(e, c.py, 8);
+        bool hit = false;
+        for (const auto& cand : v)
+            if (std::strcmp(cand.word, c.expect) == 0) { hit = true; break; }
+        Check(hit, std::string(c.py) + " → " + c.expect,
+              hit ? "" : "期望混排候选未进前 8");
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* 7. 整句组句                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -2198,6 +2235,7 @@ int main(int argc, char** argv) {
         TestUnifiedOrder(eng.e);
         TestUnified(eng.e);
         TestMixedCombinations(eng.e);
+        TestEnglishMix(eng.e, data);
         TestSentence(eng.e);
         TestEmoji(eng.e);
         TestT9(eng.e);

@@ -1000,12 +1000,11 @@ static bool NeuralRerankSentences(ImeEngine* eng,
 #endif /* DAPENGIME_HAVE_RERANK */
 
 /* 整句嵌英文候选（用户打拼音+英文混输，如 wohenxihuanmeeting）：
-   扫描输入里的 eng.bin 整词匹配（长度 ≥4、每百万词频 ≥4——an/in/he
-   这类短词 eng.bin 也收录但拼音串里到处都是，长度门槛挡掉；词频 ≥4
-   挡掉 30k 词表里中位数才 1 的长尾词和 tutu 这类拼音撞车风险词，
-   meeting=168/code=68/github=20/emo=20 都放得过），按词频取前几条、
-   重叠区间去重；每处匹配把前后拼音分别解成整句（拼音部分必须可全
-   切分），拼成「中文 + 英文词 + 中文」。
+   扫描输入里的 eng.bin 整词匹配（长度 ≥4——an/in/he 这类短词 eng.bin
+   也收录但拼音串里到处都是，长度门槛挡掉；准入 freq>=1 全放行，junk
+   碎片由去重替换规则 + 回溯约束 + 端侧模型负向过滤三道防线兜住，
+   见下），按长度/词频取前几条、重叠区间去重；每处匹配把前后拼音分别
+   解成整句（拼音部分必须可全切分），拼成「中文 + 英文词 + 中文」。
    英文词在句首/句中/句尾都行（meetinghenhao / womenmeeting /
    wohenxihuanmeeting）。
    plen 一律取负：上屏吃掉整串、不学词——混排词的拼音键没有意义，
@@ -1020,24 +1019,53 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
     if (n_in < 5) return 0;   /* 最小组合：英文词 4 字母 + 中文 1 字母 */
 
     /* 1) 扫描英文整词匹配（substr 每次几十字节，64 字符输入也就几百次，
-       相比后面 DecodeSentence 的毫秒级开销可忽略） */
+       相比后面 DecodeSentence 的毫秒级开销可忽略）。
+       准入用 freq >= 1（全量放行）：eng.bin 是 37 万词全量词表（dwyl 打底），
+       只有前 3 万有 SUBTLEX-US 真实词频，其余低频词全是 freq=1 兜底。旧门槛
+       100 把 random(13)/share(88)/support(65)/load(37) 这些常用办公词全误杀；
+       门槛 2 会误杀 align(1) 这类真词、且弄坏 fenghangling（hang 边界）。
+       取 1 全放行后，junk 碎片（shish/mesh/ixia 这类拼音残段）由四道下游
+       防线兜住：① 长度优先+同起点词频替换的去重规则（见下，junk 词形变体
+       deadlines 不挤掉真词 deadline）；② 同形词低频过滤（见 3a：mang/
+       angling 这类 freq=1 又能读拼音的歧义命中不出候选）；③ 回溯里同形词
+       并入拼音段、拼音段必须可全切分；④ 端侧模型负向过滤（见函数尾部，
+       模型分明显低的 junk 候选剔除）。词频只用于候选间相对排序与去重替换。
+
+       freq>=1 也会放进一些「恰好也是英文词的拼音子串」（women=我们 就在英文词
+       库里，freq 249）——但**不**在这里跳过它们：women(假) 和 mean=me+an(真)
+       都是合法拼音，字符串本身分不出意图（试过用 CanSplitAll 一刀切，会误杀
+       mean/support/load 这些真英文）。同形词的取舍交给 ② 的词频门槛与
+       unified 层的打分门（混排分须明显高于纯整句才入窗）。误命中的代价只是
+       多算一条混排候选（有界），输出不受影响。 */
     struct Match { size_t pos; size_t len; uint32_t freq; };
     std::vector<Match> matches;
     for (size_t i = 0; i + 4 <= n_in; ++i) {
         const size_t max_len = std::min<size_t>(12, n_in - i);
         for (size_t len = 4; len <= max_len; ++len) {
             uint32_t freq = 0;
-            if (eng->english.HasWord(in.substr(i, len), &freq) && freq >= 100) {
+            if (eng->english.HasWord(in.substr(i, len), &freq) && freq >= 1) {
                 matches.push_back(Match{ i, len, freq });
             }
         }
     }
     if (matches.empty()) return 0;
 
-    /* 2) 长度优先、再词频降序，重叠区间去重，最多取 4 处。
+    /* 2) 长度优先、再词频降序，重叠区间去重。上限 6 处——一句里可能嵌
+       多个英文词（deliverable/align/messy…），要能一次全收下。
        长度优先是防「高频短词把长词切碎」：meeting 处 meet(448) 和
        meeting(168) 同时命中，按词频取 meet 的话剩下 suffix "ing"
-       切不出拼音，整条混排候选会被丢；取长的 meeting 前后恰好干净。 */
+       切不出拼音，整条混排候选会被丢；取长的 meeting 前后恰好干净。
+       但长度优先对 freq=1 的 junk 词形变体失效：deadlineshishen… 里
+       deadlines(9,freq=1) 比 deadline(8,freq=7) 长 1 字符，长度优先取
+       junk 复数、多吃 1 个字符把后面拼音段切坏（…deadline+shishen… 变成
+       deadlines+hishen…，整条候选崩掉）。故去重时加一条替换规则：已选
+       词是 freq=1 junk、新候选与它**同起点且更短**（junk 复数/变形总是
+       在真词后面加字母：deadlines=deadline+s）、且新候选 freq>1 真词时，
+       用真词替换 junk。限定同起点前缀关系是防误替换：fenghangling 里
+       angling(7,freq=1) 与 hang(4,freq=188) 只是区间重叠、不是词形变体
+       （angling 是 ang+ling 合法拼音，回溯本就会并入拼音段），若按区间
+       重叠替换会让 hang 冒出来当英文（风hang鸰 回归）。meeting(168) 词频
+       高、也不满足 junk 条件，不受影响。 */
     std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
         if (a.len != b.len) return a.len > b.len;
         return a.freq > b.freq;
@@ -1045,63 +1073,203 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
     std::vector<Match> picked;
     for (const auto& m : matches) {
         bool overlap = false;
-        for (const auto& p : picked) {
+        size_t oi = 0;
+        for (size_t k = 0; k < picked.size(); ++k) {
+            const auto& p = picked[k];
             if (m.pos < p.pos + p.len && p.pos < m.pos + m.len) {
                 overlap = true;
+                oi = k;
                 break;
             }
         }
-        if (!overlap) picked.push_back(m);
-        if (picked.size() >= 4) break;
+        if (!overlap) {
+            picked.push_back(m);
+        } else if (picked[oi].freq == 1 && m.freq > 1 &&
+                   m.pos == picked[oi].pos && m.len < picked[oi].len) {
+            /* 同起点前缀的词形变体：junk 复数/变形（deadlines）被真词
+               （deadline）替换。限定同起点，避免 angling/hang 这类区间
+               重叠被误替换。 */
+            picked[oi] = m;
+        }
+        if (picked.size() >= 6) break;
     }
 
-    /* 3) 前后拼音解整句，拼候选。分数 = 前后句 PMI + 英文词频加成
-       （log10 尺度、封顶 3.0），只用于混排候选之间的相对排序 */
+    /* 3) 双路建候选，取并集后按分数排序：
+       a) 单字嵌入（旧逻辑，对误命中鲁棒）：把每个选中英文词当作句中**唯一**
+          英文词，其余整串当拼音解。误命中（恰好是英文词的拼音子串，如 women）
+          在这条路里被自然忽略——只当拼音用。单个真英文词的场景（绝大多数）
+          靠这条路；它不因拼音区里另有误命中而失败。
+       b) 全串多词嵌入（新增，解多英文词长句）：用**全部**选中英文词把输入切成
+          [拼音段, 英文词, …]，逐段解码拼接。旧版只有 a)，一句里多个英文词时
+          其余英文词留在前/后缀里切不出拼音，整条候选全被丢，长句崩成纯整句
+          解码（"…deliverable 要 align 一下…"只能出"我们"）。
+       两路候选一起入池、按文本去重、按分数排；unified 层打分门最终仲裁。
+       分数 = 拼音段 PMI + 英文词频加成（log10、封顶 3.0）。 */
     struct Cand { std::string text; float score; };
     std::vector<Cand> cands;
+    auto dedup_push = [&](const std::string& t, float s) {
+        if (t.empty() || t.size() >= sizeof(out[0].word)) return;  /* 截断会切坏 UTF-8 */
+        for (const auto& c : cands) if (c.text == t) return;
+        cands.push_back(Cand{ t, s });
+    };
+
+    /* picked 是按长度/词频挑的，按位置升序排回来以便顺序拼接 */
+    std::sort(picked.begin(), picked.end(),
+              [](const Match& a, const Match& b) { return a.pos < b.pos; });
+
+    /* 解一个拼音段：必须能完整切拼音 + 解出整句。成功追加文本并累加句分；
+       失败返回 false。 */
+    auto decode_gap = [&](const std::string& gap, std::string* text, float* score) -> bool {
+        if (gap.empty()) return true;
+        if (!CanSplitAll(gap)) return false;
+        std::vector<DecodedSentence> paths;
+        if (DecodeSentence(eng, gap, 1, &paths) && !paths.empty()) {
+            for (const auto& w : paths[0].words) *text += w;
+            *score += paths[0].score;
+            return true;
+        }
+        /* 单音节 / 单词间隙（的/要/是 这类）：DecodeSentence 拒绝单词句（词数
+           <2 的路径全跳过、返回 false），这里退回逐音节精确查询取首选字。
+           分数用词频 log 近似（与句内 wl 同量级），只供混排候选间相对排序——
+           多英文词句通常纯整句本就解不出，打分门无论如何都放行。 */
+        char syls[24][32];
+        const int ns = ime_split_syllables(gap.c_str(), syls, 24);
+        if (ns <= 0) return false;
+        for (int i = 0; i < ns; ++i) {
+            ImeCandidate cb[2];
+            if (ime_query(eng, syls[i], IME_QUERY_EXACT, 0, 1, cb) <= 0) return false;
+            *text += cb[0].word;
+            const float wl = cb[0].weight > 10000.0f
+                                 ? (cb[0].weight - 10000.0f) / 100.0f : 3.0f;
+            *score += wl * 0.5f;
+        }
+        return true;
+    };
+    auto word_bonus = [](uint32_t freq) {
+        float b = std::log10(static_cast<float>(freq)) * 0.5f;
+        return b > 3.0f ? 3.0f : b;
+    };
+
+    /* a) 单字嵌入：每个选中词当唯一英文词（前后整串当拼音） */
     for (const auto& m : picked) {
+        const std::string word = in.substr(m.pos, m.len);
+        /* 同形词 + 低词频 = 歧义 junk，不出混排候选：mang/angling 这类
+           freq=1 的命中既能读英文又是合法拼音，拼音才是主读法。实测
+           womenhenmang 里 mang(freq=1) 会切成 [womenhen|mang]，前缀
+           "我们很" 的 PMI(1.92) 反超整句"我们很忙"(0.99) 把垃圾顶到
+           第一；fenghangling 里 angling(freq=1) 同理。freq>=2 的同形词
+           （hang=188/women=249/mean=1582）证据充分，保留。非拼音词
+           （load/share/deadline/align）无歧义，不受此限。 */
+        if (CanSplitAll(word) && m.freq < 2) continue;
         const std::string prefix = in.substr(0, m.pos);
         const std::string suffix = in.substr(m.pos + m.len);
-        const std::string word = in.substr(m.pos, m.len);
-        /* 整串就是一个英文词：6.4 置顶/6.5 尾部已处理，这里不重复 */
-        if (prefix.empty() && suffix.empty()) continue;
-        float score = std::log10(static_cast<float>(m.freq)) * 0.5f;
-        if (score > 3.0f) score = 3.0f;
-        std::string pre_text, suf_text;
-        bool ok = true;
-        if (!prefix.empty()) {
-            if (!CanSplitAll(prefix)) {
-                ok = false;
-            } else {
-                std::vector<DecodedSentence> paths;
-                if (!DecodeSentence(eng, prefix, 1, &paths) || paths.empty()) {
-                    ok = false;
-                } else {
-                    for (const auto& w : paths[0].words) pre_text += w;
-                    score += paths[0].score;
-                }
-            }
-        }
-        if (ok && !suffix.empty()) {
-            if (!CanSplitAll(suffix)) {
-                ok = false;
-            } else {
-                std::vector<DecodedSentence> paths;
-                if (!DecodeSentence(eng, suffix, 1, &paths) || paths.empty()) {
-                    ok = false;
-                } else {
-                    for (const auto& w : paths[0].words) suf_text += w;
-                    score += paths[0].score;
-                }
-            }
-        }
-        if (!ok) continue;
-        const std::string text = pre_text + word + suf_text;
-        /* 超候选词缓冲（64 字节）的不出——截断会切坏 UTF-8 */
-        if (text.size() >= sizeof(out[0].word)) continue;
-        cands.push_back(Cand{ text, score });
+        if (prefix.empty() && suffix.empty()) continue;   /* 纯英文另有置顶/尾部处理 */
+        float score = word_bonus(m.freq);
+        std::string text;
+        if (!decode_gap(prefix, &text, &score)) continue;
+        text += word;
+        if (!decode_gap(suffix, &text, &score)) continue;
+        dedup_push(text, score);
     }
+
+    /* b) 全串多词嵌入：回溯搜索最优 [拼音段|英文词] 切分。
+       **只在 picked 里有 ≥2 个"切不成拼音"的确定英文命中时才跑**（真多英文
+       信号）；纯中文 / 单英文词不触发，零额外开销——这点对性能关键：纯中文
+       里即便有 women 这类拼音误命中，也凑不出 2 个非拼音命中，回溯根本不启动。
+       回溯里每个命中可当英文词或弃用（并入拼音段），约束是切分里所有拼音段
+       必须完整解出，取分数最高者。拼音子串误命中（omen 藏在 womende 里、
+       women 是"我们"）当英文词会把拼音段切成解不出的碎片，回溯自动弃用；
+       真英文词（project/deadline）切不成拼音、必须当英文，回溯保留。 */
+    {
+        int confident = 0;
+        for (const auto& m : picked)
+            if (!CanSplitAll(in.substr(m.pos, m.len))) ++confident;
+        if (confident >= 2) {
+            std::string best_text;
+            float best_score = -1.0f;
+            bool found = false;
+            int budget = 48;   /* 解码调用预算，防极端输入爆炸 */
+            std::function<void(size_t, size_t, std::string, float, bool)> search =
+                [&](size_t mi, size_t cursor, std::string text, float score, bool used_en) {
+                    if (budget-- <= 0) return;
+                    /* 收尾：cursor 到末尾整段当拼音。至少已用一个英文词、且含
+                       中文（纯英文另有置顶/尾部处理）才算混排候选。 */
+                    if (used_en) {
+                        std::string tail = in.substr(cursor);
+                        std::string t2 = text;
+                        float s2 = score;
+                        if (tail.empty() || decode_gap(tail, &t2, &s2)) {
+                            bool has_cjk = false;
+                            for (char c : t2) if ((unsigned char)c >= 0x80) { has_cjk = true; break; }
+                            if (has_cjk && t2.size() < sizeof(out[0].word) && s2 > best_score) {
+                                best_text = t2; best_score = s2; found = true;
+                            }
+                        }
+                    }
+                    /* 分支：把 j 及之后的某个命中当下一个英文词 */
+                    for (size_t j = mi; j < picked.size(); ++j) {
+                        if (budget-- <= 0) return;
+                        const std::string word = in.substr(picked[j].pos, picked[j].len);
+                        /* 本身是合法拼音的命中（women=我们、omen 这类同形词）
+                           不当英文词——并入拼音段。否则它会带着词频奖励把"我们"
+                           顶掉（"women的project…"错成英文 women）。真英文词切不
+                           成拼音，不受此限。单词场景走 a) 路径，不走这里。 */
+                        if (CanSplitAll(word)) continue;
+                        const std::string gap = in.substr(cursor, picked[j].pos - cursor);
+                        std::string g2 = text;
+                        float gs = score;
+                        if (!decode_gap(gap, &g2, &gs)) continue;   /* 这段切不出，此命中用不上 */
+                        g2 += word;
+                        gs += word_bonus(picked[j].freq);
+                        search(j + 1, picked[j].pos + picked[j].len, g2, gs, true);
+                    }
+                };
+            search(0, 0, std::string(), 0.0f, false);
+            if (found) dedup_push(best_text, best_score);
+        }
+    }
+
     if (cands.empty()) return 0;
+
+#ifdef DAPENGIME_HAVE_RERANK
+    /* 端侧模型负向过滤：把全部混排候选交给字级 LM 按上屏上下文打分，
+       分差明显低于最佳者的剔除（junk 碎片误命中、同形词拼出的坏候选
+       实测比正确候选低 0.5~0.8）。只删不排——排序仍由 PMI 决定：LM 在
+       纯中文语料上训练，系统性偏向纯中文读法（share一下 vs 分享一下 它
+       选后者），若参与排序会把用户明确想打的英文词压掉。负向过滤只负责
+       「把明显不是人话的候选拿掉」，正向选择仍归 PMI + unified 打分门。
+       阈值 0.45 由混输对照实验标定（好候选变体间分差 <0.3，junk 低
+       0.5+）；DAPENG_MIX_JUNK_MARGIN 可临时覆写。重排器缺失/打分失败/
+       分数异常时静默跳过，行为与无重排构建一致。 */
+    if (eng->reranker && cands.size() >= 2) {
+        std::vector<std::string> texts;
+        texts.reserve(cands.size());
+        for (const auto& c : cands) texts.push_back(c.text);
+        std::vector<float> ms;
+        if (NeuralRerankScore(eng->reranker, RerankContextOf(eng), texts, ms)) {
+            static const float kJunkMargin = []() {
+                const char* v = std::getenv("DAPENG_MIX_JUNK_MARGIN");
+                float f = (v && *v) ? (float)std::atof(v) : 0.45f;
+                if (!(f > 0.0f)) f = 0.45f;
+                return f;
+            }();
+            float best = -INFINITY;
+            bool finite = true;
+            for (float s : ms) {
+                if (!std::isfinite(s)) { finite = false; break; }
+                if (s > best) best = s;
+            }
+            if (finite) {
+                std::vector<Cand> kept;
+                kept.reserve(cands.size());
+                for (size_t i = 0; i < cands.size(); ++i)
+                    if (best - ms[i] < kJunkMargin) kept.push_back(cands[i]);
+                if (!kept.empty()) cands.swap(kept);
+            }
+        }
+    }
+#endif
+
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
         return a.score > b.score;
     });
