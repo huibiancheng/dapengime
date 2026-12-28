@@ -6,11 +6,9 @@
 边解析每行 JSON、抽取正文字段、按 CJK 汉字计数，达到 --max-chars 就停止。
 输出一行一段的 UTF-8 纯文本，可直接喂给 build_word_bigram.py / ngram_builder。
 
-支持三种语料（都已核对过格式）：
+只收录可商用许可的语料（THUCNews、webText2019zh 等仅学术/授权不明来源已移除）：
   --preset novel     wdndev/webnovel-chinese（Apache-2.0，网络小说）
-  --preset news      YeungNLP/firefly-pretrain-dataset thucnews.jsonl（新闻）
-  --preset webtext   YeungNLP/firefly-pretrain-dataset webText2019zh.jsonl（社区）
-  --preset wiki      wtlaser126com/wikipedia-zh-cn（完整维基 JSONL）
+  --preset wiki      wtlaser126com/wikipedia-zh-cn（CC BY-SA 4.0 / GFDL，完整维基 JSONL）
 
 也可以直接给 --url + --field 抓任意 JSONL。
 
@@ -31,14 +29,6 @@ HF = "https://hf-mirror.com/datasets/"
 PRESETS = {
     "novel": (
         [HF + "wdndev/webnovel-chinese/resolve/main/data/webnovel_0.jsonl"],
-        "text",
-    ),
-    "news": (
-        [HF + "YeungNLP/firefly-pretrain-dataset/resolve/main/thucnews.jsonl"],
-        "text",
-    ),
-    "webtext": (
-        [HF + "YeungNLP/firefly-pretrain-dataset/resolve/main/webText2019zh.jsonl"],
         "text",
     ),
     "wiki": (

@@ -3,26 +3,30 @@
 """从 hf-mirror 拉取新版中文语料，边下边抽正文，输出「一行一段」纯文本。
 
 与 fetch_corpus.py（JSONL 单文件）和 prep_corpus_text.py（本地口语转写）互补：
-这里处理 2024-2026 的 HuggingFace 语料，格式多为 parquet / jsonl.zst / tar.gz，
+这里处理 2024-2026 的 HuggingFace 语料，格式多为 parquet / jsonl.zst / jsonl.gz，
 单个文件几百 MB 到几 GB。parquet 用 fsspec 的 HTTP range 读，只拉需要的列和
-row group，不落地整份原文件；jsonl.zst 用 zstd 流式解压；tar.gz（萌娘百科
-wikitext 归档）用 tarfile 流式解包，到字数上限就断流。
+row group，不落地整份原文件；jsonl.zst 用 zstd 流式解压、jsonl.gz 用 gzip 流式解压，
+到字数上限就断流。
+
+只收录可商用许可（Apache-2.0 / ODC-BY / CC-BY / CC-BY-SA）：CC-BY-NC 的萌娘百科、
+许可未写明的 COIG-CQIA、仅学术授权且商用需另行申请的 THUCNews 等已移除。
 
 依赖（建一个独立 venv，不要装进系统 python）：
   python3 -m venv .venv-corpus
   .venv-corpus/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
       pyarrow fsspec aiohttp zstandard
-繁体转简体用系统 /usr/bin/opencc（t2s），只对 fineweb2 和 moegirl 开。
+繁体转简体用系统 /usr/bin/opencc（t2s），只对 fineweb2 等繁体源开。
 
 用法：
   .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset zhihu --max-chars 120000000 \
       --out /home/peng/dev/corpus/text/corpus_zhihu2026.txt
   .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset fineweb2 --shards 0,1 \
       --max-chars 300000000 --out .../corpus_fineweb2.txt
-  .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset moegirl \
-      --max-chars 100000000 --out .../corpus_moegirl.txt
+  .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset baai_news --max-chars 80000000 \
+      --out .../corpus_news_cn.txt
 """
 import argparse
+import gzip
 import io
 import json
 import re
@@ -94,15 +98,6 @@ PRESETS = {
         "clean": "none",
         "max_doc": 8000, "min_cjk": 8, "t2s": False,
     },
-    # COIG-CQIA 全量 149 MB：知乎/小红书/豆瓣/考试/金融/百科/segmentfault 等人工语料
-    "coig_cqia": {
-        "kind": "jsonl",
-        "files": ["m-a-p/COIG-CQIA/resolve/main/COIG-CQIA-full.jsonl"],
-        "fields": ("instruction", "input", "output"),
-        "joiner": "\n",
-        "clean": "none",
-        "max_doc": 6000, "min_cjk": 6, "t2s": False,
-    },
     # 医疗问诊：Mxode/Chinese-Medical-Instruct-1M（CC-BY-SA-4.0，jsonl）
     "medical": {
         "kind": "jsonl",
@@ -121,12 +116,44 @@ PRESETS = {
         "clean": "none",
         "max_doc": 500, "min_cjk": 4, "t2s": False,
     },
-    # 萌娘百科 wikitext 归档（CC-BY-NC-SA 3.0，2026-12 版 782 MB）——二次元/游戏词
-    "moegirl": {
-        "kind": "targz_wikitext",
-        "files": ["milashkaarshif/MoeGirlPedia_wikitext_raw_archive/resolve/main/mgp_archive_2612.tar.gz"],
-        "clean": "wikitext",
-        "max_doc": 6000, "min_cjk": 10, "t2s": True,
+    # 新闻：BAAI/IndustryCorpus_news zh 子集（Apache-2.0，jsonl.gz，每分片约 1 GB 压缩）
+    "baai_news": {
+        "kind": "jsonl.gz",
+        "file_fmt": "BAAI/IndustryCorpus_news/resolve/main/zh/rank_{i}.jsonl.gz",
+        "shards": [1268],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    # 高质量中文网页：Morton-Li/ChineseWebText2.0-HighQuality（Apache-2.0，parquet）
+    "webtext2_hq": {
+        "kind": "parquet",
+        "file_fmt": "Morton-Li/ChineseWebText2.0-HighQuality/resolve/main/data/CASIA-LM_ChineseWebText2.0_partial-{i:06d}.parquet",
+        "shards": [0],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 6000, "min_cjk": 6, "t2s": False,
+    },
+    # 中文 C4：shjwudp/chinese-c4（CC-BY-4.0，明确可商用，jsonl.zst 96 分片）
+    "chinese_c4": {
+        "kind": "jsonl.zst",
+        "file_fmt": "shjwudp/chinese-c4/resolve/main/data/chinese-c4-{i:04d}-of-0096.jsonl.zst",
+        "shards": [0],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 6000, "min_cjk": 6, "t2s": False,
+    },
+    # 二十六史：JinyangWang27/chinese-official-histories（CC-BY-4.0，parquet，文言史书）
+    "histories": {
+        "kind": "parquet",
+        "files": ["JinyangWang27/chinese-official-histories/resolve/main/data/train-00000-of-00001.parquet"],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "markdown",
+        "max_doc": 20000, "min_cjk": 10, "t2s": False,
     },
 }
 
@@ -238,11 +265,28 @@ def iter_parquet(url, fields):
                 yield {c: (lists[j][k] or "") for j, c in enumerate(cols)}
 
 
-def stream_jsonl(url, fields, zst):
+def stream_jsonl(url, fields, zst, gz=False):
     req = urllib.request.Request(url, headers=UA)
     r = urllib.request.urlopen(req, timeout=120)
     if zst:
         reader = zstandard.ZstdDecompressor().stream_reader(r)
+        buf = b""
+        for chunk in iter(lambda: reader.read(1 << 20), b""):
+            buf += chunk
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                line, buf = buf[:nl], buf[nl + 1:]
+                rec = _loads(line)
+                if rec is not None:
+                    yield rec
+        if buf.strip():
+            rec = _loads(buf)
+            if rec is not None:
+                yield rec
+    elif gz:
+        reader = gzip.GzipFile(fileobj=r)
         buf = b""
         for chunk in iter(lambda: reader.read(1 << 20), b""):
             buf += chunk
@@ -302,7 +346,7 @@ def main():
     ap.add_argument("--preset", choices=sorted(PRESETS))
     ap.add_argument("--shards", default=None, help="覆盖 preset 的 shards，逗号分隔，如 0,1,2")
     ap.add_argument("--url", action="append", default=[], help="额外/自定义文件（可多个，hf 相对路径或完整 URL）")
-    ap.add_argument("--kind", choices=["parquet", "jsonl", "jsonl.zst", "targz_wikitext"])
+    ap.add_argument("--kind", choices=["parquet", "jsonl", "jsonl.zst", "jsonl.gz", "targz_wikitext"])
     ap.add_argument("--fields", default=None, help="正文字段，逗号分隔（自定义 URL 时必填）")
     ap.add_argument("--clean", choices=sorted(CLEANERS))
     ap.add_argument("--max-chars", type=int, default=100_000_000, help="正文总字数上限")
@@ -352,6 +396,8 @@ def main():
             recs = stream_jsonl(url, fields, zst=False)
         elif kind == "jsonl.zst":
             recs = stream_jsonl(url, fields, zst=True)
+        elif kind == "jsonl.gz":
+            recs = stream_jsonl(url, fields, zst=False, gz=True)
         else:
             recs = stream_targz_wikitext(url)
         for rec in recs:
