@@ -1099,8 +1099,8 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
           [拼音段, 英文词, …]，逐段解码拼接。旧版只有 a)，一句里多个英文词时
           其余英文词留在前/后缀里切不出拼音，整条候选全被丢，长句崩成纯整句
           解码（"…deliverable 要 align 一下…"只能出"我们"）。
-       两路候选一起入池、按文本去重、按分数排；unified 层打分门最终仲裁。
-       分数 = 拼音段 PMI + 英文词频加成（log10、封顶 3.0）。 */
+       两路候选一起入池、按文本去重、按分数排；混排 vs 纯整句由 unified 层
+       端侧模型仲裁（3.95）。分数 = 拼音段 PMI（英文词不加词频奖励，见下）。 */
     struct Cand { std::string text; float score; };
     std::vector<Cand> cands;
     auto dedup_push = [&](const std::string& t, float s) {
@@ -1141,10 +1141,11 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
         }
         return true;
     };
-    auto word_bonus = [](uint32_t freq) {
-        float b = std::log10(static_cast<float>(freq)) * 0.5f;
-        return b > 3.0f ? 3.0f : b;
-    };
+    /* 英文词不再加词频奖励（word_bonus 已移除）：专业词典（中文）的领域
+       加权对英文词典是例外——英文权重一抬高，song/long 这类「恰好也是英文
+       词的高频拼音」混排候选就会被顶到正常中文整句前面（songyishouge 出
+       song一手个 压过 送一首歌）。混排候选之间只按拼音段 PMI 排序；混排
+       vs 纯整句的取舍交给端侧模型仲裁（见 unified 3.95），不再靠权重门。 */
 
     /* a) 单字嵌入：每个选中词当唯一英文词（前后整串当拼音） */
     for (const auto& m : picked) {
@@ -1160,7 +1161,7 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
         const std::string prefix = in.substr(0, m.pos);
         const std::string suffix = in.substr(m.pos + m.len);
         if (prefix.empty() && suffix.empty()) continue;   /* 纯英文另有置顶/尾部处理 */
-        float score = word_bonus(m.freq);
+        float score = 0.0f;   /* 无词频奖励，纯拼音段 PMI */
         std::string text;
         if (!decode_gap(prefix, &text, &score)) continue;
         text += word;
@@ -1182,7 +1183,7 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
             if (!CanSplitAll(in.substr(m.pos, m.len))) ++confident;
         if (confident >= 2) {
             std::string best_text;
-            float best_score = -1.0f;
+            float best_score = -1e9f;   /* 无词频奖励后分可为负，初始须够低 */
             bool found = false;
             int budget = 48;   /* 解码调用预算，防极端输入爆炸 */
             std::function<void(size_t, size_t, std::string, float, bool)> search =
@@ -1207,16 +1208,15 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
                         if (budget-- <= 0) return;
                         const std::string word = in.substr(picked[j].pos, picked[j].len);
                         /* 本身是合法拼音的命中（women=我们、omen 这类同形词）
-                           不当英文词——并入拼音段。否则它会带着词频奖励把"我们"
-                           顶掉（"women的project…"错成英文 women）。真英文词切不
-                           成拼音，不受此限。单词场景走 a) 路径，不走这里。 */
+                           不当英文词——并入拼音段：拼音才是主读法，否则"我们
+                           的project…"会错切成英文 women。真英文词切不成拼音，
+                           不受此限。单词场景走 a) 路径，不走这里。 */
                         if (CanSplitAll(word)) continue;
                         const std::string gap = in.substr(cursor, picked[j].pos - cursor);
                         std::string g2 = text;
                         float gs = score;
                         if (!decode_gap(gap, &g2, &gs)) continue;   /* 这段切不出，此命中用不上 */
                         g2 += word;
-                        gs += word_bonus(picked[j].freq);
                         search(j + 1, picked[j].pos + picked[j].len, g2, gs, true);
                     }
                 };
@@ -1638,14 +1638,16 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         }
     }
 
-    /* 4.4) 整句嵌英文候选先算好，按「混排是否明显优于纯中文整句」定排位：
-       打 meetinghenhao 这类拼音+英文混输时，整串切出来的中文句是硬凑的
-       垃圾（PMI 为负，么哦听很好…），混排候选（meeting很好）才是用户要
-       的——明显更优（超过最佳整句 0.5 以上）就提到纠错/整句前面置顶。
-       womenhenmang 这类中文整句本就可信（我们很忙 PMI 正）的，混排
-       （women很忙）只是英文词巧合命中，分数不占优，仍排到整句后面
-       （保持原行为，不让 women很忙 抢 我们很忙 的位）。
-       mes/mn/mixed_early 留在函数作用域，4.5 未置顶时在此复用。 */
+    /* 4.4) 整句嵌英文候选 + 置顶决策。英文不靠权重置顶——旧权重门
+       （mes[0].weight > best_sent+0.5）会被 song/long 这类「恰好也是英文词的
+       高频拼音」钻空子（songyishouge 的 song一手个 顶掉 送一首歌）。
+       这里分两种情况：
+       - sents 空（整串含非拼音英文如 load，DecodeSentence 整串解码失败）：
+         混排是唯一的句级候选，直接置顶（必须在 do_correct 之前 push，否则
+         纠错候选会挤到前面）；
+       - sents 非空：交给 3.95 在整句神经重排之后仲裁（那时 sents[0] 才是
+         模型最佳句，比较才准确），此处不定排位。
+       mes/mn/mixed_early 留在函数作用域，3.95 仲裁、4.5 兜底时复用。 */
     ImeCandidate mes[3];
     int mn = 0;
     bool mixed_early = false;
@@ -1655,13 +1657,12 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
             eng->english.ensure_fresh();
             if (eng->english.ready()) {
                 mn = MixedEnglishSentenceCandidates(eng, in, 3, mes);
-                const float best_sent = sents.empty() ? -1e9f : sents[0].score;
-                if (mn > 0 && mes[0].weight > best_sent + 0.5f) {
-                    for (int i = 0; i < mn; ++i) push(mes[i]);
-                    mixed_early = true;
-                }
             }
         }
+    }
+    if (mn > 0 && sents.empty()) {
+        for (int i = 0; i < mn; ++i) push(mes[i]);
+        mixed_early = true;
     }
 
     /* 整句不可信（全由单字拼成）时，模糊 top5 排最前；
@@ -1811,6 +1812,32 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        候选，此时同步跑重排（两次 ONNX 前向）只为次级候选的顺序徒增延迟。
        次级候选保持 PMI 原序，置顶候选不受影响。 */
     if (letters && !whole_word) NeuralRerankSentences(eng, sents);
+    /* 3.95) 混排 vs 整句的模型仲裁（sents 非空的场合，4.4 未直接置顶）。
+       整句已经神经重排，sents[0] 是模型最佳句；把混排候选与它一起交给字级
+       LM 打分（同上下文 ctx_cache 命中，只多一次 step2 前向）：模型选中混排
+       才置顶（push 到整句前），否则混排留在整句之后（4.5 兜底）。实测
+       songyishouge 模型选 送一首歌（压过 song一手个）、zhegerenhaomean 选
+       这个人好mean、nilaishareyixia 选 你来share一下。重排器缺失时不置顶
+       （保守降级：宁可英文不抢位，也不让权重门误伤中文）。 */
+    if (mn > 0 && !mixed_early && !sents.empty() && eng->reranker) {
+        std::vector<std::string> texts;
+        texts.reserve((size_t)mn + 1);
+        std::string best_sent_text;
+        for (const auto& w : sents[0].words) best_sent_text += w;
+        texts.push_back(best_sent_text);                 /* [0] 模型最佳整句 */
+        for (int i = 0; i < mn; ++i)                     /* [1..] 混排候选 */
+            texts.push_back(mes[i].word);
+        std::vector<float> ms;
+        if (NeuralRerankScore(eng->reranker, RerankContextOf(eng), texts, ms)) {
+            int best = 0;
+            for (size_t i = 1; i < ms.size(); ++i)
+                if (ms[i] > ms[static_cast<size_t>(best)]) best = static_cast<int>(i);
+            mixed_early = (best >= 1);
+        }
+        if (mixed_early) {
+            for (int i = 0; i < mn; ++i) push(mes[i]);
+        }
+    }
     /* 4) 整句组句 */
     {
         int sent_out = kUnifiedSentOut < kUnifiedSents ? kUnifiedSentOut
@@ -1829,9 +1856,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         std::vector<ImeCandidate> sn((size_t)sent_out);
         const int n = FormatSentenceCandidates(sents, in_letters, sent_out, sn.data());
         for (int i = 0; i < n; ++i) push(sn[i]);
-        /* 4.5) 整句嵌英文兜底：中文整句可信（4.4 未置顶）的场合，混排
-           候选排在整句之后，如 womenhenmang 的「women很忙」。明显更优的
-           已在 4.4 提前置顶，这里跳过（mixed_early）。 */
+        /* 4.5) 整句嵌英文兜底：3.95 模型仲裁未置顶混排的场合，混排候选
+           排在整句之后，如 womenhenmang 的「women很忙」。模型选中混排的
+           已在 3.95 提前置顶，这里跳过（mixed_early）。 */
         if (mn > 0 && !mixed_early) {
             for (int i = 0; i < mn; ++i) push(mes[i]);
         }
