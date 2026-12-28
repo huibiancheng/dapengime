@@ -46,12 +46,21 @@
 
 ### 版本号：`VERSION` 文件是唯一源头
 
-- 仓库根 `VERSION`（当前 `0.1.25`）是唯一权威版本号。
+- 仓库根 `VERSION`（当前 `0.2.1`）是唯一权威版本号。
 - **deb / rpm**：`build-deb.sh` / `build-rpm.sh` 构建时**自动读 VERSION 注入**，无需手改。
   （rpm spec 里的 `Version: 0.1.11` 是占位符，构建时被 `sed` 覆盖，不用管。）
 - **Android**：`platforms/android/app/build.gradle` 里的 `versionName` / `versionCode` 是**硬编码**，
   发新版要**手动**把 `versionName` 同步成 VERSION、`versionCode` +1。
 - **Flutter 设置模块** `apps/settings/pubspec.yaml` 的 `1.0.0+1` 是模块自身版本，与输入法版本无关，不用同步。
+
+### 发布版本号递增规则（必须遵守）
+
+- **「打包发布 / 发布 / 发版」未显式给版本号时**：把 `VERSION` 的**最小版本号段（patch，x.y.z 的 z）自动 +1**，
+  以递增后的版本号发布。例：当前 `0.2.0` → 发布 `0.2.1`；`1.3.7` → 发布 `1.3.8`。
+  不允许沿用当前版本号原地重发。
+- **只有用户显式指定了某个版本号**（如「发 0.3.0」「发布 1.0.0」）才严格按该版本号发布，不自动加一。
+- 发布流程：先递增 `VERSION` 并同步 `build.gradle` 的 `versionName`（`versionCode` +1）→ commit + push →
+  按新版本号打包 → 建 `v<版本号>` tag 与 Release 并上传附件。
 
 ### 大文件与 Release
 
