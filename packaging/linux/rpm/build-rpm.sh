@@ -27,6 +27,9 @@ for f in base.fst keys.bin candidates.bin abbrev.bin initial.bin bigram_seed.bin
 done
 cp "$ROOT/README.md" "$SRC/README.md"
 cp "$ROOT/VERSION" "$SRC/VERSION"
+# GPL-3.0 要求分发二进制时附许可文本：LICENSE + LICENSES/（GPL 全文 + 商业授权说明）
+cp "$ROOT/LICENSE" "$SRC/LICENSE"
+cp -a "$ROOT/LICENSES" "$SRC/LICENSES"
 SPEC="$WORK/dapeng-ime.spec"
 cp "$HERE/dapeng-ime.spec" "$SPEC"
 sed -i "s/^Version:.*/Version:        $VERSION/" "$SPEC"
