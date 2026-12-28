@@ -1,29 +1,23 @@
-/* test_alt_split.cpp — xian/xi'an 备选切分（DAPENG_ALT_SPLIT）端到端断言
+/* test_alt_split.cpp — xian/xi'an 备选切分（默认开启）与手打 ' 端到端断言
  *
- * 设计：同一份二进制按环境变量 DAPENG_ALT_SPLIT 跑两遍（run_tests.sh 分别
- * 以「未设置」和「=1」各跑一次），验证「解码端召回两种切分，模型负责排序」
- * 这一约定在两种状态下都成立：
+ * 备选切分已内置于 DecodeSentence 单词 DP（默认生效）：合法整音节 u 若可拆成
+ * 两个合法音节 u1+u2 且词典在键 u 下有精确 2 字词，就把这些 2 字词挂进当前
+ * 位置（吃 1 个音节格、按 2 字词计分），由后续神经模型按上下文排序。
  *
- * 关闭（默认，行为不变）：
- *   - woyaoxian    只出「我要先」，不出「我要西安」（合法整音节不许再拆）
- *   - woyaoxiankan 只出「我要先看」，不出「我要西安看」
- *   - woyaoqie     只出「我要切」，不出「我要企鹅」
- *   - 手打显式边界 woyaoxi'an 仍能出「我要西安」（尊重用户 '）
- *
- * 打开（DAPENG_ALT_SPLIT=1）：
- *   - woyaoxian    两种切分都进候选：「我要西安」与「我要先」同屏
- *   - woyaoxiankan 右上下文「看」让模型把「我要先看」排在「我要西安看」之前
- *   - woyaoxianzai 右上下文「在」让模型把「我要现在」排第一
- *   - woyaoqie     qie→qi|e 拆出「我要企鹅」，且不混入「我要起/期/企 + 哦」
- *                 这类两音节各拆单字的软碎片（准入只收拆点处的 2 字词）
- *   - 手打显式边界仍照常工作，未被备选切分破坏
+ * 覆盖：
+ *   - woyaoxian  两种读法同屏：「我要西安」与「我要先」
+ *   - woyaoxiankan 右上下文「看」让模型把「我要先看」排在「我要西安看」前
+ *   - woyaoxianzai 右上下文「在」让模型把「我要现在」排第一，且保留「西安在」
+ *   - woyaoqie   qie→qi|e 拆出「我要企鹅」，不混入「我要起哦/期哦/企哦」软碎片
+ *   - 手打 ' 不被忽略：woyaoxi'an 首位「我要西安」、woyaoqi'e 有「我要企鹅」、
+ *     xi'an 有「西安」、bu'yao 有「不要」
+ *   - 显式 ' 仍按用户边界走完整链路（含整句与重排），不是被当成非拼音输入丢掉
  *
  * 工作目录约定：仓库根目录（run_tests.* 会先 cd 过去）。
  */
 #include "ime_core.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -57,10 +51,6 @@ static int Rank(const std::vector<std::string>& cand, const char* word) {
 }
 
 int main() {
-    const char* v = std::getenv("DAPENG_ALT_SPLIT");
-    const bool alt = v && *v && std::strcmp(v, "0") != 0;
-    printf("[test_alt_split] DAPENG_ALT_SPLIT=%s\n", alt ? "1" : "0 (default)");
-
     ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
                               "data/candidates.bin", "build/test_alt_split_user.txt");
     if (!eng) {
@@ -68,54 +58,48 @@ int main() {
         return 0;
     }
 
-    /* 两种模式都必须成立：显式 ' 边界 + 默认整音节读法 */
+    /* 1) 备选切分默认生效：同一音节格的两种读法都进候选 */
     const auto xian = Query(eng, "woyaoxian");
     CHECK(!xian.empty());
+    CHECK(Rank(xian, "我要西安") >= 0);
     CHECK(Rank(xian, "我要先") >= 0);
 
-    const auto explicit_apostrophe = Query(eng, "woyaoxi'an");
-    CHECK(!explicit_apostrophe.empty());
-
+    /* 2) 右上下文让模型按上下文排序 */
     const auto xiankan = Query(eng, "woyaoxiankan");
     CHECK(!xiankan.empty());
-    CHECK(Rank(xiankan, "我要先看") >= 0);
+    const int r_xiankan = Rank(xiankan, "我要先看");
+    const int r_xiankan_alt = Rank(xiankan, "我要西安看");
+    CHECK(r_xiankan >= 0 && r_xiankan_alt >= 0 && r_xiankan < r_xiankan_alt);
 
+    const auto xianzai = Query(eng, "woyaoxianzai");
+    CHECK(!xianzai.empty() && xianzai[0] == "我要现在");
+    CHECK(Rank(xianzai, "我要西安在") >= 0 || Rank(xianzai, "我要西安再") >= 0);
+
+    /* 3) qie→qi|e：出「我要企鹅」，不混入两音节各拆单字的软碎片 */
     const auto qie = Query(eng, "woyaoqie");
     CHECK(!qie.empty());
-    CHECK(Rank(qie, "我要切") >= 0);
+    const int r_qie = Rank(qie, "我要企鹅");
+    CHECK(r_qie >= 0);
+    CHECK(r_qie >= 0 && r_qie < Rank(qie, "我要切"));
+    CHECK(Rank(qie, "我要起哦") < 0);
+    CHECK(Rank(qie, "我要期哦") < 0);
+    CHECK(Rank(qie, "我要企哦") < 0);
 
-    if (alt) {
-        /* 两种切分都进候选（解码端召回，不预先judge） */
-        CHECK(Rank(xian, "我要西安") >= 0);
-        CHECK(Rank(xian, "我要先") >= 0);
+    /* 4) 手打 ' 不被忽略：走整句/重排链路，边界照常生效 */
+    const auto manual_sent = Query(eng, "woyaoxi'an");
+    CHECK(!manual_sent.empty());
+    CHECK(manual_sent[0] == "我要西安");
+    CHECK(Rank(manual_sent, "我要西岸") >= 0);
 
-        /* 模型按上下文排序：有「看/在」时单音节读法胜出 */
-        const int r_xiankan = Rank(xiankan, "我要先看");
-        const int r_xiankan_alt = Rank(xiankan, "我要西安看");
-        CHECK(r_xiankan_alt >= 0);
-        CHECK(r_xiankan >= 0 && r_xiankan_alt >= 0 && r_xiankan < r_xiankan_alt);
+    const auto manual_qie = Query(eng, "woyaoqi'e");
+    CHECK(Rank(manual_qie, "我要企鹅") >= 0);
 
-        const auto xianzai = Query(eng, "woyaoxianzai");
-        CHECK(!xianzai.empty() && xianzai[0] == "我要现在");
-        CHECK(Rank(xianzai, "我要西安再") >= 0 || Rank(xianzai, "我要西安在") >= 0);
+    const auto manual_xi = Query(eng, "xi'an");
+    CHECK(Rank(manual_xi, "西安") >= 0);
+    CHECK(Rank(manual_xi, "西岸") >= 0);
 
-        /* qie→qi|e：出「我要企鹅」，不混入两音节各拆单字的软碎片 */
-        const int r_qie = Rank(qie, "我要企鹅");
-        CHECK(r_qie >= 0);
-        CHECK(r_qie >= 0 && r_qie < Rank(qie, "我要切"));
-        CHECK(Rank(qie, "我要起哦") < 0);
-        CHECK(Rank(qie, "我要期哦") < 0);
-        CHECK(Rank(qie, "我要企哦") < 0);
-    } else {
-        /* 默认关闭：合法整音节不许拆，备选读法不出现 */
-        CHECK(Rank(xian, "我要西安") < 0);
-        CHECK(xian[0] == "我要先");
-        CHECK(Rank(xiankan, "我要西安看") < 0);
-        CHECK(Rank(qie, "我要企鹅") < 0);
-        const auto xianzai = Query(eng, "woyaoxianzai");
-        CHECK(Rank(xianzai, "我要西安再") < 0);
-        CHECK(Rank(xianzai, "我要西安在") < 0);
-    }
+    const auto manual_bu = Query(eng, "bu'yao");
+    CHECK(Rank(manual_bu, "不要") >= 0);
 
     ime_close(eng);
     printf("[test_alt_split] %d checks, %d failures\n", g_checks, g_fail);

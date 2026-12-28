@@ -1286,12 +1286,29 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     const std::string in(input);
     if (in.empty() || in.size() > 64) return 0;
 
+    /* 字母输入判定：
+       - letters = 纯 a-z（混拼/缩写/纠错/英文等内部直接拿 in 当拼音键的路径只认纯字母）
+       - pinyin_like = a-z 或 '（用户手打的音节分隔符），且至少有一个字母；
+         整句解码 / 神经重排 / 词组这些支持 ' 边界的路径按它放行，
+         手打 xi'an 不再被当成"非拼音输入"整体忽略。
+       in_clean 是去掉 ' 后的字母串，给按纯拼音键匹配的过滤用。 */
     bool letters = true;
+    bool pinyin_like = true;
     int in_letters = 0;
     for (char c : in) {
-        if (c >= 'a' && c <= 'z') ++in_letters;
-        else letters = false;   /* 含 ' 也不算纯字母串 */
+        if (c >= 'a' && c <= 'z') { ++in_letters; continue; }
+        if (c == '\'') { letters = false; continue; }   /* 音节分隔符 */
+        letters = false;
+        pinyin_like = false;
     }
+    if (in_letters == 0) pinyin_like = false;
+    const bool has_apos = in.find('\'') != std::string::npos;
+    std::string in_clean;
+    if (has_apos) {
+        in_clean.reserve(in.size());
+        for (char c : in) if (c != '\'') in_clean.push_back(c);
+    }
+    const std::string& in_key = has_apos ? in_clean : in;
 
     std::vector<ImeCandidate> merged;
     merged.reserve((size_t)max_results);
@@ -1302,9 +1319,9 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         /* 脏数据三道闸：非法 UTF-8、NaN 权重、跟输入无关的拉丁串 */
         if (!CandUtf8Valid(c.word)) return;
         if (!(c.weight == c.weight)) return;
-        if (letters) {
+        if (pinyin_like) {
             const std::string w(c.word);
-            if (IsPureAsciiWord(w) && !AsciiCandidateMatches(w, in)) return;
+            if (IsPureAsciiWord(w) && !AsciiCandidateMatches(w, in_key)) return;
         }
         if (!seen.insert(c.word).second) return;
         /* 纯英文候选在源头打负号（只上屏不学词）：unified 是各平台
@@ -1569,13 +1586,13 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         if (n > 16) n = 16;
         return n;
     }();
-    /* 备选切分实验（DAPENG_ALT_SPLIT=1，默认关）已下沉到 DecodeSentence 的
-       单词 DP 内部：k==1 的整音节边若可拆成两个合法音节且词典有对应 2 字词，
-       直接把 2 字词挂进当前位置，不再插 ' 重跑整轮整句解码。 */
+    /* 备选切分已内置在 DecodeSentence 的单词 DP 里（默认生效）：
+       可拆整音节边上词典的 2 字词（西安/企鹅…）直接挂进当前位置。
+       这里按 pinyin_like 放行手打 ' 的输入，DecodeSentence 按 ' 划分音节格。 */
 
     std::vector<DecodedSentence> sents;
     bool sent_credible = false;
-    if (letters) {
+    if (pinyin_like) {
         std::vector<DecodedSentence> paths;
         if (DecodeSentence(eng, in, max_results + 4, &paths)) {
             for (const auto& c : paths) {
@@ -1753,7 +1770,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        盖用户打对的字。 */
     ImeCandidate tail_fix{};
     bool has_tail_fix = false;
-    if (letters && sent_credible && !whole_word && !sents.empty() &&
+    if (pinyin_like && sent_credible && !whole_word && !sents.empty() &&
         Utf8CharCount(sents[0].words.back()) == 1) {
         /* 只有精确整句末尾是"孤零零一个单字"时才怀疑句尾错键；
            末尾已经是 时刻/万科 这类完整词就别动（这时刻 不该变 这时了）。 */
@@ -1815,7 +1832,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        whole_word（整串被词典词吃完）时跳过：置顶候选已定，整句只是次级
        候选，此时同步跑重排（两次 ONNX 前向）只为次级候选的顺序徒增延迟。
        次级候选保持 PMI 原序，置顶候选不受影响。 */
-    if (letters && !whole_word) NeuralRerankSentences(eng, sents);
+    if (pinyin_like && !whole_word) NeuralRerankSentences(eng, sents);
     /* 3.95) 混排 vs 整句的模型仲裁（sents 非空的场合，4.4 未直接置顶）。
        整句已经神经重排，sents[0] 是模型最佳句；把混排候选与它一起交给字级
        LM 打分（同上下文 ctx_cache 命中，只多一次 step2 前向）：模型选中混排

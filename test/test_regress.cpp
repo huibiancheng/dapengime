@@ -849,9 +849,9 @@ static void TestSentence(ImeEngine* e) {
     struct Case { const char* py; const char* want; };
     const Case cases[] = {
         {"jintianbangnizuodianshenme", "今天帮你做点什么"},  /* 用户报的原例 */
-        {"woyaoxian",                  "我要先"},            /* xian 不拆 */
-        {"woyaoqie",                   "我要切"},            /* qie 不拆 */
-        {"woyaoqi'e",                  "我要企鹅"},          /* ' 才切 */
+        {"woyaoxian",                  "我要西安"},          /* xian 可拆：整音节边挂 2 字词 */
+        {"woyaoqie",                   "我要企鹅"},          /* qie→qi|e */
+        {"woyaoqi'e",                  "我要企鹅"},          /* 手打 ' 同样生效 */
         {"nizaiganma",                 "你在干嘛"},
         {"womenmingtianxiawusandiankaihui", "我们明天下午三点开会"},
     };

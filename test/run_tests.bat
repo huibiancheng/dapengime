@@ -10,7 +10,7 @@ rem   [5] test_config     config module self-check
 rem   [6] test_user_trie  user trie snapshot / WAL   (writes build\test_user_trie.dat)
 rem   [7] test_learn      learn pipeline, with assertions (temp user file)
 rem   [8] test_english    English dict + mixed CN/EN input (fixture, real data, session flow)
-rem   [8c] test_alt_split xian/xi'an alt split (default off + DAPENG_ALT_SPLIT=1)
+rem   [8c] test_alt_split xian/xi'an alt split (default on) + manual apostrophe
 rem   [9] test_core       engine smoke test (empty stdin; crash = fail)
 rem   [10] check_builders Python vs C++ builder byte identity (needs python + g++)
 rem
@@ -99,16 +99,9 @@ echo [8b/10] test_pro (专业词库 + 用户词清空) ...
 "%OUT%\test_pro.exe"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
 
-echo [8c/10] test_alt_split (default off) ...
-set "DAPENG_ALT_SPLIT="
+echo [8c/10] test_alt_split (alt split default on + manual apostrophe) ...
 "%OUT%\test_alt_split.exe"
 if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
-
-echo [8d/10] test_alt_split (DAPENG_ALT_SPLIT=1) ...
-set "DAPENG_ALT_SPLIT=1"
-"%OUT%\test_alt_split.exe"
-if errorlevel 1 ( set "FAIL=1" ) else ( echo       [OK] )
-set "DAPENG_ALT_SPLIT="
 
 echo [9/10] test_core (smoke) ...
 if exist "%OUT%\test_core_user.txt" del "%OUT%\test_core_user.txt"

@@ -603,30 +603,25 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
         return v;
     };
 
-    /* xian/xi'an 备选切分（DAPENG_ALT_SPLIT=1，默认关）：合法整音节 u 若可
-       拆成两个合法音节 u1+u2（xian→xi|an、qie→qi|e…），且词典在键 u 下有
-       精确 2 字词（西安/西岸、企鹅），就把这些 2 字词直接挂进当前位置的
-       单词 DP——它吃 1 个音节格、按 2 字词计长度分。以前在外层「插 ' 重跑
-       整轮 DecodeSentence」每个可拆音节都要重跑一遍整句 DP，延迟线性翻倍；
-       这里零额外查询：k==1 那条边的精确查询结果里本来就混着这些 2 字词，
-       只是过去被「词字数必须等于音节数」过滤掉了。 */
-    const bool alt_split = []() {
-        const char* v = std::getenv("DAPENG_ALT_SPLIT");
-        return v && *v && std::strcmp(v, "0") != 0;
-    }();
-    std::vector<char> alt_unit;   /* 每个去 ' 后的音节格是否可拆成两个合法音节 */
-    if (alt_split) {
-        alt_unit.assign((size_t)S, 0);
-        for (int g = 0; g < S; ++g) {
-            const int i = grid[g];
-            const int len = grid[g + 1] - i;
-            if (!SyllableIndex::IsSyllable(s, (size_t)i, (size_t)len)) continue;
-            for (int p = 1; p < len; ++p) {
-                if (SyllableIndex::IsSyllable(s, (size_t)i, (size_t)p) &&
-                    SyllableIndex::IsSyllable(s, (size_t)(i + p), (size_t)(len - p))) {
-                    alt_unit[g] = 1;
-                    break;
-                }
+    /* xian/xi'an 备选切分：合法整音节 u 若可拆成两个合法音节 u1+u2
+       （xian→xi|an、qie→qi|e…），且词典在键 u 下有精确 2 字词（西安/西岸、
+       企鹅），就把这些 2 字词直接挂进当前位置的单词 DP——它吃 1 个音节格、
+       按 2 字词计长度分。以前在外层「插 ' 重跑整轮 DecodeSentence」每个可拆
+       音节都要重跑一遍整句 DP，延迟线性翻倍；这里零额外查询：k==1 那条边的
+       精确查询结果里本来就混着这些 2 字词，只是过去被「词字数必须等于音节数」
+       过滤掉了。
+       用户手打的 ' 仍按原样尊重：SplitUnits 已把 ' 当硬边界切音节格，
+       xi'an 的音节格是 xi|an 两个各 1 音节，不会跨 ' 合并也不会误触发拆点。 */
+    std::vector<char> alt_unit((size_t)S, 0);   /* 每个音节格是否可拆成两个合法音节 */
+    for (int g = 0; g < S; ++g) {
+        const int i = grid[g];
+        const int len = grid[g + 1] - i;
+        if (!SyllableIndex::IsSyllable(s, (size_t)i, (size_t)len)) continue;
+        for (int p = 1; p < len; ++p) {
+            if (SyllableIndex::IsSyllable(s, (size_t)i, (size_t)p) &&
+                SyllableIndex::IsSyllable(s, (size_t)(i + p), (size_t)(len - p))) {
+                alt_unit[g] = 1;
+                break;
             }
         }
     }
@@ -640,7 +635,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
             const int j = grid[g + k];
             if (j - i > kSentSpanMax) break;
             const int chars = k;
-            const bool alt_edge = alt_split && k == 1 && alt_unit[g];
+            const bool alt_edge = k == 1 && alt_unit[g];
             const std::string key = s.substr((size_t)i, (size_t)(j - i));
             ImeCandidate buf[64];
             const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
