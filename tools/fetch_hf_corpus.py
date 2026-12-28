@@ -155,6 +155,78 @@ PRESETS = {
         "clean": "markdown",
         "max_doc": 20000, "min_cjk": 10, "t2s": False,
     },
+    # BAAI/IndustryCorpus2 行业子库（Apache-2.0，parquet）
+    # chinese/high 为高质量层，middle 次之；按行业补齐游戏/影视/文学情感/体育/餐饮住宿/旅游
+    "industry2_game": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_game/resolve/main/chinese/high/rank_00057.parquet",
+            "BAAI/IndustryCorpus2_game/resolve/main/chinese/middle/rank_00474.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    "industry2_film": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_film_entertainment/resolve/main/chinese/high/rank_00042.parquet",
+            "BAAI/IndustryCorpus2_film_entertainment/resolve/main/chinese/high/rank_00043.parquet",
+            "BAAI/IndustryCorpus2_film_entertainment/resolve/main/chinese/high/rank_00044.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    "industry2_lit": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_literature_emotion/resolve/main/chinese/high/rank_00063.parquet",
+            "BAAI/IndustryCorpus2_literature_emotion/resolve/main/chinese/high/rank_00064.parquet",
+            "BAAI/IndustryCorpus2_literature_emotion/resolve/main/chinese/high/rank_00065.parquet",
+            "BAAI/IndustryCorpus2_literature_emotion/resolve/main/chinese/high/rank_00066.parquet",
+            "BAAI/IndustryCorpus2_literature_emotion/resolve/main/chinese/high/rank_00067.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    "industry2_sports": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_sports/resolve/main/chinese/high/rank_00098.parquet",
+            "BAAI/IndustryCorpus2_sports/resolve/main/chinese/high/rank_00099.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    "industry2_hotel": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_accommodation_catering_hotel/resolve/main/chinese/high/rank_00000.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
+    "industry2_tourism": {
+        "kind": "parquet",
+        "files": [
+            "BAAI/IndustryCorpus2_tourism_geography/resolve/main/chinese/high/rank_00128.parquet",
+            "BAAI/IndustryCorpus2_tourism_geography/resolve/main/chinese/high/rank_00129.parquet",
+            "BAAI/IndustryCorpus2_tourism_geography/resolve/main/chinese/high/rank_00130.parquet",
+        ],
+        "fields": ("text",),
+        "joiner": "\n",
+        "clean": "none",
+        "max_doc": 4000, "min_cjk": 8, "t2s": False,
+    },
 }
 
 

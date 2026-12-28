@@ -183,8 +183,10 @@ ime/
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI，Python 参考实现）
 │   ├── ngram_builder.cpp       # 同口径 C++ 加速版：4.83 亿字约 8.5 分钟 / 4.2 GB 内存，与 Python 版输出逐字节一致
-│   ├── prep_corpus_text.py     # 把 LCCC / AISHELL / MagicData 口语转写转成一行一段的纯文本
+│   ├── prep_corpus_text.py     # 把 LCCC / AISHELL 口语转写转成一行一段的纯文本
+│   ├── prep_tieba_corpus.py    # 把百度贴吧 jsonl.zst 分片清洗去重成纯文本
 │   ├── fetch_corpus.py         # 从 hf-mirror 流式抓 JSONL 语料（小说/新闻/社区/维基），按字数截断成纯文本
+│   ├── fetch_hf_corpus.py      # 从 hf-mirror 流式抓 parquet/jsonl.zst 语料（知乎/网页/行业子库等）
 │   ├── eval_ngram.py           # 在留出语料上评估 bigram/trigram 覆盖率（整体 + 频次分层）
 │   ├── build_emoji.py          # CLDR 中英文名 -> emoji.bin（表情关键词索引）
 │   ├── build_eng.cpp           # SUBTLEX 词频 + tools/eng_curated.txt 精选词 -> eng.bin（英文词库）
@@ -598,7 +600,7 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 
 1. **用户 bigram**（`%LOCALAPPDATA%\DapengIme\bigram.txt`）：整句上屏时按同一套切分
    拆成词序列，逐对记录。纯本地，用一段时间后贴合个人表达。
-2. **词级搭配**（`word_bigram.bin`，4.8 MB）：构建期用可商用开源中文语料（LCCC/AISHELL 口语 + 维基 + 新闻 + 网络小说 + 知乎 + 通用网页/教育/医疗/游戏/史书，共 12.174 亿字）
+2. **词级搭配**（`word_bigram.bin`，4.8 MB）：构建期用可商用开源中文语料（LCCC/AISHELL 口语 + 贴吧 + 维基 + 新闻 + 网络小说 + 知乎 + 通用网页/教育/医疗/游戏/影视/体育/生活行业/史书，共 19.404 亿字）
    统计相邻词对的 PMI（点互信息），按共现次数收缩后只保留正搭配（60 万条）。运行时
    mmap + 二分查找，命中加分、未命中不加不减。它补的是
    字级种子管不到的地方——`zgrm` 的「中国\|人们」和「中国\|人民」都是合法切分，词频只差
@@ -826,13 +828,17 @@ python tools/verify_format_v2.py data/base.fst data/candidates.bin data/keys.bin
 放在候选表同目录。**2026-12-29 起语料只保留可商用许可**：删掉了 THUCNews（学术
 免费、商用需授权）、MoeGirlPedia（CC BY-NC-SA 3.0）、COIG-CQIA（许可未写明）、
 webText2019zh（研究语料授权不明）和 MagicData（仅非商业）；补入 BAAI 新闻、
-ChineseWebText2.0-HighQuality、Chinese-C4、二十六史、知乎 shard 2，并把维基扩到
-1.5 亿字。当前 13 个语料文件合计 **12.174 亿汉字**，逐文件用量与复现命令见
-`~/dev/corpus/CORPUS_INDEX.md`。各来源许可：
+ChineseWebText2.0-HighQuality、Chinese-C4、二十六史、知乎 shard 2，把维基扩到
+1.5 亿字，并进一步补齐口语与网络用语：LCCC large（微博口语对话）、百度贴吧
+「孙笑川吧」「弱智吧」、BAAI IndustryCorpus2 的游戏/影视娱乐/文学情感/体育/
+餐饮住宿/旅游六个行业子库。当前 20 个语料文件合计 **19.404 亿汉字**，逐文件用量
+与复现命令见 `~/dev/corpus/CORPUS_INDEX.md`。各来源许可：
 
 | 语料 | 用量（汉字） | 许可 | 来源 |
 |---|---:|---|---|
-| corpus_spoken（LCCC + AISHELL-1） | 2.1186 亿 | MIT / Apache-2.0 | [silver/lccc](https://hf-mirror.com/datasets/silver/lccc)、[AISHELL-1](https://hf-mirror.com/datasets/AISHELL/AISHELL-1) |
+| corpus_spoken（LCCC base + large + AISHELL-1） | 5.5750 亿 | MIT / Apache-2.0 | [silver/lccc](https://hf-mirror.com/datasets/silver/lccc)、[AISHELL-1](https://hf-mirror.com/datasets/AISHELL/AISHELL-1) |
+| corpus_tieba（贴吧孙笑川吧/弱智吧） | 1.2346 亿 | ODC-BY | [KrisTHL181/tieba-sunxiaochuan-ruozhi](https://hf-mirror.com/datasets/KrisTHL181/tieba-sunxiaochuan-ruozhi) |
+| corpus_industry2_game / film / lit / sports / hotel / tourism | 0.3723 / 0.5095 / 0.5075 / 0.3836 / 0.3837 / 0.3824 亿 | Apache-2.0 | [BAAI/IndustryCorpus2](https://hf-mirror.com/datasets/BAAI/IndustryCorpus2) 行业子库 |
 | corpus_novel（webnovel-chinese 分片 0） | 0.8000 亿 | Apache-2.0 | [wdndev/webnovel-chinese](https://hf-mirror.com/datasets/wdndev/webnovel-chinese) |
 | corpus_wiki（维基 20250901 快照） | 1.5001 亿 | CC BY-SA 4.0 / GFDL | [wtlaser126com/wikipedia-zh-cn](https://hf-mirror.com/datasets/wtlaser126com/wikipedia-zh-cn) |
 | corpus_zhihu2026 / _2（知乎问答 shard 1、2） | 0.8971 + 0.7395 亿 | ODC-BY | [KrisTHL181/zhihu-qa](https://hf-mirror.com/datasets/KrisTHL181/zhihu-qa) |
@@ -848,7 +854,7 @@ ChineseWebText2.0-HighQuality、Chinese-C4、二十六史、知乎 shard 2，并
 产物只保留词对/三元组的 48 位 hash 与量化分数，不再分发原文；CC-BY / ODC-BY /
 CC-BY-SA 来源对外发布时须保留署名与相同方式共享条款。
 > 注：`data/word_bigram.bin`、`word_trigram.bin`、`word_unigram.bin` 及当前
-> `dicts-v0.1.25` 附件仍是旧 10.37 亿混合语料生成的，需用上述 12.174 亿可商用
+> `dicts-v0.1.25` 附件仍是旧 10.37 亿混合语料生成的，需用上述 19.404 亿可商用
 > 语料重跑 ngram 后再发布。
 
 口语语料用 `tools/prep_corpus_text.py` 去分词空格、拼音和 `[LAUGHTER]` 类标签；
@@ -856,9 +862,11 @@ CC-BY-SA 来源对外发布时须保留署名与相同方式共享条款。
 从 hf-mirror 流式下载，边读边抽 `text` 字段、按汉字数截断，不把几 GB 原文件整份落盘：
 
 ```bash
-# 口语语料（LCCC 全量 2.10 亿 + AISHELL-1 转写 0.02 亿；不再包含 MagicData）
-python3 tools/prep_corpus_text.py --lccc lccc_base_train.jsonl.gz \
+# 口语语料（LCCC base + large 5.57 亿 + AISHELL-1 转写 0.02 亿；不再包含 MagicData）
+python3 tools/prep_corpus_text.py --lccc lccc_base_train.jsonl.gz lccc_large.jsonl.gz \
     --aishell1 aishell1_transcript.txt --out corpus_spoken.txt
+# 贴吧语料（孙笑川吧/弱智吧，ODC-BY；原始分片见 tools/prep_tieba_corpus.py 说明）
+.venv-corpus/bin/python tools/prep_tieba_corpus.py --raw tieba/ --out corpus_tieba.txt
 
 # 小说 / 维基 / 新闻 / 高质量网页 / 中文 C4 / 史书 / 知乎（每个按目标字数截断）
 python3 tools/fetch_corpus.py --preset novel --max-chars 80000000 --out corpus_novel.txt
@@ -870,13 +878,23 @@ python3 tools/fetch_corpus.py --url wikipedia-zh-cn-20250901.json --field text \
 .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset histories --max-chars 100000000 --out corpus_histories.txt
 .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset zhihu --shards 1 --max-chars 120000000 --out corpus_zhihu2026.txt
 .venv-corpus/bin/python tools/fetch_hf_corpus.py --preset zhihu --shards 2 --max-chars 90000000 --out corpus_zhihu2026_2.txt
+# IndustryCorpus2 六个行业子库（游戏/影视娱乐/文学情感/体育/餐饮住宿/旅游，Apache-2.0）
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_game --max-chars 45000000 --out corpus_industry2_game.txt
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_film --max-chars 60000000 --out corpus_industry2_film.txt
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_lit --max-chars 60000000 --out corpus_industry2_lit.txt
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_sports --max-chars 45000000 --out corpus_industry2_sports.txt
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_hotel --max-chars 45000000 --out corpus_industry2_hotel.txt
+.venv-corpus/bin/python tools/fetch_hf_corpus.py --preset industry2_tourism --max-chars 45000000 --out corpus_industry2_tourism.txt
 
-# 编译 C++ 加速构建器并统计（13 个语料文件合计 12.174 亿字）
+# 编译 C++ 加速构建器并统计（20 个语料文件合计 19.404 亿字）
 mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.cpp
-./build/ngram_builder --corpus corpus_spoken.txt corpus_novel.txt corpus_wiki.txt \
-    corpus_zhihu2026.txt corpus_zhihu2026_2.txt corpus_fineweb2.txt corpus_edu_cci2.txt \
-    corpus_medical.txt corpus_taptap.txt corpus_news_cn.txt corpus_webtext2_hq.txt \
-    corpus_c4.txt corpus_histories.txt --lexicon data/lexicon.txt \
+./build/ngram_builder --corpus corpus_spoken.txt corpus_tieba.txt corpus_novel.txt \
+    corpus_wiki.txt corpus_zhihu2026.txt corpus_zhihu2026_2.txt corpus_fineweb2.txt \
+    corpus_edu_cci2.txt corpus_medical.txt corpus_taptap.txt corpus_news_cn.txt \
+    corpus_webtext2_hq.txt corpus_c4.txt corpus_histories.txt \
+    corpus_industry2_game.txt corpus_industry2_film.txt corpus_industry2_lit.txt \
+    corpus_industry2_sports.txt corpus_industry2_hotel.txt corpus_industry2_tourism.txt \
+    --lexicon data/lexicon.txt \
     --max-chars 0 --vocab-top 150000 --min-count 12 --max-pairs 600000 \
     --out data/word_bigram.bin --tri-out data/word_trigram.bin \
     --uni-out data/word_unigram.bin \
