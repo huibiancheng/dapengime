@@ -149,6 +149,7 @@ struct Args {
     long long tri_min_count = 8;
     double tri_shift = 10.0;
     long long max_triples = 800000;
+    long long uni_min_count = 2;   // 只出现 1 次的词 score=log10(1)=0，纯噪声，不入库
     std::string uni_out;
     std::string probe = "中国 人民,中国 人们,的 时候";
     std::string probe_tri = "现在 几点 了,明天 见 吧,这是 我 的";
@@ -182,13 +183,15 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--tri-min-count") a.tri_min_count = std::atoll(need("--tri-min-count"));
         else if (k == "--tri-shift") a.tri_shift = std::atof(need("--tri-shift"));
         else if (k == "--max-triples") a.max_triples = std::atoll(need("--max-triples"));
+        else if (k == "--uni-min-count") a.uni_min_count = std::atoll(need("--uni-min-count"));
         else if (k == "--probe") a.probe = need("--probe");
         else if (k == "--probe-tri") a.probe_tri = need("--probe-tri");
         else if (k == "--format") need("--format");
         else if (k == "-h" || k == "--help") {
             std::cout << "用法: ngram_builder --corpus a.txt ... [--lexicon L] [--out BIN] "
                          "[--tri-out BIN] [--uni-out BIN] [--max-chars N] [--vocab-top N] [--min-count N] "
-                         "[--max-pairs N] [--tri-top N] [--tri-min-count N] [--max-triples N]\n";
+                         "[--max-pairs N] [--tri-top N] [--tri-min-count N] [--max-triples N] "
+                         "[--uni-min-count N]\n";
             std::exit(0);
         } else {
             std::cerr << "未知参数: " << k << "\n";
@@ -441,7 +444,7 @@ struct Builder {
             std::vector<Rec> urecs;
             urecs.reserve(words.size());
             for (size_t i = 0; i < words.size(); ++i) {
-                if (counts[i] <= 0) continue;
+                if (counts[i] < args.uni_min_count) continue;
                 uint64_t hh = FNV_OFFSET;
                 for (unsigned char ch : words[i]) { hh ^= ch; hh *= FNV_PRIME; }
                 urecs.push_back({hh & HASH48_MASK,

@@ -37,16 +37,16 @@
       "sha256": "b88d873b3f4c496c30d4987ac3b0e79b4417d06e3b100947b55638b0418ee96e"
     },
     "word_bigram.bin": {
-      "size": 9600012,
-      "sha256": "0aa8af9fb990f03f82974b24b3a93418da7402ecc29e802114f6f9b57fa8bfed"
+      "size": 4800012,
+      "sha256": "30b56dac65f3b6346ca00976c618e31330395c3d92542f443a625a094814d234"
     },
     "word_trigram.bin": {
-      "size": 6400012,
-      "sha256": "024e83075669cd077da8f75132b3f0c935b7ecf2ed041c68c0d88007baadf3ec"
+      "size": 2400012,
+      "sha256": "baf7831b3c99973d37c3501c7c7f3c9ee2cec0469d4814b9d5a3d6c0476c232f"
     },
     "word_unigram.bin": {
-      "size": 2687388,
-      "sha256": "3f81a55e81e3d6439ddc14bff3bb8d7eb494a6efafe66425486d94b6c42c0c7f"
+      "size": 2381028,
+      "sha256": "83c5d262f0a8bebb88351c160e4803bdd3164a8a10f00625f9b2ec91dfe49f1c"
     }
   },
   "format": "v3"
