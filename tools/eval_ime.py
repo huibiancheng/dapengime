@@ -45,8 +45,10 @@ MODE_LABELS = {
 def find_ort():
     inc = None
     libdir = None
+    repo_inc = os.path.join(ROOT, "platforms", "android", "app", "src", "main",
+                            "cpp", "onnxruntime", "include")
     for p in ("/usr/include", "/tmp/ort-dev/usr/include",
-              os.path.expanduser("~/ort-dev/usr/include")):
+              os.path.expanduser("~/ort-dev/usr/include"), repo_inc):
         if os.path.exists(os.path.join(p, "onnxruntime", "onnxruntime_cxx_api.h")):
             inc = p
             break
@@ -74,8 +76,12 @@ def ensure_binary(rebuild=False):
     cmd = ["g++", "-std=c++17", "-O2", "-pthread"]
     if inc and libdir:
         cmd += ["-DDAPENGIME_HAVE_RERANK", "-I" + inc]
+    elif os.environ.get("DAPENG_EVAL_NO_RERANK") == "1":
+        sys.stderr.write("警告: 未找到 onnxruntime，按 DAPENG_EVAL_NO_RERANK=1 不启用神经重排\n")
     else:
-        sys.stderr.write("警告: 未找到 onnxruntime，eval_ime 将不启用神经重排\n")
+        sys.exit("错误: 未找到 onnxruntime 头/库，拒绝编译无重排的 eval_ime"
+                 "（结果与基线不可比）。先跑 tools/fetch_onnxruntime.sh 补齐头文件，"
+                 "或设 DAPENG_EVAL_NO_RERANK=1 强行跳过。")
     cmd += ["-I" + os.path.join(ROOT, "core", "include"),
             os.path.join(ROOT, "tools", "eval_ime.cpp")]
     cmd += [os.path.join(ROOT, "core", "src", s + ".cpp") for s in CORE_SRCS]

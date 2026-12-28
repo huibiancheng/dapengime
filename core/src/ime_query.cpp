@@ -1371,10 +1371,23 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
     }
     const bool do_correct = letters && !covered && !real_word;
 
-    /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信" */
+    /* 整句只解一次：既用于输出，也用于判断上面那条"可不可信"。
+       P4 调参结论：DP 放宽后 n-best 召回 76.6→81.2%，但默认只把前 4 条
+       整句放进 unified，增量基本全被丢在候选窗外面；提到 16 条才拿到
+       top-1 +1.5pp / top-5 +5.1pp（997 句评测）。 */
     static const int kUnifiedSents = []() {
         const char* v = std::getenv("DAPENG_UNIFIED_SENTS");
-        int n = (v && *v) ? std::atoi(v) : 4;
+        int n = (v && *v) ? std::atoi(v) : 16;
+        if (n < 1) n = 1;
+        if (n > 16) n = 16;
+        return n;
+    }();
+    /* 实际允许进入最终候选的整句条数（≤ kUnifiedSents）。给纠错/声母
+       整句/词组/混拼/模糊补齐留槽位；typo 评测里 16 条整句全占满会把
+       它们在 5~16 名的位置挤光（top-5 12.0→8.9%），需要预留。 */
+    static const int kUnifiedSentOut = []() {
+        const char* v = std::getenv("DAPENG_UNIFIED_SENT_OUT");
+        int n = (v && *v) ? std::atoi(v) : 10;
         if (n < 1) n = 1;
         if (n > 16) n = 16;
         return n;
@@ -1625,8 +1638,21 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
 #endif
     /* 4) 整句组句 */
     {
-        std::vector<ImeCandidate> sn((size_t)kUnifiedSents);
-        const int n = FormatSentenceCandidates(sents, in_letters, kUnifiedSents, sn.data());
+        int sent_out = kUnifiedSentOut < kUnifiedSents ? kUnifiedSentOut
+                                                       : kUnifiedSents;
+        /* 最优整句分低到 -0.5 以下，多半是被错键读音拼出来的垃圾整句
+           （typo 场景的「恭喜虹吸」-2.46 这类）：整句只留 4 条，把第 5
+           名往后还给整串纠正/词组，否则纠错结果被 16 条整句挤出候选窗
+           （typo top-5 12.0→8.9%）。正常全拼整句分普遍在 0 上下，
+           几乎不触发，实测 full top-1 不变、top-5 -0.4pp。 */
+        const float kLowSentScore = -0.50f;
+        const int kLowSentOut = 4;
+        if (!sents.empty() && sents[0].score < kLowSentScore &&
+            sent_out > kLowSentOut) {
+            sent_out = kLowSentOut;
+        }
+        std::vector<ImeCandidate> sn((size_t)sent_out);
+        const int n = FormatSentenceCandidates(sents, in_letters, sent_out, sn.data());
         for (int i = 0; i < n; ++i) push(sn[i]);
         /* 4.5) 整句嵌英文兜底：中文整句可信（4.4 未置顶）的场合，混排
            候选排在整句之后，如 womenhenmang 的「women很忙」。明显更优的

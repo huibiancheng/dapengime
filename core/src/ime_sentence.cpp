@@ -69,17 +69,35 @@ bool IsTailParticle(const std::string& w) {
 const float kSentLenBonus  = 0.35f;   /* 每多一个字给的长度奖励 */
 const float kSentLowFreq   = 4.30f;   /* 二字词的可信词频下限（log10） */
 const float kSentLowPen    = 1.20f;   /* 低于门槛时每 0.01 个 log10 罚 0.012 */
-const int   kSentTopW     = 24;      /* 每个区间最多取几条词 */
+const int   kSentTopW     = 48;      /* 每个区间最多取几条词 */
 const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
-const int   kSentStates   = 20;      /* 每个位置最多保留几个状态 */
-const int   kSentPerWord  = 3;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
+const int   kSentStates   = 64;      /* 每个位置最多保留几个状态 */
+const int   kSentPerWord  = 6;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
 const int   kSentMaxChars = 20;      /* 单个词最多 20 字（与短语 DP 一致） */
 /* 备选断句的分数门槛：比最优差超过这个分数就不给。
    差 2 分以上基本是"硬凑出来的另一种切法"——jintianbangnizuodianshenme
    的最优是「今天帮你做点什么」，第二名「今天帮你做的按什么」差 2.04，
    属于靠 的/按 拼出来的病句。真歧义（这是/这时、吃饭吧/吃饭把）差值
-   都在 0.1~0.8，不会被这条挡掉。 */
-const float kSentAltMargin = 1.80f;
+   都在 0.1~0.8，不会被这条挡掉。
+
+   P4 调参结论（eval/eval_set 997 句）：24/20/3/1.80 下 nbest 召回 76.6%，
+   放宽到 48/64/6/2.50 后 nbest 81.2%、top-1 63.2→64.7（配合 unified 取
+   16 条整句）。再宽到 64/160/8/3.0 或 64/300/12/4.0 只多 +0.1~0.2pp，
+   单句耗时代价 3-4 倍，因此停在 48/64/6/2.50。 */
+const float kSentAltMargin = 2.50f;
+/* 声母整句的备选门槛独立于全拼：P4 扫描显示加大 beam 对声母串收益极小
+   （10.1→11.7% nbest 却要 4 倍耗时），默认保持原来的 1.80 不随之放宽。 */
+const float kInitAltMargin = 1.80f;
+
+/* 调参用环境变量（仅在显式设置时生效，生产默认值仍是上面的常量）。 */
+static int SentEnvInt(const char* name, int def) {
+    const char* v = std::getenv(name);
+    return (v && *v) ? std::atoi(v) : def;
+}
+static float SentEnvFloat(const char* name, float def) {
+    const char* v = std::getenv(name);
+    return (v && *v) ? (float)std::atof(v) : def;
+}
 
 /* s 能否恰好切成 n 个完整音节。带 (位置, 剩余个数) 记忆化。
 
@@ -533,6 +551,19 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     if (L < 4 || L > 64) return false;
     const int S = (int)grid.size() - 1;  /* 音节数 */
     if (S <= 0) return false;
+    int kTopW = SentEnvInt("DAPENG_SENT_TOPW", kSentTopW);
+    int kStates = SentEnvInt("DAPENG_SENT_STATES", kSentStates);
+    int kPerWord = SentEnvInt("DAPENG_SENT_PERWORD", kSentPerWord);
+    float kAltMargin = SentEnvFloat("DAPENG_SENT_MARGIN", kSentAltMargin);
+    /* 防止环境变量填错把引擎拖死/越界：上限与 buf[64]、K-best 规模对齐。 */
+    if (kTopW < 1) kTopW = 1;
+    if (kTopW > 64) kTopW = 64;
+    if (kStates < 1) kStates = 1;
+    if (kStates > 1000) kStates = 1000;
+    if (kPerWord < 1) kPerWord = 1;
+    if (kPerWord > 64) kPerWord = 64;
+    if (!(kAltMargin >= 0.0f)) kAltMargin = 0.0f;
+    if (kAltMargin > 20.0f) kAltMargin = 20.0f;
 
     std::vector<std::string> pool_word;
     /* 与 pool_word 平行的词典词频池（log10 尺度、未混 unigram）：
@@ -555,7 +586,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
             if (n <= 0) continue;
 
             int added = 0;
-            for (int t = 0; t < n && added < kSentTopW; ++t) {
+            for (int t = 0; t < n && added < kTopW; ++t) {
                 if (Utf8CharCount(buf[t].word) != chars) continue;
 
                 float w = buf[t].weight;
@@ -629,7 +660,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     }
                     tops.push_back(std::make_pair(sc, ps));
                 }
-                const size_t take = std::min(tops.size(), (size_t)kSentPerWord);
+                const size_t take = std::min(tops.size(), (size_t)kPerWord);
                 std::partial_sort(tops.begin(), tops.begin() + take, tops.end(),
                                   [](const std::pair<float, int>& a,
                                      const std::pair<float, int>& b) {
@@ -640,25 +671,25 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                 for (size_t u = 0; u < take; ++u) {
                     const float sc = tops[u].first;
                     const int ps = tops[u].second;
-                    /* 每个词最多留 kSentPerWord 条（同词不同前驱），超了替换最差的 */
+                    /* 每个词最多留 kPerWord 条（同词不同前驱），超了替换最差的 */
                     int same = 0, worst = -1;
                     for (int s = 0; s < (int)vec.size(); ++s) {
                         if (vec[s].word_id != wid) continue;
                         ++same;
                         if (worst < 0 || vec[s].score < vec[worst].score) worst = s;
                     }
-                    if (same < kSentPerWord) {
+                    if (same < kPerWord) {
                         vec.push_back(SentState{sc, wid, g, ps});
                     } else if (worst >= 0 && sc > vec[worst].score) {
                         vec[worst] = SentState{sc, wid, g, ps};
                     }
                 }
-                if ((int)vec.size() > kSentStates) {
-                    std::partial_sort(vec.begin(), vec.begin() + kSentStates, vec.end(),
+                if ((int)vec.size() > kStates) {
+                    std::partial_sort(vec.begin(), vec.begin() + kStates, vec.end(),
                                       [](const SentState& a, const SentState& b) {
                                           return a.score > b.score;
                                       });
-                    vec.resize(kSentStates);
+                    vec.resize(kStates);
                 }
                 ++added;
             }
@@ -741,7 +772,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     if (!cands.empty()) {
         size_t keep = 1;
         while (keep < cands.size() &&
-               cands[0].score - cands[keep].score <= kSentAltMargin) {
+               cands[0].score - cands[keep].score <= kAltMargin) {
             ++keep;
         }
         cands.resize(keep);
@@ -961,9 +992,12 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
     std::unordered_map<std::string, InitEdge> merged;
 
     if (span >= 2) {
-        ImeCandidate buf[16];
+        int qcap = SentEnvInt("DAPENG_INIT_QUERY", 16);
+        if (qcap < 1) qcap = 1;
+        if (qcap > 256) qcap = 256;
+        std::vector<ImeCandidate> buf((size_t)qcap);
         const int n =
-            ime_query_abbrev(eng, in.substr(pos, span).c_str(), 16, buf);
+            ime_query_abbrev(eng, in.substr(pos, span).c_str(), qcap, buf.data());
         for (int i = 0; i < n; ++i) {
             const int chars = Utf8CharCount(buf[i].word);
             /* 字数通常等于字母数；用户按整串输入的整句允许不等。
@@ -1154,7 +1188,10 @@ void CollectInitEdges(ImeEngine* eng, const std::string& in, int pos, int span,
     std::vector<InitEdge> vec;
     vec.reserve(merged.size());
     for (auto& kv : merged) vec.push_back(kv.second);
-    const size_t keep = std::min(vec.size(), (size_t)kInitTopWords);
+    int kTop = SentEnvInt("DAPENG_INIT_TOPW", kInitTopWords);
+    if (kTop < 1) kTop = 1;
+    if (kTop > 256) kTop = 256;
+    const size_t keep = std::min(vec.size(), (size_t)kTop);
     std::partial_sort(vec.begin(), vec.begin() + keep, vec.end(),
                       [](const InitEdge& a, const InitEdge& b) {
                           if (a.weight != b.weight) return a.weight > b.weight;
@@ -1209,12 +1246,33 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
     }
 
     /* 边只跟 (起点, 跨度) 有关，先算好，DP 时直接复用 */
+    int kBeam = SentEnvInt("DAPENG_INIT_BEAM", kInitBeam);
+    float kInitMargin = SentEnvFloat("DAPENG_INIT_MARGIN", kInitAltMargin);
+    int kInitEnds = SentEnvInt("DAPENG_INIT_ENDS", 64);
+    if (kBeam < 1) kBeam = 1;
+    if (kBeam > 8192) kBeam = 8192;
+    if (!(kInitMargin >= 0.0f)) kInitMargin = 0.0f;
+    if (kInitMargin > 20.0f) kInitMargin = 20.0f;
+    if (kInitEnds < 1) kInitEnds = 1;
+    if (kInitEnds > 4096) kInitEnds = 4096;
+    const bool init_dbg = std::getenv("DAPENG_INIT_DEBUG") != nullptr;
     std::vector<std::vector<std::vector<InitEdge>>> edges((size_t)n);
     for (int i = 0; i < n; ++i) {
         const int max_span = std::min(kInitMaxSpan, n - i);
         edges[i].resize((size_t)max_span + 1);
         for (int span = 1; span <= max_span; ++span) {
             CollectInitEdges(eng, input, i, span, &edges[i][span]);
+            if (init_dbg && !edges[i][span].empty()) {
+                std::fprintf(stderr, "IEDGE [%d,+%d) n=%zu:", i, span,
+                             edges[i][span].size());
+                for (size_t z = 0; z < edges[i][span].size() && z < 12; ++z) {
+                    std::fprintf(stderr, " %s/e%.1f/t%.1f",
+                        edges[i][span][z].word.c_str(),
+                        (double)edges[i][span][z].exact_len,
+                        (double)edges[i][span][z].weight);
+                }
+                std::fprintf(stderr, "\n");
+            }
         }
     }
 
@@ -1257,13 +1315,13 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
                     next.push_back(InitState{sc, e.word, i, (int)si});
                 }
             }
-            if ((int)next.size() > kInitBeam) {
-                std::partial_sort(next.begin(), next.begin() + kInitBeam,
+            if ((int)next.size() > kBeam) {
+                std::partial_sort(next.begin(), next.begin() + kBeam,
                                   next.end(),
                                   [](const InitState& a, const InitState& b) {
                                       return a.score > b.score;
                                   });
-                next.resize(kInitBeam);
+                next.resize(kBeam);
             }
         }
     }
@@ -1279,7 +1337,7 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
               [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
                   return a.first > b.first;
               });
-    if (ends.size() > 64) ends.resize(64);
+    if ((int)ends.size() > kInitEnds) ends.resize((size_t)kInitEnds);
 
     std::vector<DecodedInitials> cands;
     std::unordered_map<std::string, size_t> seen;
@@ -1314,6 +1372,14 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
         cands.push_back(DecodedInitials{rev, ep.first});
     }
     if (cands.empty()) return false;
+    if (init_dbg) {
+        std::fprintf(stderr, "IFINAL n=%zu:\n", cands.size());
+        for (size_t z = 0; z < cands.size() && z < 10; ++z) {
+            std::fprintf(stderr, "  %.2f:", (double)cands[z].score);
+            for (const auto& w : cands[z].words) std::fprintf(stderr, " %s", w.c_str());
+            std::fprintf(stderr, "\n");
+        }
+    }
 
     /* 声母整句同样过一遍 n-best 重排：声母串本身的歧义比全拼大得多
        （一个字只有一个字母），边级大二元搭配更不足以定句。 */
@@ -1353,7 +1419,7 @@ bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
        整词置顶后分数会拉开一大截，但至少保留 2 条备选，方便用户改选。 */
     size_t keep = 1;
     while (keep < cands.size() &&
-           (keep < 2 || cands[0].score - cands[keep].score <= kSentAltMargin)) {
+           (keep < 2 || cands[0].score - cands[keep].score <= kInitMargin)) {
         ++keep;
     }
     cands.resize(keep);
