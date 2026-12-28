@@ -69,10 +69,21 @@ bool IsTailParticle(const std::string& w) {
 const float kSentLenBonus  = 0.35f;   /* 每多一个字给的长度奖励 */
 const float kSentLowFreq   = 4.30f;   /* 二字词的可信词频下限（log10） */
 const float kSentLowPen    = 1.20f;   /* 低于门槛时每 0.01 个 log10 罚 0.012 */
-const int   kSentTopW     = 48;      /* 每个区间最多取几条词 */
 const int   kSentSpanMax  = 24;      /* 一条边最多覆盖 24 个字母（4 音节） */
+/* DP beam 宽度。桌面用 P4 放宽档（48/64/6）；移动端（构建时定义
+   DAPENGIME_MOBILE）CPU 弱、syscall 贵，收到半档（32/32/4）换约一半的
+   转移量。P4 评测显示 top-1 提升主要由"整句入窗 16 条"驱动，beam 宽度
+   主要影响 n-best 召回，移动端这半档的 top-1 损失很小。两档都仍可被
+   DAPENG_SENT_TOPW/STATES/PERWORD 环境变量覆盖（调参/评测用）。 */
+#ifdef DAPENGIME_MOBILE
+const int   kSentTopW     = 32;      /* 每个区间最多取几条词 */
+const int   kSentStates   = 32;      /* 每个位置最多保留几个状态 */
+const int   kSentPerWord  = 4;       /* 同一个词在同一位置最多留几条前驱 */
+#else
+const int   kSentTopW     = 48;      /* 每个区间最多取几条词 */
 const int   kSentStates   = 64;      /* 每个位置最多保留几个状态 */
 const int   kSentPerWord  = 6;       /* 同一个词在同一位置最多留几条前驱（K-best 要能分叉） */
+#endif
 const int   kSentMaxChars = 20;      /* 单个词最多 20 字（与短语 DP 一致） */
 /* 备选断句的分数门槛：比最优差超过这个分数就不给。
    差 2 分以上基本是"硬凑出来的另一种切法"——jintianbangnizuodianshenme
@@ -572,6 +583,26 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     std::vector<std::vector<SentState>> dp(S + 1);
     dp[0].push_back(SentState{0.0f, -1, -1, -1});
 
+    /* P4 放宽后 DP 转移量翻了几倍，profiling 显示两处纯浪费：
+       1) ContextBonus(前驱词, 当前词) 对每个 (状态,词) 对都重算，但同一对
+          词在整轮 DP 里大量重复（同词多前驱、同前驱多词位）。PairContextOf
+          要做字符串拼接 + 哈希查找，是热点。这里按 (前驱词id, 当前词id)
+          记忆化——两者都是 pool_word 的下标，一轮内稳定不变，结果逐位相同。
+       2) tops 缓冲原来在每个 (边,词) 里重新分配 vector，一轮几千次 malloc。
+          提到循环外复用，只 clear 不释放。 */
+    std::unordered_map<uint64_t, float> ctx_cache;
+    ctx_cache.reserve(1024);
+    std::vector<std::pair<float, int>> tops;
+    tops.reserve((size_t)kStates + 8);
+    auto CtxCached = [&](int prev_wid, int cur_wid) -> float {
+        const uint64_t key = ((uint64_t)(uint32_t)prev_wid << 32) | (uint32_t)cur_wid;
+        auto it = ctx_cache.find(key);
+        if (it != ctx_cache.end()) return it->second;
+        const float v = ContextBonus(eng, pool_word[prev_wid], pool_word[cur_wid]);
+        ctx_cache.emplace(key, v);
+        return v;
+    };
+
     for (int g = 0; g < S; ++g) {
         if (dp[g].empty()) continue;
         const int i = grid[g];
@@ -650,13 +681,11 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                    只留最优前驱，K-best 就只能"换最后一个词"：zheshiwodezeren
                    的「这是我的责任」和「这时我的责任」结尾都是「责任」，
                    选最优前驱后只留下「这时」，另一条被无声删掉。 */
-                std::vector<std::pair<float, int>> tops;
-                tops.reserve(dp[g].size());
+                tops.clear();
                 for (int ps = 0; ps < (int)dp[g].size(); ++ps) {
                     float sc = dp[g][ps].score + uni;
                     if (dp[g][ps].word_id >= 0) {
-                        sc += ContextBonus(eng, pool_word[dp[g][ps].word_id],
-                                           buf[t].word);
+                        sc += CtxCached(dp[g][ps].word_id, wid);
                     }
                     tops.push_back(std::make_pair(sc, ps));
                 }
@@ -668,21 +697,13 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                                   });
 
                 std::vector<SentState>& vec = dp[g + k];
+                /* wid 是上面刚 push 进 pool_word 的新下标，dp[g+k] 里不可能
+                   已有同 wid 的状态；而 take ≤ kPerWord 已经保证了"每个词最多
+                   留 kPerWord 条前驱"。原来这里还有一遍 O(vec.size()) 的同词
+                   扫描去数 same/worst，恒为 same=0、走不进替换分支，纯浪费——
+                   直接推入 take 条即可，语义不变。 */
                 for (size_t u = 0; u < take; ++u) {
-                    const float sc = tops[u].first;
-                    const int ps = tops[u].second;
-                    /* 每个词最多留 kPerWord 条（同词不同前驱），超了替换最差的 */
-                    int same = 0, worst = -1;
-                    for (int s = 0; s < (int)vec.size(); ++s) {
-                        if (vec[s].word_id != wid) continue;
-                        ++same;
-                        if (worst < 0 || vec[s].score < vec[worst].score) worst = s;
-                    }
-                    if (same < kPerWord) {
-                        vec.push_back(SentState{sc, wid, g, ps});
-                    } else if (worst >= 0 && sc > vec[worst].score) {
-                        vec[worst] = SentState{sc, wid, g, ps};
-                    }
+                    vec.push_back(SentState{tops[u].first, wid, g, tops[u].second});
                 }
                 if ((int)vec.size() > kStates) {
                     std::partial_sort(vec.begin(), vec.begin() + kStates, vec.end(),

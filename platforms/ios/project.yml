@@ -50,6 +50,10 @@ targets:
         HEADER_SEARCH_PATHS:
           - $(SRCROOT)/../../core/include
           - $(SRCROOT)/Shared
+        # 移动端：整句 DP beam 收半档（见 core/src/ime_sentence.cpp 的 DAPENGIME_MOBILE）
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - DAPENGIME_MOBILE=1
+          - $(inherited)
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES

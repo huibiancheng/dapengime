@@ -1,6 +1,7 @@
 #ifndef DAPENGIME_IME_PRO_H
 #define DAPENGIME_IME_PRO_H
 
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -51,6 +52,16 @@ public:
        调一次；pro/ 目录不存在时只有两三次失败的 stat，开销可忽略。 */
     void ensure_fresh();
 
+    /* 热路径节流版：整句 DP 每条边都会经 ime_query 调一次，挂上专业词库后
+       每次都是 opendir+readdir+逐文件 stat 的风暴，移动端 syscall 贵，累积成
+       毫秒级延迟。这里把两件事拆开：
+         - 启用清单 enabled.txt：用户常在设置页勾选/取消，检查便宜（每目录
+           一次 stat），每次都查，变化立即重载——即时性不打折；
+         - pro 文件目录扫描：贵，且只在下载新词库时才变，放进窗口节流
+           （默认 150ms，DAPENG_PRO_FRESH_MS 可调，0=关），下载最多晚一拍生效。
+       测试直接调 ensure_fresh()，不走节流。 */
+    void ensure_fresh_throttled();
+
     bool ready() const { return !by_pinyin_.empty(); }
     int entry_count() const { return entry_count_; }
 
@@ -74,6 +85,14 @@ private:
     /* 已载入文件的签名（路径 → (size, mtime)），ensure_fresh 比对用 */
     std::vector<std::pair<std::string, std::pair<long long, long long>>> sigs_;
 
+    /* 仅启用清单（pro/enabled.txt）的签名：ensure_fresh_throttled 每次
+       廉价比对它，判断勾选是否变化；与 sigs_ 里的清单部分一致。 */
+    std::vector<std::pair<std::string, std::pair<long long, long long>>> enabled_sigs_;
+
+    /* ensure_fresh_throttled 的节流状态：上次 pro 扫描的时刻 */
+    std::chrono::steady_clock::time_point last_fresh_check_{};
+    bool fresh_checked_ = false;
+
     /* 启用清单（pro/enabled.txt）：false = 文件不存在，全部启用 */
     bool enabled_file_exists_ = false;
     std::unordered_map<std::string, bool> enabled_;
@@ -81,6 +100,11 @@ private:
     /* 解析启用清单：按 dirs_ 反序找第一份 pro/enabled.txt。
        一份都没有 = 文件不存在，全部启用。 */
     bool LoadEnabledList();
+
+    /* 收集各目录 pro/enabled.txt 的签名（排序后）；一个都不存在时记固定
+       哨兵。load_all 与 ensure_fresh_throttled 共用，保证比对口径一致。 */
+    std::vector<std::pair<std::string, std::pair<long long, long long>>>
+    CollectEnabledSigs() const;
 };
 
 }  // namespace ime

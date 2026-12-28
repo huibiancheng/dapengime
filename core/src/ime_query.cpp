@@ -312,9 +312,11 @@ IME_API int ime_query(ImeEngine* eng, const char* pinyin, int mode,
        命中（≥10000）和用户词（>100000）。只做精确命中、不做前缀/
        模糊：领域词多是多字专名，用户按全拼打完整词；词同样进
        keep_pool 保活。
-       ensure_fresh 每次查询核对文件与启用清单签名：新下载/勾选变化
-       即时生效，不用重启输入法。 */
-    eng->pro.ensure_fresh();
+       这里走节流版 ensure_fresh_throttled：本函数被整句 DP 每条边调用，
+       挂专业词库后每边的 opendir/stat 风暴在移动端累积成毫秒级延迟；
+       窗口内（默认 150ms）只全量核对一次，下载/勾选变化最多晚一拍生效。
+       unified 层（每击键一次）仍走全量 ensure_fresh 保底即时性。 */
+    eng->pro.ensure_fresh_throttled();
     if (eng->pro.ready()) {
         std::vector<std::pair<std::string, float>> ph;
         eng->pro.Exact(py, &ph);

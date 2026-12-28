@@ -1,6 +1,7 @@
 #include "ime_pro.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -182,22 +183,32 @@ int ProDicts::load_all() {
     }
     entry_count_ = total;
     /* 启用清单文件也纳入签名：内容/存在性一变，下次 ensure_fresh 就重载。
-       各目录都收；一个都不存在时记一个固定哨兵占位。 */
+       各目录都收；一个都不存在时记一个固定哨兵占位。enabled_sigs_ 单独留
+       一份，供 ensure_fresh_throttled 每次廉价比对勾选变化。 */
+    enabled_sigs_ = CollectEnabledSigs();
+    sigs_.insert(sigs_.end(), enabled_sigs_.begin(), enabled_sigs_.end());
+    std::sort(sigs_.begin(), sigs_.end());
+    return entry_count_;
+}
+
+std::vector<std::pair<std::string, std::pair<long long, long long>>>
+ProDicts::CollectEnabledSigs() const {
+    std::vector<std::pair<std::string, std::pair<long long, long long>>> cur;
     bool any_enabled_file = false;
     for (const std::string& base : dirs_) {
         const std::string ep = base + "/pro/enabled.txt";
         long long sz = 0, mt = 0;
         if (StatFile(ep, &sz, &mt)) {
-            sigs_.emplace_back(ep, std::make_pair(sz, mt));
+            cur.emplace_back(ep, std::make_pair(sz, mt));
             any_enabled_file = true;
         }
     }
     if (!any_enabled_file && !dirs_.empty()) {
-        sigs_.emplace_back(dirs_.front() + "/pro/enabled.txt\0(absent)",
-                           std::make_pair(-1LL, -1LL));
+        cur.emplace_back(dirs_.front() + "/pro/enabled.txt\0(absent)",
+                         std::make_pair(-1LL, -1LL));
     }
-    std::sort(sigs_.begin(), sigs_.end());
-    return entry_count_;
+    std::sort(cur.begin(), cur.end());
+    return cur;
 }
 
 void ProDicts::ensure_fresh() {
@@ -236,6 +247,34 @@ void ProDicts::ensure_fresh() {
     std::sort(cur.begin(), cur.end());
     if (cur == sigs_) return;
     load_all();
+}
+
+void ProDicts::ensure_fresh_throttled() {
+    if (dirs_.empty()) return;
+
+    /* 1) 启用清单：便宜（每目录一次 stat），且是用户常在设置页 toggled 的。
+       每次都比对，一变就全量重载——勾选/取消即时生效，不打折。 */
+    if (CollectEnabledSigs() != enabled_sigs_) {
+        ensure_fresh();
+        last_fresh_check_ = std::chrono::steady_clock::now();
+        fresh_checked_ = true;
+        return;
+    }
+
+    /* 2) pro 文件目录扫描：贵（opendir/readdir + 逐文件 stat），整句 DP 每
+       条边都调一次就是风暴。它只在新词库下载时才变，放进窗口节流，下载最多
+       晚一拍生效，用户无感。 */
+    static const std::chrono::milliseconds window = []() {
+        const char* v = std::getenv("DAPENG_PRO_FRESH_MS");
+        long long ms = (v && *v) ? std::atoll(v) : 150;
+        if (ms < 0) ms = 0;
+        return std::chrono::milliseconds(ms);
+    }();
+    const auto now = std::chrono::steady_clock::now();
+    if (fresh_checked_ && now - last_fresh_check_ < window) return;
+    last_fresh_check_ = now;
+    fresh_checked_ = true;
+    ensure_fresh();
 }
 
 int ProDicts::Exact(const std::string& pinyin,

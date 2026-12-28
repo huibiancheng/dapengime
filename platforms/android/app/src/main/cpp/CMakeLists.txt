@@ -32,6 +32,8 @@ target_include_directories(dapengime_core PUBLIC
 )
 # Materialize() 里用了 try/catch，显式打开异常
 target_compile_options(dapengime_core PRIVATE -fexceptions)
+# 移动端：整句 DP beam 收半档（见 core/src/ime_sentence.cpp 的 DAPENGIME_MOBILE）
+target_compile_definitions(dapengime_core PRIVATE DAPENGIME_MOBILE)
 
 # 端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，ONNX）：与 Linux 构建
 # 同款弱隔离——仅当 onnxruntime 头文件与 arm64 运行库都在时才编入 ime_rerank.cpp
