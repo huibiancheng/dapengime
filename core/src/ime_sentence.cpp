@@ -603,22 +603,67 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
         return v;
     };
 
+    /* xian/xi'an 备选切分（DAPENG_ALT_SPLIT=1，默认关）：合法整音节 u 若可
+       拆成两个合法音节 u1+u2（xian→xi|an、qie→qi|e…），且词典在键 u 下有
+       精确 2 字词（西安/西岸、企鹅），就把这些 2 字词直接挂进当前位置的
+       单词 DP——它吃 1 个音节格、按 2 字词计长度分。以前在外层「插 ' 重跑
+       整轮 DecodeSentence」每个可拆音节都要重跑一遍整句 DP，延迟线性翻倍；
+       这里零额外查询：k==1 那条边的精确查询结果里本来就混着这些 2 字词，
+       只是过去被「词字数必须等于音节数」过滤掉了。 */
+    const bool alt_split = []() {
+        const char* v = std::getenv("DAPENG_ALT_SPLIT");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    std::vector<char> alt_unit;   /* 每个去 ' 后的音节格是否可拆成两个合法音节 */
+    if (alt_split) {
+        alt_unit.assign((size_t)S, 0);
+        for (int g = 0; g < S; ++g) {
+            const int i = grid[g];
+            const int len = grid[g + 1] - i;
+            if (!SyllableIndex::IsSyllable(s, (size_t)i, (size_t)len)) continue;
+            for (int p = 1; p < len; ++p) {
+                if (SyllableIndex::IsSyllable(s, (size_t)i, (size_t)p) &&
+                    SyllableIndex::IsSyllable(s, (size_t)(i + p), (size_t)(len - p))) {
+                    alt_unit[g] = 1;
+                    break;
+                }
+            }
+        }
+    }
+
     for (int g = 0; g < S; ++g) {
         if (dp[g].empty()) continue;
         const int i = grid[g];
-        /* 从第 g 个音节往后取 k 个音节做一条边，词的字数必须等于 k */
+        /* 从第 g 个音节往后取 k 个音节做一条边，词的字数必须等于 k
+           （备选切分的 2 字词例外：1 个音节格挂 2 字词，见上） */
         for (int k = 1; g + k <= S && k <= kSentMaxChars; ++k) {
             const int j = grid[g + k];
             if (j - i > kSentSpanMax) break;
             const int chars = k;
+            const bool alt_edge = alt_split && k == 1 && alt_unit[g];
             const std::string key = s.substr((size_t)i, (size_t)(j - i));
             ImeCandidate buf[64];
             const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
             if (n <= 0) continue;
 
             int added = 0;
-            for (int t = 0; t < n && added < kTopW; ++t) {
-                if (Utf8CharCount(buf[t].word) != chars) continue;
+            int alt_added = 0;
+            for (int t = 0; t < n; ++t) {
+                const int wchars = Utf8CharCount(buf[t].word);
+                bool alt_word = false;
+                if (wchars != chars) {
+                    /* 仅备选切分边（k==1 的可拆整音节）收键下的精确 2 字词 */
+                    int cjk = 0;
+                    if (!(alt_edge && wchars == 2 &&
+                          CjkCharCount(buf[t].word, &cjk) && cjk == 2)) continue;
+                    alt_word = true;
+                }
+                if (alt_word) {
+                    if (alt_added >= kTopW) continue;
+                } else if (added >= kTopW) {
+                    continue;
+                }
+                const int wlen = alt_word ? 2 : chars;   /* 实际词字数 */
 
                 float w = buf[t].weight;
                 /* 字典词的权重是 10000 + log10(词频)*100（所以普遍 >10000）；
@@ -631,7 +676,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                        "今天帮你做点什么"会输给"今天帮你做的按什么"（的/按 都被学过）。
                        所以回词典取原始词频，取不到（纯自造词）才给中性值。 */
                     float dw = DictLogFreq(eng, key, buf[t].word);
-                    if (dw < 0) dw = (chars >= 2) ? 4.30f : 4.00f;
+                    if (dw < 0) dw = (wlen >= 2) ? 4.30f : 4.00f;
                     else dw += 0.20f;      /* 学过 = 用户常用，给一点点加成 */
                     wl = dw;
                 } else {
@@ -654,8 +699,8 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     wl = 0.80f * wl + 0.20f * uni_freq;
                 }
                 if (wl > 6.00f) wl = 6.00f;           /* 字典最高频词约 5.5，再高是异常值 */
-                float uni = wl - kSentSegCost + kSentLenBonus * (chars - 1);
-                if (chars == 1) {
+                float uni = wl - kSentSegCost + kSentLenBonus * (wlen - 1);
+                if (wlen == 1) {
                     uni -= kSentSinglePen;
                     if (IsCliticChar(buf[t].word)) uni -= kSentCliticPen;
                 } else {
@@ -663,9 +708,9 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                        用同一个门槛会把"这件事/岂有此理"这类正常长词全毙掉。
                        低于门槛的按差距线性降权——"吉安"(3.5) 这类地名、
                        "青帮"这类低频词段成本占的便宜就被收回来了。 */
-                    float gate = chars == 2 ? kSentLowFreq
-                               : (chars == 3 ? kSentLowFreq - 0.5f
-                                             : kSentLowFreq - 0.9f);
+                    float gate = wlen == 2 ? kSentLowFreq
+                               : (wlen == 3 ? kSentLowFreq - 0.5f
+                                            : kSentLowFreq - 0.9f);
                     if (wl < gate) uni -= (gate - wl) * kSentLowPen;
                 }
 
@@ -674,7 +719,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                 const int wid = (int)pool_word.size() - 1;
                 if (g_sent_debug) {
                     std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
-                                 i, j, buf[t].word, (double)w, chars, (double)uni);
+                                 i, j, buf[t].word, (double)w, wlen, (double)uni);
                 }
 
                 /* 前驱取前 kSentPerWord 条，而不是只取最优的那一条。
@@ -712,7 +757,7 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                                       });
                     vec.resize(kStates);
                 }
-                ++added;
+                if (alt_word) ++alt_added; else ++added;
             }
         }
     }
