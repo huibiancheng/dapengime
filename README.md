@@ -2,7 +2,7 @@
 
 一个共享核心、四端原生宿主的中文输入法项目。**不做云端、不做账号、不做遥测**：所有词典数据和用户词频都留在本机。
 
-> 普通用户请阅读 [用户手册](USER_GUIDE.md)；本文档面向开发者和贡献者。
+> 普通用户请阅读 [用户手册](USER_GUIDE.md)；本文档面向开发者和贡献者；性能与质量规格见 [BENCHMARK.md](BENCHMARK.md)。
 
 ## 特性一览
 
@@ -717,15 +717,16 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
    是 `DecodeInitials` / `DecodeSentence` 的主要开销。
 4. **`FstReader::fuzzy` 节点预算**：见上一节第 4 条。
 
-构建与运行（与其它 bench 相同方式，只需核心源文件）：
+构建与运行（需要 onnxruntime 头文件与库，源文件为 `core/src/*.cpp` 全量）：
 
 ```bash
-g++ -std=c++17 -O2 -Icore/include tools/bench_session.cpp \
-    core/src/ime_fst.cpp core/src/ime_core.cpp core/src/ime_session.cpp \
-    core/src/ime_t9.cpp core/src/ime_emoji.cpp core/src/ime_user_trie.cpp \
-    core/src/ime_config.cpp -o build/bench_session -lpthread
+ORT_INC=platforms/android/app/src/main/cpp/onnxruntime/include
+g++ -std=c++17 -O2 -Icore/include -I"$ORT_INC" tools/bench_session.cpp core/src/*.cpp \
+    -o build/bench_session /usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.32 -lpthread
 ./build/bench_session data 5
 ```
+
+完整基准（延迟 / 启动 / 内存 / 体积 / 质量）与复现命令见 [BENCHMARK.md](BENCHMARK.md)。
 
 ### Android 外壳：声韵双拼两页键盘
 
