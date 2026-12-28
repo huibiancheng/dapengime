@@ -14,39 +14,39 @@
   "files": {
     "base.fst": {
       "size": 7504131,
-      "sha256": "66437dcc825b662f93c47a660696cc323612009b034821aba2caf4910c70c0bf"
+      "sha256": "af8510fbd30dc8b47849152cb60e8a5dfc3413b851e2afc0fb6cb402a85fce6a"
     },
     "keys.bin": {
       "size": 10402831,
-      "sha256": "a1706624a9e6bb89d160cbfe00599fd424e9455063cfdebcd18101bacab8ed76"
+      "sha256": "d5eeed94261e724138d859d23fdb87965381643ee09ffa7a093b99ff6c4cb204"
     },
     "candidates.bin": {
-      "size": 14401410,
-      "sha256": "758254b85f8e9efe9d735e2266fd83f666a500adba126150fb06c468470fd6b4"
+      "size": 14401401,
+      "sha256": "93ef9f050ff4cdd2cfc969ca3ed25d55a482ac13f65f04135b340e96091e0ad9"
     },
     "abbrev.bin": {
       "size": 4747821,
-      "sha256": "64d85c026cdaf2f5fdfea3d9fefa371f897a3a9e8d93e3aea3f04dd1f0ede5e4"
+      "sha256": "58bc0bf573de9259588c3cdaa8af02a76dfb247f42090b266b24cfad1e63483f"
     },
     "initial.bin": {
       "size": 12782,
       "sha256": "e549149a42e6f4b0a65a30dc60fc65fc2d62b9f95ff5371ced6e5ebaf8acda5c"
     },
     "bigram_seed.bin": {
-      "size": 2845968,
-      "sha256": "3f78c9ba9dedf965e8694abac3d8ed23e0edb17c062f7493f2ea7f2a090808f3"
+      "size": 2845956,
+      "sha256": "b88d873b3f4c496c30d4987ac3b0e79b4417d06e3b100947b55638b0418ee96e"
     },
     "word_bigram.bin": {
-      "size": 4800012,
-      "sha256": "050257d024b38efb2c10d33743d1d121f0e1b581cc0a9bb010a4c035bd65ede1"
+      "size": 9600012,
+      "sha256": "0aa8af9fb990f03f82974b24b3a93418da7402ecc29e802114f6f9b57fa8bfed"
     },
     "word_trigram.bin": {
-      "size": 3200012,
-      "sha256": "f0470622884ca21df0b1c0a4236831b4afc3477f66d9077d5e6da1b2f0d5542a"
+      "size": 6400012,
+      "sha256": "024e83075669cd077da8f75132b3f0c935b7ecf2ed041c68c0d88007baadf3ec"
     },
     "word_unigram.bin": {
-      "size": 2288076,
-      "sha256": "7dac63ccf992d674e5805d9723e59e9a9874314e65df97d2ab2b8f672c4eb947"
+      "size": 2687388,
+      "sha256": "3f81a55e81e3d6439ddc14bff3bb8d7eb494a6efafe66425486d94b6c42c0c7f"
     }
   },
   "format": "v3"

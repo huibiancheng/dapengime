@@ -21,6 +21,7 @@
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -77,8 +78,13 @@ def main():
     last_log = t0
     with open(args.out, "w", encoding="utf-8") as out:
         for url in urls:
-            req = urllib.request.Request(url, headers={"User-Agent": "dapeng-corpus/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r:
+            # --url 也可以给本地文件路径（已下载的原始 jsonl/json），省得重新走网络
+            if not url.startswith("http") and os.path.exists(url):
+                r = open(url, "rb")
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "dapeng-corpus/1.0"})
+                r = urllib.request.urlopen(req, timeout=120)
+            with r:
                 # 按行增量解码：JSONL 每行一条；网络分块不按行切也没关系
                 buf = b""
                 while True:
