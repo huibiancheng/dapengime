@@ -872,21 +872,23 @@ static bool AsciiCandidateMatches(const std::string& word, const std::string& in
 /* 打分。aishell 800 例实测：PMI top-1 74.1% → 模型空上文 90.9% →      */
 /* 带上文 93.3%（纯模型分优于 PMI 混合分）。                            */
 /*                                                                     */
-/* 门控＝「模型有把握才翻盘」（置信度门），而不是无条件让模型说了算：   */
-/*   模型 top-1 与 top-2 的分差 < kRerankConfidence 时视为「模型拿不准」，*/
-/*   保持 PMI 原序不动。实测依据：模型把专有名词拆错时（奥迪发言人→    */
-/*   奥的发言人）分差只有 0.04（ essentially 平手），而它判对的翻盘      */
-/*   （尚未取消限购、模糊搜索、电视机）分差都 ≥ 1.7。分差小＝模型证据   */
-/*   不足，此时词典/PMI 更可靠——这正好守住 commit 41503fa「打对了的    */
-/*   精确读法永远优先」：高频词/专名被模型拆错的都是平手局，平手局让给   */
-/*   词典；模型真有把握的歧义消解才听模型的。                           */
+/* 打分方式＝无条件按模型分翻盘（置信度门 P4 标定后默认关闭，阈值 0）： */
+/*   P4 在 997 句评测集（LCCC 留出）上扫门阈值 0.0~1.2，越小越好，0.0 比  */
+/*   旧默认 0.30 全拼 top-1 +2.9pp（无上下文 64.69→67.60%）/ +3.6pp      */
+/*   （带上下文 65.60→69.21%）。旧注释里「0.30 + aishell 93.3%」是在     */
+/*   aishell 800 例上调的，到了口语/网络语混合的 LCCC 上 0.30 挡掉了太  */
+/*   多正确翻盘（PMI 只认词频，救不了「哪能不想 / 我骗过你吗」这类）。  */
+/*   代价：LM 在少数短句里用常见词盖掉口语专名（玩暖暖吗→完暖暖吗、     */
+/*   东四同→冻死同），净收益仍大幅为正（+29 句 / 997）；P5 用特征模型再修。*/
+/*   另试过纯模型分 × λ·PMI 混合（λ=0.5~5，单调变差）和按字数门控         */
+/*   （≥4/5/6/7 字才重排，top-1 65.2~67.4 均低于全量 67.60），都弃用。    */
 /*                                                                     */
 /* 为什么不用「词频悬殊守卫」（dict log10 合计差）：实测它适得其反。    */
 /* 单字切分的 dict 合计天然高于多字整词——的/想/偶/向 这类单字各自词频   */
 /* 不低，加起来（奥的发言人 dict=16.6）反而超过整词切分（奥迪发言人     */
 /* dict=11.8），守卫会否掉「限购」这种正确整词读法、还把「向偶/像偶」   */
 /* 这种垃圾单字读法强行顶上去。单字 log10 词频合计与多字词词频合计      */
-/* 量纲不可比，不能跨切分直接相减，故弃用，改用上面的置信度门。         */
+/* 量纲不可比，不能跨切分直接相减，故弃用。                             */
 /*                                                                     */
 /* 其它约束：只在整句候选内部重排，不动 merged/词组/混拼等其它候选源，  */
 /* 也不改变 sent_credible / 句尾纠错的判定（它们基于重排前的精确整句     */
@@ -917,8 +919,8 @@ static std::string RerankContextOf(const ImeEngine* eng) {
     return ctx;
 }
 
-/* 对整句候选做神经重排（置信度门控：模型有把握才按模型分降序原地重排）。
-   返回 false 表示没动（重排器缺失/打分失败/候选不足 2 条/模型拿不准）。 */
+/* 对整句候选做神经重排：按模型分降序原地重排。
+   返回 false 表示没动（重排器缺失/打分失败/候选不足 2 条/分数异常）。 */
 static bool NeuralRerankSentences(ImeEngine* eng,
                                   std::vector<DecodedSentence>& sents) {
     if (!eng->reranker || sents.size() < 2) return false;
@@ -950,9 +952,20 @@ static bool NeuralRerankSentences(ImeEngine* eng,
     }
 #endif
 
-    /* 置信度门：模型 top-1 与 top-2 的分差太小＝模型拿不准（专有名词被
-       拆错、生僻词都是这种平手局），保持 PMI 原序，让词典说了算。 */
-    static const float kRerankConfidence = 0.30f;
+    /* 置信度门（P4 网格标定后默认 0 = 关闭）：模型 top-1 与 top-2 的分差
+       < kRerankConfidence 时保持 PMI 原序。P4 在 997 句评测集上扫
+       0.0/0.1/0.2/0.3/0.5/0.8/1.2：threshold 越小越好，0.0（无条件按模型
+       分翻盘）比旧默认 0.30 全拼 top-1 +2.9pp（无上下文 64.69→67.60）/
+       +3.6pp（带上下文 65.60→69.21），故默认关闭门。
+       混合 λ·PMI、最短字数门（MINCHARS）均实测劣于纯模型分，已弃用。
+       实验旋钮 DAPENG_RERANK_CONF 可临时覆写（clamp 到 0..5）。 */
+    static const float kRerankConfidence = []() {
+        const char* v = std::getenv("DAPENG_RERANK_CONF");
+        float f = (v && *v) ? (float)std::atof(v) : 0.0f;
+        if (!(f >= 0.0f)) f = 0.0f;
+        if (f > 5.0f) f = 5.0f;
+        return f;
+    }();
     float best = -INFINITY, second = -INFINITY;
     bool any_nan = false;
     for (float s : ms) {
