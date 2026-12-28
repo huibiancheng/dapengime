@@ -98,7 +98,9 @@ bash packaging/linux/rpm/build-rpm.sh        # 自动读 VERSION 注入 spec
   由 Android CMake 与 iOS `project.yml` 定义（控制整句 DP beam 收半档，见 `core/src/ime_sentence.cpp`）。
 - **端侧神经重排：全平台无条件编入**（2026-12-28 起去掉 `DAPENGIME_HAVE_RERANK` 宏，ort 成硬依赖）。
   依赖获取：Linux/评测 `tools/fetch_onnxruntime.sh`（C++ 头通用，安卓 include 可被 build.sh/run_tests.sh 复用）+
-  系统 `libonnxruntime1.32`；Android `tools/fetch_onnxruntime.sh`（arm64 so）；Windows
+  系统 `libonnxruntime1.32`；Android 首选 `tools/build_onnxruntime_android_minimal.sh`（按
+  `models/reranker-8m/required_operators_and_types.config` 裁剪编译 arm64 minimal so，4.6 MB，
+  模型推理与全量版数值一致；`tools/fetch_onnxruntime.sh` 仅作全量回退）；Windows
   `tools/fetch_onnxruntime_windows.bat`；macOS `tools/fetch_onnxruntime_macos.sh`（或 brew）。
   **iOS 例外**：官方无 iOS 预编译产物，`project.yml` 排除 `ime_rerank.cpp`，等 Mac 上出
   ort xcframework 后删 excludes 即恢复。模型目录 `<词库目录>/reranker`，缺失运行时静默降级；
