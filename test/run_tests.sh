@@ -7,6 +7,7 @@
 #     [6] test_user_trie  用户词库快照 / WAL（写 build/test_user_trie.dat）
 #     [7] test_learn      学词链路（带断言，临时用户词文件）
 #     [8] test_english    英文词库 + 中英混输（fixture、真实数据、会话流程）
+#     [8c] test_alt_split xian/xi'an 备选切分（默认关 + DAPENG_ALT_SPLIT=1 各跑一遍）
 #     [9] test_core       引擎冒烟（空输入；崩溃即失败）
 #     [10] check_builders Python/C++ 双构建器输出逐字节一致（需要 python + g++）
 #     [11] Android 侧 Java 用例（run_android_tests.sh，无 JDK 时自行跳过）
@@ -49,7 +50,7 @@ if [ -z "$ORT_LIB" ]; then
     echo "缺少 libonnxruntime.so.1.32（sudo apt install libonnxruntime1.32）" >&2
     exit 1
 fi
-for t in test_regress test_config test_user_trie test_learn test_english test_pro test_core; do
+for t in test_regress test_config test_user_trie test_learn test_english test_pro test_alt_split test_core; do
     "$CXX" -std=c++17 -O2 -I"$ROOT/core/include" -I"$ROOT/core/src" -I"$ROOT/test" \
         "$ROOT/test/$t.cpp" $OBJS -o "$OUT/$t" -lpthread $ORT_LIB || exit 1
 done
@@ -109,6 +110,12 @@ if "$OUT/test_english"; then :; else FAIL=1; fi
 
 echo "[8b/10] test_pro (专业词库 + 用户词清空) ..."
 if "$OUT/test_pro"; then :; else FAIL=1; fi
+
+echo "[8c/10] test_alt_split (默认关) ..."
+if env -u DAPENG_ALT_SPLIT "$OUT/test_alt_split"; then :; else FAIL=1; fi
+
+echo "[8d/10] test_alt_split (DAPENG_ALT_SPLIT=1) ..."
+if DAPENG_ALT_SPLIT=1 "$OUT/test_alt_split"; then :; else FAIL=1; fi
 
 echo "[9/10] test_core (smoke) ..."
 rm -f "$OUT/test_core_user.txt"

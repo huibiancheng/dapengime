@@ -1280,6 +1280,73 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
     return n_out;
 }
 
+/* 备选切分整句（实验开关 DAPENG_ALT_SPLIT=1，默认关闭）：
+   默认网格按「合法整音节不许再拆」把 xian 切成 1 个音节（只能出「先/线」），
+   要「西安」得手打 xi'an。这里对同一串纯字母输入，额外枚举「把某个合法
+   整音节拆成两个合法音节」的备选切分（xian→xi|an、qie→qi|e…），用插入 '
+   的串再跑 DecodeSentence，把产出并入 sents，交给后续 NeuralRerankSentences
+   统一按模型分排序——解码端只负责召回两种读法，取舍交给模型。
+
+   组合爆炸控制：
+   - 只对「整段本身是完整合法音节」的单位尝试拆成恰好 2 个合法音节；
+   - 每个单位只取第一个可拆点，备选输入总数上限 kMaxAltInputs；
+   - 输出按整句文本去重，避免重复候选送模型。
+   仅对纯字母输入（in 不含 '）生效：用户已手打 ' 时尊重其显式边界。 */
+static void AltSplitSentences(ImeEngine* eng, const std::string& in,
+                              std::vector<DecodedSentence>& sents) {
+    if (in.empty() || in.size() > 64) return;
+    std::vector<std::string> units;
+    if (!SplitUnits(in, units)) return;
+    std::unordered_set<std::string> seen;
+    for (const auto& c : sents) {
+        std::string j;
+        for (const auto& w : c.words) j += w;
+        seen.insert(std::move(j));
+    }
+    constexpr int kMaxAltInputs = 8;
+    int added = 0;
+    size_t pos = 0;
+    for (size_t ui = 0; ui < units.size(); ++ui) {
+        if (added >= kMaxAltInputs) break;
+        const auto& u = units[ui];
+        const size_t upos = pos;
+        pos += u.size();
+        if (!SyllableIndex::IsSyllable(u, 0, u.size())) continue;
+        for (size_t k = 1; k < u.size(); ++k) {
+            if (!SyllableIndex::IsSyllable(u, 0, k) ||
+                !SyllableIndex::IsSyllable(u, k, u.size() - k)) continue;
+            const std::string alt = in.substr(0, upos + k) + "'" + in.substr(upos + k);
+            std::vector<DecodedSentence> paths;
+            if (DecodeSentence(eng, alt, 4, &paths)) {
+                for (auto& c : paths) {
+                    /* 只留「拆点处恰好形成一个 2 字词」的候选：DecodeSentence
+                       一条边覆盖 k 个音节 = 词字数 k，故从前往后累加词字数即
+                       是该词的起始音节下标。要求第 ui 个音节起是一个 2 字词
+                       （如 xian 拆点上的「西安」），滤掉两音节各拆单字的软
+                       切分碎片（「我/要/起/哦」「我/要/先/在」）。 */
+                    int syl = 0;
+                    bool merged_word = false;
+                    for (const auto& w : c.words) {
+                        if (syl == (int)ui && Utf8CharCount(w) == 2) {
+                            merged_word = true;
+                            break;
+                        }
+                        syl += Utf8CharCount(w);
+                    }
+                    if (!merged_word) continue;
+                    std::string j;
+                    for (const auto& w : c.words) j += w;
+                    if (seen.insert(std::move(j)).second) {
+                        sents.push_back(std::move(c));
+                    }
+                }
+            }
+            ++added;
+            break;   /* 每个单位只取第一个可拆点 */
+        }
+    }
+}
+
 IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                               int max_results, ImeCandidate* out) {
     if (!eng || !input || !out || max_results <= 0) return 0;
@@ -1569,11 +1636,27 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
         if (n > 16) n = 16;
         return n;
     }();
+    /* 备选切分实验开关：默认关。开时在默认整句候选之外补入「把合法整音节
+       拆成两音节」的读法（如 woyaoxian → 我/要/西安），一并交给 3.9 模型重排。 */
+    static const bool kAltSplit = []() {
+        const char* v = std::getenv("DAPENG_ALT_SPLIT");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+
     std::vector<DecodedSentence> sents;
     bool sent_credible = false;
     if (letters) {
         std::vector<DecodedSentence> paths;
         if (DecodeSentence(eng, in, max_results + 4, &paths)) {
+            if (kAltSplit) AltSplitSentences(eng, in, paths);
+            /* 备选切分并入后按原整句分降序重排（模型重排前保持 PMI 序，
+               让近分翻盘/纠错/低分门槛看到的是有序候选）。 */
+            if (kAltSplit && paths.size() > 1) {
+                std::stable_sort(paths.begin(), paths.end(),
+                                 [](const DecodedSentence& a, const DecodedSentence& b) {
+                                     return a.score > b.score;
+                                 });
+            }
             for (const auto& c : paths) {
                 std::string joined;
                 for (const auto& w : c.words) joined += w;
