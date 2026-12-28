@@ -38,6 +38,12 @@ targets:
       - path: Shared
       - path: ../../core/src
         name: core
+        # ime_rerank.cpp 需要 onnxruntime 头/库；iOS 尚未接入（无 ort
+        # xcframework），收进来会编译失败，先排除。接入后：删掉本 excludes、
+        # 给 GCC_PREPROCESSOR_DEFINITIONS 加 DAPENGIME_HAVE_RERANK=1、
+        # 链接 ort xcframework，整句重排即恢复（与 Linux/安卓同款弱隔离）。
+        excludes:
+          - "ime_rerank.cpp"
       - path: Resources/Data
         type: folder
         buildPhase: resources

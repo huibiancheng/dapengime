@@ -92,10 +92,15 @@ bash packaging/linux/rpm/build-rpm.sh        # 自动读 VERSION 注入 spec
 
 - **C++17**，core 平台无关；移动端行为差异用编译宏——`DAPENGIME_MOBILE`
   由 Android CMake 与 iOS `project.yml` 定义（控制整句 DP beam 收半档，见 `core/src/ime_sentence.cpp`）。
+- **端侧神经重排（`DAPENGIME_HAVE_RERANK`）平台状态**：Linux/deb（build.sh 自动检测 ort）✅、
+  Android（CMake 检测 ort，`tools/fetch_onnxruntime.sh`）✅、Windows（`build_ts.bat` 条件编译，
+  `tools/fetch_onnxruntime_windows.bat` 拉依赖，缺 ort 自动降级）✅、iOS（`project.yml` 排除
+  `ime_rerank.cpp`，待接 ort xcframework 后恢复）。模型目录 `<词库目录>/reranker`，缺失静默关闭。
 - **改头文件必须全量重编**：给类加成员会改变对象布局，只重编部分 .o 会 ODR 违规 → SIGFPE 崩溃（踩过坑）。
   `test/run_tests.sh` 每次都全量重编，别学增量编译偷懒。
 - **性能调参用环境变量旋钮**：`DAPENG_SENT_TOPW/STATES/PERWORD/MARGIN`、`DAPENG_RERANK_CONF`、
-  `DAPENG_PRO_FRESH_MS` 等；生产默认值写成常量，env 仅用于实验 / 评测覆盖。
+  `DAPENG_PRO_FRESH_MS`、`DAPENG_MIX_JUNK_MARGIN`（混输模型负向过滤分差阈值，默认 0.45）等；
+  生产默认值写成常量，env 仅用于实验 / 评测覆盖。
 - **专业词库**：`ProDicts`（`core/src/ime_pro.*`）。热路径走 `ensure_fresh_throttled()`——
   `enabled.txt`（用户勾选）每次廉价检查、即时生效；pro 文件目录扫描（贵）按 150ms 窗口节流。
 
