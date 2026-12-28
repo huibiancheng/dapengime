@@ -199,7 +199,7 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         LoadBigram(SeedBigramPathOf(cand_path), eng->seed_bi);
     }
     /* 词级搭配表：构建期从开源语料统计，老安装包里没有就静默降级 */
-    eng->word_bin.open(WordBigramPathOf(cand_path).c_str());
+    eng->word_bin.open(WordBigramPathOf(cand_path).c_str(), kWordBiMagic, true);
     /* 三元搭配表：只给整句 n-best 重排用，缺失时重排退化成只用 bigram */
     eng->word_tri.open(WordTrigramPathOf(cand_path).c_str(), kWordTriMagic);
     /* 词频 unigram：整句解码优先用新语料词频，缺失时退回词典权重 */

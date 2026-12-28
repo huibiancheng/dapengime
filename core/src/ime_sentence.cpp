@@ -222,11 +222,13 @@ struct PairContext {
 PairContext PairContextOf(ImeEngine* eng, const std::string& prev,
                           const std::string& cur) {
     PairContext pc{0.0f, 0.0f};
-    auto it = eng->bigram.find(prev + '\x01' + cur);
-    if (it != eng->bigram.end()) {
-        pc.score = kSentBiScale * std::log10(1.0f + it->second);
-        pc.cap = pc.score;              /* 用户 bigram 不封顶 */
-        return pc;
+    if (!eng->bigram.empty()) {
+        auto it = eng->bigram.find(prev + '\x01' + cur);
+        if (it != eng->bigram.end()) {
+            pc.score = kSentBiScale * std::log10(1.0f + it->second);
+            pc.cap = pc.score;              /* 用户 bigram 不封顶 */
+            return pc;
+        }
     }
     /* 词级搭配表只收 PMI 为正的词对，命中即加分；表里没有 = 没有证据，
        不加不减，继续看单字种子。 */
@@ -545,7 +547,326 @@ float DictLogFreq(ImeEngine* eng, const std::string& key, const std::string& wor
 /* 组句核心：纯小写拼音串 → 最多 max_paths 条候选句（按分数降序、已去重）。
    整串必须能被完整解码；解不全（还在打字/打错）返回 false，交给 phrase。
    抽成独立函数是为了让 ime_learn 在整句上屏时能按同一套切分逐词记 bigram，
-   否则学到的只有"整句"这一个单位，上下文永远学不出来。 */
+   否则学到的只有"整句"这一个单位，上下文永远学不出来。
+
+   句尾纠错探针（一批只换最后一个音节的变体）也复用同一套 DP 与收尾逻辑：
+   SentDP 先跑固定前缀 [0,S-1) 的转移，再对每个变体只补进入 S 的几条边，
+   结果与逐条调用 DecodeSentenceProbe 等价，但省掉十余倍的整串重复 DP。 */
+struct SentBeamParams {
+    int   top_w;
+    int   states;
+    int   per_word;
+    float alt_margin;
+};
+
+static SentBeamParams GetSentBeamParams() {
+    SentBeamParams p;
+    p.top_w = SentEnvInt("DAPENG_SENT_TOPW", kSentTopW);
+    p.states = SentEnvInt("DAPENG_SENT_STATES", kSentStates);
+    p.per_word = SentEnvInt("DAPENG_SENT_PERWORD", kSentPerWord);
+    p.alt_margin = SentEnvFloat("DAPENG_SENT_MARGIN", kSentAltMargin);
+    /* 防止环境变量填错把引擎拖死/越界：上限与 buf[64]、K-best 规模对齐。 */
+    if (p.top_w < 1) p.top_w = 1;
+    if (p.top_w > 64) p.top_w = 64;
+    if (p.states < 1) p.states = 1;
+    if (p.states > 1000) p.states = 1000;
+    if (p.per_word < 1) p.per_word = 1;
+    if (p.per_word > 64) p.per_word = 64;
+    if (!(p.alt_margin >= 0.0f)) p.alt_margin = 0.0f;
+    if (p.alt_margin > 20.0f) p.alt_margin = 20.0f;
+    return p;
+}
+
+/* 辅助探针档：句尾纠错（最多 12 个变体）和 typo 纠错深搜（最多 32/64 个
+   变体）只需要 top-1/top-2 的兜底候选，且结果永远排在主整句之后；这些
+   调用会成批重复解码，用 P4 放宽档（48/64/6）会把耗时放大十余倍。探针
+   档退回旧的 24/20/3/1.80，主整句统一查询仍走 GetSentBeamParams() 的 P4
+   放宽档，不牺牲展示排序质量。 */
+const int   kProbeTopW     = 24;
+const int   kProbeStates   = 20;
+const int   kProbePerWord  = 3;
+const float kProbeAltMargin = 1.80f;
+
+static SentBeamParams GetProbeBeamParams() {
+    SentBeamParams p;
+    p.top_w = kProbeTopW;
+    p.states = kProbeStates;
+    p.per_word = kProbePerWord;
+    p.alt_margin = kProbeAltMargin;
+    return p;
+}
+
+/* 一个音节格能否拆成两个合法音节（xian→xi|an、qie→qi|e），用于把精确
+   查询结果里的 2 字词挂进 k==1 的边（备选切分）。 */
+static bool CalcAltUnit(const std::string& s, int i, int len) {
+    if (!SyllableIndex::IsSyllable(s, (size_t)i, (size_t)len)) return false;
+    for (int p = 1; p < len; ++p) {
+        if (SyllableIndex::IsSyllable(s, (size_t)i, (size_t)p) &&
+            SyllableIndex::IsSyllable(s, (size_t)(i + p), (size_t)(len - p))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct SentDP {
+    ImeEngine* eng = nullptr;
+    std::vector<int> grid;
+    int S = 0;
+    SentBeamParams p{};
+    std::vector<std::string> pool_word;
+    std::vector<float> pool_dict;
+    std::vector<std::vector<SentState>> dp;
+    /* ContextBonus(前驱词, 当前词) 按 (前驱词id, 当前词id) 记忆化：
+       PairContextOf 要做字符串拼接 + 哈希查找，是热点；同一对词在整轮
+       DP 里大量重复（同词多前驱、同前驱多词位），结果只取决于两个词。 */
+    std::unordered_map<uint64_t, float> ctx_cache;
+    std::vector<std::pair<float, int>> tops;
+
+    void Init(ImeEngine* e, std::vector<int> g, const SentBeamParams& prm) {
+        eng = e;
+        grid = std::move(g);
+        S = (int)grid.size() - 1;
+        p = prm;
+        dp.resize((size_t)S + 1);
+        dp[0].push_back(SentState{0.0f, -1, -1, -1});
+        pool_word.reserve(256);
+        pool_dict.reserve(256);
+        ctx_cache.reserve(1024);
+        tops.reserve((size_t)p.states + 8);
+    }
+
+    float CtxCached(int prev_wid, int cur_wid) {
+        const uint64_t key = ((uint64_t)(uint32_t)prev_wid << 32) | (uint32_t)cur_wid;
+        auto it = ctx_cache.find(key);
+        if (it != ctx_cache.end()) return it->second;
+        const float v = ContextBonus(eng, pool_word[prev_wid], pool_word[cur_wid]);
+        ctx_cache.emplace(key, v);
+        return v;
+    }
+
+    /* 保留该位置前 p.states 条状态。原实现每推入一个词就 partial_sort
+       一次；DP 放宽后同一位置会被几十条边反复推入，排序成了热点。改成
+       消费该位置前再裁一次，保留的状态集合不变。 */
+    void Trim(int pos) {
+        auto& vec = dp[(size_t)pos];
+        if ((int)vec.size() <= p.states) return;
+        std::partial_sort(vec.begin(), vec.begin() + p.states, vec.end(),
+                          [](const SentState& a, const SentState& b) {
+                              return a.score > b.score;
+                          });
+        vec.resize((size_t)p.states);
+    }
+
+    /* 处理一条边 (g, g+k)：查 key 下的精确候选，按词频/单字罚/上下文
+       搭配给每个词打分，并把前 p.per_word 条前驱推入 dp[g+k]。 */
+    void ProcessEdge(int g, int k, const std::string& key, bool alt_edge) {
+        const int chars = k;
+        ImeCandidate buf[64];
+        const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
+        if (n <= 0) return;
+
+        int added = 0;
+        int alt_added = 0;
+        const int i = grid[(size_t)g];
+        const int j = grid[(size_t)(g + k)];
+        for (int t = 0; t < n; ++t) {
+            const int wchars = Utf8CharCount(buf[t].word);
+            bool alt_word = false;
+            if (wchars != chars) {
+                /* 仅备选切分边（k==1 的可拆整音节）收键下的精确 2 字词 */
+                int cjk = 0;
+                if (!(alt_edge && wchars == 2 &&
+                      CjkCharCount(buf[t].word, &cjk) && cjk == 2)) continue;
+                alt_word = true;
+            }
+            if (alt_word) {
+                if (alt_added >= p.top_w) continue;
+            } else if (added >= p.top_w) {
+                continue;
+            }
+            const int wlen = alt_word ? 2 : chars;   /* 实际词字数 */
+
+            float w = buf[t].weight;
+            /* 字典词的权重是 10000 + log10(词频)*100（所以普遍 >10000）；
+               用户词额外带 +100000 的置顶常数。判"学过"必须用 50000 这条线，
+               用 10000 会把整本字典都当成用户词。 */
+            const bool learned = w > 50000.0f;
+            float wl;
+            if (learned) {
+                /* 用户词的 100000+ 是排序常数，不是词频，当词频用会变成 900 分，
+                   "今天帮你做点什么"会输给"今天帮你做的按什么"（的/按 都被学过）。
+                   所以回词典取原始词频，取不到（纯自造词）才给中性值。 */
+                float dw = DictLogFreq(eng, key, buf[t].word);
+                if (dw < 0) dw = (wlen >= 2) ? 4.30f : 4.00f;
+                else dw += 0.20f;      /* 学过 = 用户常用，给一点点加成 */
+                wl = dw;
+            } else {
+                if (w > 10000.0f) w -= 10000.0f;   /* 去掉精确命中的置顶常数 */
+                wl = w / 100.0f;                   /* log10(freq) */
+            }
+            /* 记下"纯词典"词频（还没混 unigram），给上层翻盘守卫用。 */
+            const float dict_wl = wl;
+            /* 语料 unigram 与词典词频量纲不同，取 20% 语料 + 80% 词典的折中。 */
+            float uni_freq = -1.0f;
+            if (eng->word_uni.lookup_word(buf[t].word, &uni_freq)) {
+                wl = 0.80f * wl + 0.20f * uni_freq;
+            }
+            if (wl > 6.00f) wl = 6.00f;           /* 字典最高频词约 5.5，再高是异常值 */
+            float uni = wl - kSentSegCost + kSentLenBonus * (wlen - 1);
+            if (wlen == 1) {
+                uni -= kSentSinglePen;
+                if (IsCliticChar(buf[t].word)) uni -= kSentCliticPen;
+            } else {
+                /* 可信词频门槛按字数分档：词越长，词频天然越低。 */
+                float gate = wlen == 2 ? kSentLowFreq
+                           : (wlen == 3 ? kSentLowFreq - 0.5f
+                                        : kSentLowFreq - 0.9f);
+                if (wl < gate) uni -= (gate - wl) * kSentLowPen;
+            }
+
+            pool_word.push_back(buf[t].word);
+            pool_dict.push_back(dict_wl);
+            const int wid = (int)pool_word.size() - 1;
+            if (g_sent_debug) {
+                std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
+                             i, j, buf[t].word, (double)w, wlen, (double)uni);
+            }
+
+            /* 前驱取前 p.per_word 条，而不是只取最优的那一条。
+               只留最优前驱，K-best 就只能"换最后一个词"：zheshiwodezeren
+               的「这是我的责任」和「这时我的责任」结尾都是「责任」，
+               选最优前驱后只留下「这时」，另一条被无声删掉。 */
+            tops.clear();
+            const auto& src = dp[(size_t)g];
+            for (int ps = 0; ps < (int)src.size(); ++ps) {
+                float sc = src[ps].score + uni;
+                if (src[ps].word_id >= 0) {
+                    sc += CtxCached(src[ps].word_id, wid);
+                }
+                tops.push_back(std::make_pair(sc, ps));
+            }
+            const size_t take = std::min(tops.size(), (size_t)p.per_word);
+            std::partial_sort(tops.begin(), tops.begin() + take, tops.end(),
+                              [](const std::pair<float, int>& a,
+                                 const std::pair<float, int>& b) {
+                                  return a.first > b.first;
+                              });
+
+            std::vector<SentState>& vec = dp[(size_t)(g + k)];
+            for (size_t u = 0; u < take; ++u) {
+                vec.push_back(SentState{tops[u].first, wid, g, tops[u].second});
+            }
+            if (alt_word) ++alt_added; else ++added;
+        }
+    }
+
+    /* 从 dp[S] 回溯去重、上下文重排、按 margin 截断，输出前 max_paths 条。 */
+    bool Extract(int max_paths, std::vector<DecodedSentence>* out) {
+        if (dp[(size_t)S].empty()) return false;
+
+        /* 同一个句子可能有多种切分（做点什么 = 整词，也可以 做|点|什么），
+           文本相同就该只留一条，而且要留**分数最高**的那条。 */
+        std::unordered_map<std::string, size_t> seen;
+        std::vector<DecodedSentence> cands;
+        for (int e = 0; e < (int)dp[(size_t)S].size(); ++e) {
+            std::vector<int> path;
+            int pos = S, idx = e;
+            while (pos > 0 && idx >= 0) {
+                const SentState& st = dp[(size_t)pos][(size_t)idx];
+                if (st.word_id < 0) break;
+                path.push_back(st.word_id);
+                pos = st.from;
+                idx = st.prev_state;
+                if ((int)path.size() > 64) break;
+            }
+            if (pos != 0) continue;
+            std::reverse(path.begin(), path.end());
+            if (path.size() < 2) continue;   /* 单词句：phrase 已经排第一，不重复 */
+
+            DecodedSentence d;
+            d.score = dp[(size_t)S][(size_t)e].score;
+            /* 句末语气词加分：只影响最终排序，不参与 Viterbi，
+               否则会把前面所有路径的分数基准都带偏 */
+            if (!path.empty()) {
+                const std::string& last = pool_word[(size_t)path.back()];
+                if (Utf8CharCount(last) == 1 && IsTailParticle(last)) {
+                    d.score += kSentTailBonus;
+                }
+            }
+            std::string joined;
+            for (int wid : path) {
+                d.words.push_back(pool_word[(size_t)wid]);
+                d.dict += pool_dict[(size_t)wid];
+                joined += pool_word[(size_t)wid];
+            }
+            auto it = seen.find(joined);
+            if (it != seen.end()) {
+                if (d.score > cands[it->second].score) cands[it->second] = d;
+                continue;
+            }
+            if (g_sent_debug) {
+                std::fprintf(stderr, "  path score=%.2f :", (double)d.score);
+                for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
+                std::fprintf(stderr, "\n");
+            }
+            seen.emplace(joined, cands.size());
+            cands.push_back(d);
+        }
+        if (cands.empty()) return false;
+
+        /* n-best 重排：Viterbi 已经用带封顶的二元搭配挑过路径，这里对最终
+           几条完整句子再复核一遍（未封顶搭配 + 三元搭配）。 */
+        for (auto& d : cands) {
+            const float ctx = SentenceContextScore(eng, d.words);
+            if (g_sent_debug && ctx > 0.0f) {
+                std::fprintf(stderr, "  rerank +%.2f -> %.2f :", (double)ctx,
+                             (double)(d.score + ctx));
+                for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
+                std::fprintf(stderr, "\n");
+            }
+            d.score += ctx;
+        }
+
+        std::sort(cands.begin(), cands.end(),
+                  [](const DecodedSentence& a, const DecodedSentence& b) {
+                      return a.score > b.score;
+                  });
+        /* 丢掉明显更差的断句：留着只会让候选窗里塞满病句，用户还得一条条看 */
+        if (!cands.empty()) {
+            size_t keep = 1;
+            while (keep < cands.size() &&
+                   cands[0].score - cands[keep].score <= p.alt_margin) {
+                ++keep;
+            }
+            cands.resize(keep);
+        }
+        if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize((size_t)max_paths);
+        out->swap(cands);
+        return true;
+    }
+};
+
+/* 跑整串 DP：g=0..S-1，所有边 g+k<=S。 */
+static void RunFullDP(SentDP* d, const std::string& s,
+                      const std::vector<char>& alt_unit) {
+    for (int g = 0; g < d->S; ++g) {
+        d->Trim(g);
+        if (d->dp[(size_t)g].empty()) continue;
+        const int i = d->grid[(size_t)g];
+        /* 从第 g 个音节往后取 k 个音节做一条边，词的字数必须等于 k
+           （备选切分的 2 字词例外：1 个音节格挂 2 字词，见 ProcessEdge） */
+        for (int k = 1; g + k <= d->S && k <= kSentMaxChars; ++k) {
+            const int j = d->grid[(size_t)(g + k)];
+            if (j - i > kSentSpanMax) break;
+            const bool alt_edge = k == 1 && alt_unit[(size_t)g] != 0;
+            const std::string key = s.substr((size_t)i, (size_t)(j - i));
+            d->ProcessEdge(g, k, key, alt_edge);
+        }
+    }
+    d->Trim(d->S);
+}
+
 bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     std::vector<DecodedSentence>* out) {
     /* 先切音节网格：' 是用户写的硬边界，其余按最长匹配。
@@ -562,46 +883,9 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
     if (L < 4 || L > 64) return false;
     const int S = (int)grid.size() - 1;  /* 音节数 */
     if (S <= 0) return false;
-    int kTopW = SentEnvInt("DAPENG_SENT_TOPW", kSentTopW);
-    int kStates = SentEnvInt("DAPENG_SENT_STATES", kSentStates);
-    int kPerWord = SentEnvInt("DAPENG_SENT_PERWORD", kSentPerWord);
-    float kAltMargin = SentEnvFloat("DAPENG_SENT_MARGIN", kSentAltMargin);
-    /* 防止环境变量填错把引擎拖死/越界：上限与 buf[64]、K-best 规模对齐。 */
-    if (kTopW < 1) kTopW = 1;
-    if (kTopW > 64) kTopW = 64;
-    if (kStates < 1) kStates = 1;
-    if (kStates > 1000) kStates = 1000;
-    if (kPerWord < 1) kPerWord = 1;
-    if (kPerWord > 64) kPerWord = 64;
-    if (!(kAltMargin >= 0.0f)) kAltMargin = 0.0f;
-    if (kAltMargin > 20.0f) kAltMargin = 20.0f;
 
-    std::vector<std::string> pool_word;
-    /* 与 pool_word 平行的词典词频池（log10 尺度、未混 unigram）：
-       上层搭配翻盘规则要用它判断两条句子的词频是否悬殊 */
-    std::vector<float> pool_dict;
-    std::vector<std::vector<SentState>> dp(S + 1);
-    dp[0].push_back(SentState{0.0f, -1, -1, -1});
-
-    /* P4 放宽后 DP 转移量翻了几倍，profiling 显示两处纯浪费：
-       1) ContextBonus(前驱词, 当前词) 对每个 (状态,词) 对都重算，但同一对
-          词在整轮 DP 里大量重复（同词多前驱、同前驱多词位）。PairContextOf
-          要做字符串拼接 + 哈希查找，是热点。这里按 (前驱词id, 当前词id)
-          记忆化——两者都是 pool_word 的下标，一轮内稳定不变，结果逐位相同。
-       2) tops 缓冲原来在每个 (边,词) 里重新分配 vector，一轮几千次 malloc。
-          提到循环外复用，只 clear 不释放。 */
-    std::unordered_map<uint64_t, float> ctx_cache;
-    ctx_cache.reserve(1024);
-    std::vector<std::pair<float, int>> tops;
-    tops.reserve((size_t)kStates + 8);
-    auto CtxCached = [&](int prev_wid, int cur_wid) -> float {
-        const uint64_t key = ((uint64_t)(uint32_t)prev_wid << 32) | (uint32_t)cur_wid;
-        auto it = ctx_cache.find(key);
-        if (it != ctx_cache.end()) return it->second;
-        const float v = ContextBonus(eng, pool_word[prev_wid], pool_word[cur_wid]);
-        ctx_cache.emplace(key, v);
-        return v;
-    };
+    SentDP d;
+    d.Init(eng, grid, GetSentBeamParams());
 
     /* xian/xi'an 备选切分：合法整音节 u 若可拆成两个合法音节 u1+u2
        （xian→xi|an、qie→qi|e…），且词典在键 u 下有精确 2 字词（西安/西岸、
@@ -609,238 +893,135 @@ bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
        按 2 字词计长度分。以前在外层「插 ' 重跑整轮 DecodeSentence」每个可拆
        音节都要重跑一遍整句 DP，延迟线性翻倍；这里零额外查询：k==1 那条边的
        精确查询结果里本来就混着这些 2 字词，只是过去被「词字数必须等于音节数」
-       过滤掉了。
-       用户手打的 ' 仍按原样尊重：SplitUnits 已把 ' 当硬边界切音节格，
-       xi'an 的音节格是 xi|an 两个各 1 音节，不会跨 ' 合并也不会误触发拆点。 */
-    std::vector<char> alt_unit((size_t)S, 0);   /* 每个音节格是否可拆成两个合法音节 */
+       过滤掉了。用户手打的 ' 仍按原样尊重：SplitUnits 已把 ' 当硬边界切音节格。 */
+    std::vector<char> alt_unit((size_t)S, 0);
     for (int g = 0; g < S; ++g) {
-        const int i = grid[g];
-        const int len = grid[g + 1] - i;
-        if (!SyllableIndex::IsSyllable(s, (size_t)i, (size_t)len)) continue;
-        for (int p = 1; p < len; ++p) {
-            if (SyllableIndex::IsSyllable(s, (size_t)i, (size_t)p) &&
-                SyllableIndex::IsSyllable(s, (size_t)(i + p), (size_t)(len - p))) {
-                alt_unit[g] = 1;
-                break;
-            }
+        alt_unit[(size_t)g] = CalcAltUnit(s, d.grid[(size_t)g],
+                                         d.grid[(size_t)(g + 1)] -
+                                             d.grid[(size_t)g]);
+    }
+    RunFullDP(&d, s, alt_unit);
+    return d.Extract(max_paths, out);
+}
+
+/* 辅助探针档整句解码：与 DecodeSentence 同一套 DP/收尾，只把 beam 收到
+   探针档（见 GetProbeBeamParams 注释）。仅供句尾纠错/typo 纠错深搜这类
+   成批重复解码的兜底候选使用。 */
+bool DecodeSentenceProbe(ImeEngine* eng, const std::string& input, int max_paths,
+                         std::vector<DecodedSentence>* out) {
+    std::string s;
+    std::vector<int> grid;
+    if (!BuildSyllableGrid(input, &s, &grid)) return false;
+    const int L = (int)s.size();
+    if (L < 4 || L > 64) return false;
+    const int S = (int)grid.size() - 1;
+    if (S <= 0) return false;
+
+    SentDP d;
+    d.Init(eng, grid, GetProbeBeamParams());
+    std::vector<char> alt_unit((size_t)S, 0);
+    for (int g = 0; g < S; ++g) {
+        alt_unit[(size_t)g] = CalcAltUnit(s, d.grid[(size_t)g],
+                                         d.grid[(size_t)(g + 1)] -
+                                             d.grid[(size_t)g]);
+    }
+    RunFullDP(&d, s, alt_unit);
+    return d.Extract(max_paths, out);
+}
+
+/* 句尾纠错探针的批处理入口：prefix 是固定前缀（前 S-1 个音节拼成的串），
+   tails 是一组候选末音节。对每个 prefix+tails[i] 返回与
+   DecodeSentenceProbe(input, 1) 等价的 top-1 整句（解码失败为空）。 */
+void DecodeSentenceTailVariants(ImeEngine* eng, const std::string& prefix,
+                                const std::vector<std::string>& tails,
+                                std::vector<std::vector<DecodedSentence>>* out) {
+    out->assign(tails.size(), std::vector<DecodedSentence>());
+    if (tails.empty()) return;
+
+    std::string sp;
+    std::vector<int> pgrid;
+    std::vector<int> base_grid;
+    bool have_base = false;
+    auto shared_grid_of = [&](const std::string& tail, std::string* vs,
+                             std::vector<int>* vgrid) -> bool {
+        if (!BuildSyllableGrid(prefix + tail, vs, vgrid)) return false;
+        if (*vs != prefix + tail) return false;
+        const size_t Sp = sp.size();
+        if (vgrid->size() != pgrid.size() + 1) return false;
+        if (!std::equal(pgrid.begin(), pgrid.end(), vgrid->begin())) return false;
+        if ((size_t)(*vgrid)[pgrid.size()] != vs->size()) return false;
+        (void)Sp;
+        return true;
+    };
+    if (BuildSyllableGrid(prefix, &sp, &pgrid) && pgrid.size() >= 2) {
+        for (const auto& tail : tails) {
+            std::string vs;
+            std::vector<int> vgrid;
+            if (!shared_grid_of(tail, &vs, &vgrid)) continue;
+            if ((int)vs.size() < 4 || (int)vs.size() > 64) continue;
+            base_grid = vgrid;
+            have_base = true;
+            break;
         }
     }
+    if (!have_base) {
+        for (size_t t = 0; t < tails.size(); ++t) {
+            DecodeSentenceProbe(eng, prefix + tails[t], 1, &(*out)[t]);
+        }
+        return;
+    }
 
-    for (int g = 0; g < S; ++g) {
-        if (dp[g].empty()) continue;
-        const int i = grid[g];
-        /* 从第 g 个音节往后取 k 个音节做一条边，词的字数必须等于 k
-           （备选切分的 2 字词例外：1 个音节格挂 2 字词，见上） */
-        for (int k = 1; g + k <= S && k <= kSentMaxChars; ++k) {
-            const int j = grid[g + k];
+    const int Sp = (int)pgrid.size() - 1;   /* 前缀音节数 */
+    const int S = Sp + 1;                   /* 完整句音节数 */
+    SentDP d;
+    d.Init(eng, base_grid, GetProbeBeamParams());
+    std::vector<char> pref_alt((size_t)Sp, 0);
+    for (int g = 0; g < Sp; ++g) {
+        pref_alt[(size_t)g] = CalcAltUnit(sp, pgrid[(size_t)g],
+                                         pgrid[(size_t)(g + 1)] -
+                                             pgrid[(size_t)g]);
+    }
+    /* 固定前缀的 DP 只跑一次（与 RunFullDP 相同，但不跨进末音节） */
+    for (int g = 0; g < Sp; ++g) {
+        d.Trim(g);
+        if (d.dp[(size_t)g].empty()) continue;
+        const int i = d.grid[(size_t)g];
+        for (int k = 1; g + k <= Sp && k <= kSentMaxChars; ++k) {
+            const int j = d.grid[(size_t)(g + k)];
             if (j - i > kSentSpanMax) break;
-            const int chars = k;
-            const bool alt_edge = k == 1 && alt_unit[g];
-            const std::string key = s.substr((size_t)i, (size_t)(j - i));
-            ImeCandidate buf[64];
-            const int n = ime_query(eng, key.c_str(), IME_QUERY_EXACT, 0, 64, buf);
-            if (n <= 0) continue;
-
-            int added = 0;
-            int alt_added = 0;
-            for (int t = 0; t < n; ++t) {
-                const int wchars = Utf8CharCount(buf[t].word);
-                bool alt_word = false;
-                if (wchars != chars) {
-                    /* 仅备选切分边（k==1 的可拆整音节）收键下的精确 2 字词 */
-                    int cjk = 0;
-                    if (!(alt_edge && wchars == 2 &&
-                          CjkCharCount(buf[t].word, &cjk) && cjk == 2)) continue;
-                    alt_word = true;
-                }
-                if (alt_word) {
-                    if (alt_added >= kTopW) continue;
-                } else if (added >= kTopW) {
-                    continue;
-                }
-                const int wlen = alt_word ? 2 : chars;   /* 实际词字数 */
-
-                float w = buf[t].weight;
-                /* 字典词的权重是 10000 + log10(词频)*100（所以普遍 >10000）；
-                   用户词额外带 +100000 的置顶常数。判"学过"必须用 50000 这条线，
-                   用 10000 会把整本字典都当成用户词。 */
-                const bool learned = w > 50000.0f;
-                float wl;
-                if (learned) {
-                    /* 用户词的 100000+ 是排序常数，不是词频，当词频用会变成 900 分，
-                       "今天帮你做点什么"会输给"今天帮你做的按什么"（的/按 都被学过）。
-                       所以回词典取原始词频，取不到（纯自造词）才给中性值。 */
-                    float dw = DictLogFreq(eng, key, buf[t].word);
-                    if (dw < 0) dw = (wlen >= 2) ? 4.30f : 4.00f;
-                    else dw += 0.20f;      /* 学过 = 用户常用，给一点点加成 */
-                    wl = dw;
-                } else {
-                    if (w > 10000.0f) w -= 10000.0f;   /* 去掉精确命中的置顶常数 */
-                    wl = w / 100.0f;                   /* log10(freq) */
-                }
-                /* 记下"纯词典"词频（还没混 unigram），给上层翻盘守卫用。
-                   哈/虾之争里两者都是 ha 键的合法精确读法，拼上句后总分只差
-                   0.003，上层搭配紧密度会翻盘；翻盘只该发生在词频接近的
-                   读法之间（打/大），哈(3.79) vs 虾(2.70) 这种 12 倍差距必须
-                   由词典说了算。 */
-                const float dict_wl = wl;
-                /* 4.83 亿字语料重统的 unigram 与词典词频量纲不同：语料单字
-                   普遍比词典高约 1 个 log10（分词时单字作为构词成分重复计），
-                   多字词大体同量级；直接替换会打乱按词典标定的单字惩罚、
-                   词频门槛与句尾纠错。取 20% 语料 + 80% 词典的折中，既引入
-                   新语料信号，又保住既有 415 条回归的排序结论。 */
-                float uni_freq = -1.0f;
-                if (eng->word_uni.lookup_word(buf[t].word, &uni_freq)) {
-                    wl = 0.80f * wl + 0.20f * uni_freq;
-                }
-                if (wl > 6.00f) wl = 6.00f;           /* 字典最高频词约 5.5，再高是异常值 */
-                float uni = wl - kSentSegCost + kSentLenBonus * (wlen - 1);
-                if (wlen == 1) {
-                    uni -= kSentSinglePen;
-                    if (IsCliticChar(buf[t].word)) uni -= kSentCliticPen;
-                } else {
-                    /* 可信词频门槛按字数分档：词越长，词频天然越低，
-                       用同一个门槛会把"这件事/岂有此理"这类正常长词全毙掉。
-                       低于门槛的按差距线性降权——"吉安"(3.5) 这类地名、
-                       "青帮"这类低频词段成本占的便宜就被收回来了。 */
-                    float gate = wlen == 2 ? kSentLowFreq
-                               : (wlen == 3 ? kSentLowFreq - 0.5f
-                                            : kSentLowFreq - 0.9f);
-                    if (wl < gate) uni -= (gate - wl) * kSentLowPen;
-                }
-
-                pool_word.push_back(buf[t].word);
-                pool_dict.push_back(dict_wl);
-                const int wid = (int)pool_word.size() - 1;
-                if (g_sent_debug) {
-                    std::fprintf(stderr, "  edge [%d,%d) %-10s w=%.2f chars=%d uni=%.2f\n",
-                                 i, j, buf[t].word, (double)w, wlen, (double)uni);
-                }
-
-                /* 前驱取前 kSentPerWord 条，而不是只取最优的那一条。
-                   只留最优前驱，K-best 就只能"换最后一个词"：zheshiwodezeren
-                   的「这是我的责任」和「这时我的责任」结尾都是「责任」，
-                   选最优前驱后只留下「这时」，另一条被无声删掉。 */
-                tops.clear();
-                for (int ps = 0; ps < (int)dp[g].size(); ++ps) {
-                    float sc = dp[g][ps].score + uni;
-                    if (dp[g][ps].word_id >= 0) {
-                        sc += CtxCached(dp[g][ps].word_id, wid);
-                    }
-                    tops.push_back(std::make_pair(sc, ps));
-                }
-                const size_t take = std::min(tops.size(), (size_t)kPerWord);
-                std::partial_sort(tops.begin(), tops.begin() + take, tops.end(),
-                                  [](const std::pair<float, int>& a,
-                                     const std::pair<float, int>& b) {
-                                      return a.first > b.first;
-                                  });
-
-                std::vector<SentState>& vec = dp[g + k];
-                /* wid 是上面刚 push 进 pool_word 的新下标，dp[g+k] 里不可能
-                   已有同 wid 的状态；而 take ≤ kPerWord 已经保证了"每个词最多
-                   留 kPerWord 条前驱"。原来这里还有一遍 O(vec.size()) 的同词
-                   扫描去数 same/worst，恒为 same=0、走不进替换分支，纯浪费——
-                   直接推入 take 条即可，语义不变。 */
-                for (size_t u = 0; u < take; ++u) {
-                    vec.push_back(SentState{tops[u].first, wid, g, tops[u].second});
-                }
-                if ((int)vec.size() > kStates) {
-                    std::partial_sort(vec.begin(), vec.begin() + kStates, vec.end(),
-                                      [](const SentState& a, const SentState& b) {
-                                          return a.score > b.score;
-                                      });
-                    vec.resize(kStates);
-                }
-                if (alt_word) ++alt_added; else ++added;
-            }
+            const bool alt_edge = k == 1 && pref_alt[(size_t)g] != 0;
+            const std::string key = sp.substr((size_t)i, (size_t)(j - i));
+            d.ProcessEdge(g, k, key, alt_edge);
         }
     }
+    d.Trim(Sp);
 
-    if (dp[S].empty()) return false;
-
-    /* 同一个句子可能有多种切分（做点什么 = 整词，也可以 做|点|什么），
-       文本相同就该只留一条，而且要留**分数最高**的那条。
-       原来按"先到先留"去重，先遍历到的往往是分数更低的那一种，
-       于是「今天帮你坐垫什么」赢了「今天帮你做点什么」。 */
-    std::unordered_map<std::string, size_t> seen;
-    std::vector<DecodedSentence> cands;
-    for (int e = 0; e < (int)dp[S].size(); ++e) {
-        std::vector<int> path;
-        int pos = S, idx = e;
-        while (pos > 0 && idx >= 0) {
-            const SentState& st = dp[pos][idx];
-            if (st.word_id < 0) break;
-            path.push_back(st.word_id);
-            pos = st.from;
-            idx = st.prev_state;
-            if ((int)path.size() > 64) break;
-        }
-        if (pos != 0) continue;
-        std::reverse(path.begin(), path.end());
-        if (path.size() < 2) continue;   /* 单词句：phrase 已经排第一，不重复 */
-
-        DecodedSentence d;
-        d.score = dp[S][e].score;
-        /* 句末语气词加分：只影响最终排序，不参与 Viterbi，
-           否则会把前面所有路径的分数基准都带偏 */
-        if (!path.empty()) {
-            const std::string& last = pool_word[path.back()];
-            if (Utf8CharCount(last) == 1 && IsTailParticle(last)) {
-                d.score += kSentTailBonus;
-            }
-        }
-        std::string joined;
-        for (int wid : path) {
-            d.words.push_back(pool_word[wid]);
-            d.dict += pool_dict[wid];
-            joined += pool_word[wid];
-        }
-        auto it = seen.find(joined);
-        if (it != seen.end()) {
-            if (d.score > cands[it->second].score) cands[it->second] = d;
+    for (size_t t = 0; t < tails.size(); ++t) {
+        std::string vs;
+        std::vector<int> vgrid;
+        if (!shared_grid_of(tails[t], &vs, &vgrid) ||
+            vgrid != base_grid || (int)vs.size() < 4 || (int)vs.size() > 64) {
+            DecodeSentenceProbe(eng, prefix + tails[t], 1, &(*out)[t]);
             continue;
         }
-        if (g_sent_debug) {
-            std::fprintf(stderr, "  path score=%.2f :", (double)d.score);
-            for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
-            std::fprintf(stderr, "\n");
+        d.dp[(size_t)S].clear();
+        const int j = d.grid[(size_t)S];
+        const int i_tail = d.grid[(size_t)Sp];
+        const bool last_alt = CalcAltUnit(vs, i_tail, j - i_tail);
+        /* 前缀状态 dp[0..Sp] 已定；每个变体只补所有进入 S 的边 (g,S) */
+        for (int g = 0; g <= Sp; ++g) {
+            const int k = S - g;
+            if (k > kSentMaxChars) continue;
+            if (j - d.grid[(size_t)g] > kSentSpanMax) continue;
+            if (d.dp[(size_t)g].empty()) continue;
+            const std::string key = vs.substr((size_t)d.grid[(size_t)g],
+                                              (size_t)(j - d.grid[(size_t)g]));
+            const bool alt_edge = k == 1 && last_alt;
+            d.ProcessEdge(g, k, key, alt_edge);
         }
-        seen.emplace(joined, cands.size());
-        cands.push_back(d);
+        d.Trim(S);
+        d.Extract(1, &(*out)[t]);
     }
-    if (cands.empty()) return false;
-
-    /* n-best 重排：Viterbi 已经用带封顶的二元搭配挑过路径，这里对最终
-       几条完整句子再复核一遍（未封顶搭配 + 三元搭配）。DP 的裁剪不变，
-       所以不存在"重排把好路径选丢了"的问题——只是换最终名次。 */
-    for (auto& d : cands) {
-        const float ctx = SentenceContextScore(eng, d.words);
-        if (g_sent_debug && ctx > 0.0f) {
-            std::fprintf(stderr, "  rerank +%.2f -> %.2f :", (double)ctx,
-                         (double)(d.score + ctx));
-            for (const auto& w : d.words) std::fprintf(stderr, " %s", w.c_str());
-            std::fprintf(stderr, "\n");
-        }
-        d.score += ctx;
-    }
-
-    std::sort(cands.begin(), cands.end(),
-              [](const DecodedSentence& a, const DecodedSentence& b) {
-                  return a.score > b.score;
-              });
-    /* 丢掉明显更差的断句：留着只会让候选窗里塞满病句，用户还得一条条看 */
-    if (!cands.empty()) {
-        size_t keep = 1;
-        while (keep < cands.size() &&
-               cands[0].score - cands[keep].score <= kAltMargin) {
-            ++keep;
-        }
-        cands.resize(keep);
-    }
-    if (max_paths > 0 && (int)cands.size() > max_paths) cands.resize(max_paths);
-    out->swap(cands);
-    return true;
 }
 
 /* ============ 声母整句：首字母词格 + beam 搜索 ============ */

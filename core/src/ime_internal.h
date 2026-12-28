@@ -459,7 +459,8 @@ public:
         return h;
     }
 
-    bool open(const char* path, uint32_t magic = kWordBiMagic) {
+    bool open(const char* path, uint32_t magic = kWordBiMagic,
+              bool with_bloom = false) {
         if (!map_.Open(path)) return false;
         base_ = map_.data();
         size_ = map_.size();
@@ -474,6 +475,14 @@ public:
         if (size_ < 12 + (size_t)n * esz) return false;
         version_ = ver;
         count_ = n;
+        /* 词级搭配是整句 DP 的热路径：每个 (前驱词,当前词) 都要查一次，
+           而绝大多数词对没有搭配（miss）。600k 条记录的二分查找每次约
+           20 次随机访存，直接拖慢整句解码。对 v2 表建一个 1MB 的 Bloom
+           位图，用条目里已有的 hash48 置位/探针；不命中直接返回 false，
+           命中再走原二分（结果逐位不变，只是省掉 ~98% 的无效二分）。 */
+        if (with_bloom && version_ == kWordBiVersion && count_ > 0) {
+            BuildBloom();
+        }
         return true;
     }
 
@@ -499,10 +508,42 @@ public:
     ~WordBigram() = default;
 
 private:
+    void BuildBloom() {
+        size_t bits = 1;
+        const size_t target = (size_t)count_ * 8;
+        while (bits < target) bits <<= 1;
+        if (bits < 1024) bits = 1024;
+        bloom_.assign(bits / 64, 0);
+        bloom_mask_ = (uint32_t)(bits - 1);
+        bloom_shift_ = 0;
+        for (size_t b = bits; b > 1; b >>= 1) ++bloom_shift_;
+        const char* base = (const char*)base_ + 12;
+        for (uint32_t i = 0; i < count_; ++i) {
+            uint64_t w = 0;
+            std::memcpy(&w, base + (size_t)i * kWordBiEntrySizeV2, 8);
+            SetBloom(w & kWordBiHashMask);
+        }
+    }
+
+    void SetBloom(uint64_t key) {
+        const uint32_t b1 = (uint32_t)(key & bloom_mask_);
+        const uint32_t b2 = (uint32_t)((key >> bloom_shift_) & bloom_mask_);
+        bloom_[b1 >> 6] |= (uint64_t)1 << (b1 & 63);
+        bloom_[b2 >> 6] |= (uint64_t)1 << (b2 & 63);
+    }
+
+    bool BloomMay(uint64_t key) const {
+        const uint32_t b1 = (uint32_t)(key & bloom_mask_);
+        const uint32_t b2 = (uint32_t)((key >> bloom_shift_) & bloom_mask_);
+        return ((bloom_[b1 >> 6] >> (b1 & 63)) & 1u) &&
+               ((bloom_[b2 >> 6] >> (b2 & 63)) & 1u);
+    }
+
     /* 二分查找 hash 对应的 score（记录按 hash 升序） */
     bool find(uint64_t h, float* out) const {
         if (version_ == kWordBiVersion) {
             const uint64_t key = h & kWordBiHashMask;
+            if (!bloom_.empty() && !BloomMay(key)) return false;
             const char* base = (const char*)base_ + 12;
             uint32_t lo = 0, hi = count_;
             while (lo < hi) {
@@ -545,6 +586,10 @@ private:
     ime::MappedFile map_;   /* 只读映射，析构自动解除 */
     uint32_t    count_ = 0;
     uint32_t    version_ = 0;
+    /* 可选 Bloom 位图：只给 word_bin 这种 DP 热路径开，其它实例为空。 */
+    std::vector<uint64_t> bloom_;
+    uint32_t    bloom_mask_ = 0;
+    uint32_t    bloom_shift_ = 0;
 };
 
 /* ------------------------------------------------------------------ */
@@ -751,6 +796,18 @@ bool WordFitsPinyinLearn(const std::string& py, const std::string& word);
 
 bool DecodeSentence(ImeEngine* eng, const std::string& input, int max_paths,
                     std::vector<DecodedSentence>* out);
+
+/* 辅助探针档（窄 beam）：句尾纠错、typo 纠错深搜等成批重复解码的兜底
+   候选使用；主整句解码仍走 DecodeSentence 的 P4 放宽档。 */
+bool DecodeSentenceProbe(ImeEngine* eng, const std::string& input, int max_paths,
+                         std::vector<DecodedSentence>* out);
+
+/* 句尾纠错探针：prefix 为固定前缀（前 S-1 个音节拼成的串），tails 为一组
+   候选末音节；对每个 prefix+tails[i] 返回与 DecodeSentenceProbe(..., 1) 等价的
+   top-1 整句（解码失败为空）。前缀 DP 只跑一次，各变体只补最后一步转移。 */
+void DecodeSentenceTailVariants(ImeEngine* eng, const std::string& prefix,
+                                const std::vector<std::string>& tails,
+                                std::vector<std::vector<DecodedSentence>>* out);
 
 bool DecodeInitials(ImeEngine* eng, const std::string& input, int max_paths,
                     std::vector<DecodedInitials>* out, bool whole_first = true);

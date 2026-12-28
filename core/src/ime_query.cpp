@@ -1788,21 +1788,30 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
                 std::string best_word;
                 float best_score = -1e9f;
                 int budget = 12;
+                /* 先把要试的末音节收齐，交给 DecodeSentenceTailVariants
+                   一次跑完：前缀音节相同，前缀 DP 只算一次。原来每个变体
+                   都重跑整串 DecodeSentence（最多 12 次），长句尾延迟的主因。 */
+                std::vector<std::string> tail_alts;
+                std::vector<int> tail_costs;
                 for (const auto& alt : alts) {
                     if (alt.second > 3) continue;   /* 只认相邻键的一键错 */
                     if (budget-- <= 0) break;
-                    std::string v;
-                    for (size_t i = 0; i < units.size(); ++i)
-                        v += (i + 1 == units.size() ? alt.first : units[i]);
-                    std::vector<DecodedSentence> paths;
-                    if (!DecodeSentence(eng, v, 1, &paths) || paths.empty()) {
-                        continue;
-                    }
+                    tail_alts.push_back(alt.first);
+                    tail_costs.push_back(alt.second);
+                }
+                std::string prefix;
+                for (size_t i = 0; i + 1 < units.size(); ++i) prefix += units[i];
+                std::vector<std::vector<DecodedSentence>> variants;
+                DecodeSentenceTailVariants(eng, prefix, tail_alts, &variants);
+                for (size_t vi = 0; vi < variants.size(); ++vi) {
+                    const auto& paths = variants[vi];
+                    if (paths.empty()) continue;
                     std::string joined;
                     for (const auto& w : paths[0].words) joined += w;
                     if (Utf8CharCount(joined) < 3) continue;
                     if (joined.size() >= sizeof(out[0].word)) continue;
-                    const float s = paths[0].score - 0.05f * (float)alt.second;
+                    const float s =
+                        paths[0].score - 0.05f * (float)tail_costs[vi];
                     if (s > best_score) { best_score = s; best_word = joined; }
                 }
                 /* 纠正后必须是一个"自然句子"（score 转正）才敢替换句尾。
@@ -2064,7 +2073,7 @@ static int QueryCorrect(ImeEngine* eng, const char* input,
                             v += (j == i ? alt.first : units[j]);
                         }
                         std::vector<DecodedSentence> paths;
-                        if (!DecodeSentence(eng, v, 2, &paths)) continue;
+                        if (!DecodeSentenceProbe(eng, v, 2, &paths)) continue;
                         for (const auto& p : paths) {
                             std::string joined;
                             for (const auto& w : p.words) joined += w;
@@ -2103,7 +2112,7 @@ static int QueryCorrect(ImeEngine* eng, const char* input,
                             v += ((int)j == bad ? w : units[j]);
                         }
                         std::vector<DecodedSentence> paths;
-                        if (!DecodeSentence(eng, v, 2, &paths)) continue;
+                        if (!DecodeSentenceProbe(eng, v, 2, &paths)) continue;
                         for (const auto& p : paths) {
                             std::string joined;
                             for (const auto& w2 : p.words) joined += w2;
