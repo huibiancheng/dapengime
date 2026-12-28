@@ -8,6 +8,7 @@
 //
 // 只是把分词与计数搬到 C++，用扁平哈希表代替 Python Counter，使 5 亿字规模
 // 能在几分钟内完成、内存可控。旧版 Python 脚本保留作为参考实现。
+// 分词得到的 token 序列写临时文件再流式读回，避免 11 亿 token（4.5 GB）常驻内存。
 //
 // 编译：
 //   mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.cpp
@@ -207,8 +208,50 @@ struct Builder {
     std::unordered_map<std::string, int, SvHash, SvEq> word_id;
     std::vector<std::string> words;
     std::vector<int64_t> counts;
-    std::vector<int32_t> seq;
     long long total_tokens = 0;
+
+    /* token 序列落磁盘再流式读回：19 亿字语料约 11 亿 token，全放内存要 4.5 GB，
+       和词对/三元组哈希表叠加会 OOM。写盘只多占 ~4.5 GB 磁盘、不增内存。 */
+    static constexpr size_t kSeqChunk = 1u << 20;
+    std::FILE* seq_fp = nullptr;
+    std::string seq_path;
+    std::vector<int32_t> seq_buf;
+
+    void seq_open() {
+        seq_path = args.out + ".seq.tmp";
+        seq_fp = std::fopen(seq_path.c_str(), "wb+");
+        if (!seq_fp) {
+            std::cerr << "无法创建临时序列文件: " << seq_path << "\n";
+            std::exit(1);
+        }
+        seq_buf.reserve(kSeqChunk);
+    }
+
+    void seq_flush() {
+        if (seq_buf.empty()) return;
+        if (std::fwrite(seq_buf.data(), sizeof(int32_t), seq_buf.size(), seq_fp) !=
+            seq_buf.size()) {
+            std::cerr << "写入临时序列文件失败: " << seq_path << "\n";
+            std::exit(1);
+        }
+        seq_buf.clear();
+    }
+
+    void seq_push(int32_t v) {
+        seq_buf.push_back(v);
+        if (seq_buf.size() >= kSeqChunk) seq_flush();
+    }
+
+    void seq_close() {
+        if (seq_fp) {
+            std::fclose(seq_fp);
+            seq_fp = nullptr;
+        }
+        if (!seq_path.empty()) {
+            std::remove(seq_path.c_str());
+            seq_path.clear();
+        }
+    }
 
     void load_lexicon() {
         std::ifstream f(args.lexicon);
@@ -302,14 +345,13 @@ struct Builder {
             std::string_view sv(data + pos * 3, l * 3);
             int id = intern(sv);
             ++counts[id];
-            seq.push_back(id);
+            seq_push(id);
             ++total_tokens;
             pos += l;
         }
     }
 
     void tokenize() {
-        if (args.max_chars > 0) seq.reserve(static_cast<size_t>(args.max_chars * 0.65));
         std::vector<int> lens;
         long long total_chars = 0;
         for (const auto& path : args.corpus) {
@@ -361,7 +403,7 @@ struct Builder {
                 for (auto [s, e] : runs) {
                     if ((e - s) / 3 < 2) continue;
                     segment_run(line.substr(s, e - s), lens);
-                    seq.push_back(-1);
+                    seq_push(-1);
                 }
                 if (args.max_chars > 0 && total_chars >= args.max_chars) break;
             }
@@ -434,6 +476,7 @@ struct Builder {
     int run() {
         std::cout << "读取词典: " << args.lexicon << "\n";
         load_lexicon();
+        seq_open();
         std::cout << "分词词表: " << vocab.size() << " 条（≤" << args.max_word_len << " 字）\n";
         std::cout << "第一遍分词（上限 " << args.max_chars << " 汉字）...\n";
         tokenize();
@@ -475,24 +518,32 @@ struct Builder {
         if (want_tri) triples.init(1u << 22);
         long long total_pairs = 0;
         int prev = -1, prev2 = -1;
-        for (int32_t cur : seq) {
-            if (cur < 0) { prev = prev2 = -1; continue; }
-            if (prev >= 0 && allowed[prev] && allowed[cur]) {
-                pairs.add(static_cast<uint64_t>(prev) * nwords + cur);
-                ++total_pairs;
+        seq_flush();
+        std::rewind(seq_fp);
+        std::vector<int32_t> rbuf(kSeqChunk);
+        for (;;) {
+            size_t got = std::fread(rbuf.data(), sizeof(int32_t), rbuf.size(), seq_fp);
+            for (size_t ri = 0; ri < got; ++ri) {
+                int32_t cur = rbuf[ri];
+                if (cur < 0) { prev = prev2 = -1; continue; }
+                if (prev >= 0 && allowed[prev] && allowed[cur]) {
+                    pairs.add(static_cast<uint64_t>(prev) * nwords + cur);
+                    ++total_pairs;
+                }
+                if (want_tri && prev2 >= 0 && tri_allowed[prev2] && tri_allowed[prev] &&
+                    tri_allowed[cur]) {
+                    triples.add((static_cast<uint64_t>(prev2) * nwords + prev) * nwords + cur);
+                }
+                prev2 = prev;
+                prev = cur;
             }
-            if (want_tri && prev2 >= 0 && tri_allowed[prev2] && tri_allowed[prev] &&
-                tri_allowed[cur]) {
-                triples.add((static_cast<uint64_t>(prev2) * nwords + prev) * nwords + cur);
-            }
-            prev2 = prev;
-            prev = cur;
+            if (got < rbuf.size()) break;
         }
         std::cout << "不同词对 " << pairs.used << "，参与统计的相邻对 " << total_pairs << std::endl;
         if (want_tri) std::cout << "不同三元组 " << triples.used << std::endl;
 
-        // 释放序列，给评分/写盘留内存
-        std::vector<int32_t>().swap(seq);
+        // 关闭并删除临时序列文件，给评分/写盘留内存
+        seq_close();
 
         std::cout << "计算 PMI...\n";
         double logn = total_pairs > 0 ? std::log10(static_cast<double>(total_pairs)) : 0.0;

@@ -38,15 +38,15 @@
     },
     "word_bigram.bin": {
       "size": 4800012,
-      "sha256": "30b56dac65f3b6346ca00976c618e31330395c3d92542f443a625a094814d234"
+      "sha256": "6dca77c6fa477ee04b39b9216003b944878db04743c00fe765f0184991e4d2b1"
     },
     "word_trigram.bin": {
       "size": 2400012,
-      "sha256": "baf7831b3c99973d37c3501c7c7f3c9ee2cec0469d4814b9d5a3d6c0476c232f"
+      "sha256": "e1b0be79d3a81c59a89def4d234cfc0faff22a527b470aa3a251a9d912c6955b"
     },
     "word_unigram.bin": {
-      "size": 2381028,
-      "sha256": "83c5d262f0a8bebb88351c160e4803bdd3164a8a10f00625f9b2ec91dfe49f1c"
+      "size": 2895084,
+      "sha256": "130a577433711c1dc4ae3c333ea784b31f91969639abd256d88b4ad4c001c80e"
     }
   },
   "format": "v3"

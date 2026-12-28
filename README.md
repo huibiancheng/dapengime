@@ -71,12 +71,12 @@
 | 项 | 数值 |
 |---|---|
 | 词库 | 91.7 万词条 / 61.6 万拼音键 |
-| 磁盘占用（v3） | `base.fst` 7.5 MB（含前缀热点索引 0.33 MB）+ `candidates.bin` 14.4 MB + `keys.bin` 10.4 MB（10 个运行时文件合计 50.5 MB（2026-12-22 加入词频 unigram 后），v2 为 77.1 MB） |
+| 磁盘占用（v3） | `base.fst` 7.3 MB（含前缀热点索引 0.31 MB）+ `candidates.bin` 13.8 MB + `keys.bin` 10.0 MB（10 个运行时文件合计 48.7 MB，v2 为 77.1 MB） |
 | 简拼索引 | `abbrev.bin` 4.7 MB，18.1 万键 / 49.5 万候选（回指候选表，含混拼校验用的拼音，7~20 字长词已收录） |
 | 首字母单字表 | `initial.bin` 12 KB，26 个首字母 / 1414 个高频单字（声母整句的单字边） |
-| 词级搭配表 | `word_bigram.bin` 4.8 MB，60 万条正 PMI 词对（LCCC 口语 + AISHELL 转写 + 中文维基 + 新闻/小说/社区长文，共 4.83 亿字，补"中国\|人民"这类多字词歧义） |
-| 三元搭配表 | `word_trigram.bin` 3.2 MB，40 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
-| 词频 unigram | `word_unigram.bin` 2.2 MB，28.6 万词（4.83 亿字语料重统，整句解码按 20% 权重折入词典词频） |
+| 词级搭配表 | `word_bigram.bin` 4.6 MB，60 万条正 PMI 词对（20 个可商用中文语料共 19.404 亿字，补"中国\|人民"这类多字词歧义） |
+| 三元搭配表 | `word_trigram.bin` 2.3 MB，30 万条正条件 PMI 三元组（只给整句 n-best 重排用，不进 DP） |
+| 词频 unigram | `word_unigram.bin` 2.8 MB，36.2 万词（19.404 亿字语料重统，整句解码按 20% 权重折入词典词频） |
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 英文词库 | `eng.bin` 0.4 MB，30119 个英文词（SUBTLEX-US 字幕词频 Top 3 万 + 人工精选互联网/科技词）；不随安装包分发，从 Release 按需下载 |
 | 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.9 ms / p95 6.6 ms / p99 8.1 ms；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
@@ -182,7 +182,7 @@ ime/
 │   ├── build_initial.py        # 构建首字母单字表 initial.bin（声母整句单字边）
 │   ├── build_bigram.py         # 从词库挖字级搭配种子，产出 bigram_seed.txt + 预编译 .bin
 │   ├── build_word_bigram.py    # 从中文语料统计词级搭配 word_bigram.bin + word_trigram.bin（PMI / 条件 PMI，Python 参考实现）
-│   ├── ngram_builder.cpp       # 同口径 C++ 加速版：4.83 亿字约 8.5 分钟 / 4.2 GB 内存，与 Python 版输出逐字节一致
+│   ├── ngram_builder.cpp       # 同口径 C++ 加速版：19.4 亿字约 17 分钟（token 序列落盘流式读回），与 Python 版输出逐字节一致
 │   ├── prep_corpus_text.py     # 把 LCCC / AISHELL 口语转写转成一行一段的纯文本
 │   ├── prep_tieba_corpus.py    # 把百度贴吧 jsonl.zst 分片清洗去重成纯文本
 │   ├── fetch_corpus.py         # 从 hf-mirror 流式抓 JSONL 语料（小说/新闻/社区/维基），按字数截断成纯文本
@@ -221,8 +221,8 @@ ime/
 │   ├── initial.bin             # 首字母单字表（声母整句用，12 KB）
 │   ├── bigram_seed.bin         # 字级搭配种子（2.8 MB）
 │   ├── word_bigram.bin         # 语料统计的词级搭配表（4.8 MB，60 万条）
-│   ├── word_trigram.bin        # 语料统计的三元搭配表（3.2 MB，40 万条，n-best 重排用）
-│   ├── word_unigram.bin        # 语料统计的词频表（2.2 MB，28.6 万词，整句解码用）
+│   ├── word_trigram.bin        # 语料统计的三元搭配表（2.3 MB，30 万条，n-best 重排用）
+│   ├── word_unigram.bin        # 语料统计的词频表（2.8 MB，36.2 万词，整句解码用）
 │   └── eng.bin                 # 英文词库（可选，0.4 MB，30119 词；Release 附件 dicts-eng-1）
 ├── platforms/windows/
     ├── tsf_ime.cpp             # TSF COM 外壳：输入处理 + composition + GDI 候选窗
@@ -290,8 +290,8 @@ v2 每个结构字段都按 4/8 字节对齐存，大文件里"能压但没压"�
 | `candidates.bin` | 19.82 MB | 14.40 MB | `CAN3`：块头/词长 `u8`（255 转义 u32）、权重定点 `u16=round(w*32)`、偏移 24 位（文件 ≥16 MB 自动升 32 位） |
 | `abbrev.bin` | 18.11 MB | 4.74 MB | `ABB3`：不再重复存词和拼音，改为 `ref=(key 序号<<8)|ordinal` 回指候选表，权重同样定点 u16；499,618 条候选 100% 可回指 |
 | `word_bigram.bin` | 1.66 MB | 4.58 MB | `WDBG v2`：48 位 FNV-1a 哈希 + 定点 u16 分数（8192 倍），8 字节/条，二分查找；60 万条 |
-| `word_trigram.bin` | 1.16 MB | 3.05 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI；40 万条 |
-| `word_unigram.bin` | — | 2.18 MB | `WUNI v2`：同上格式，score = log10(语料出现次数)；28.6 万词，整句解码折入词典词频 |
+| `word_trigram.bin` | 1.16 MB | 2.29 MB | `WDTG v2`：同上，48 位哈希 + 定点 u16 条件 PMI；30 万条 |
+| `word_unigram.bin` | — | 2.76 MB | `WUNI v2`：同上格式，score = log10(语料出现次数)；36.2 万词，整句解码折入词典词频 |
 | 合计（10 个运行时文件） | 77.1 MB | 50.5 MB | `tar.xz -9e` 约 20.5 MB，zip -9 约 27.0 MB |
 
 读端（`core/src/ime_fst.cpp`、`ime_core.cpp`）向后兼容：旧版 `IMEF v2`、`IKEY v1 / 无 magic`、`CAND`、`ABB1/ABB2`、`WDBG/WDTG v1` 仍可打开；新构建工具统一写 v3。权重/分数定点化对排序无可感知影响（`*32` 误差 ≤ 1/64，`*8192` 误差 ≤ 1/16384）。
@@ -475,7 +475,7 @@ count x { u8 hash48[6]（FNV-1a64 低 48 位，小端）; u16 qscore=round(score
 只保留多字词路径，不影响全拼/简拼。
 
 **上下文特征只有 bigram + 稀疏三元**：仓库里有四套搭配数据（用户自己学的词对、语料统计的
-正 PMI 词对 60 万条、三元条件 PMI 40 万条、词库内部字级种子）。词对和字级种子进 DP
+正 PMI 词对 60 万条、三元条件 PMI 30 万条、词库内部字级种子）。词对和字级种子进 DP
 打分（按上限封顶），三元组只给整句 n-best 重排用；没有概率化与 backoff，所以不把它叫作
 统计语言模型。`wsm → 为什么` 这类高频词很稳，未命中就退回纯词频。
 接线方式是"候选合并"：外壳在词组候选为空或前几条全是单字时才调用，正常全拼
@@ -609,7 +609,7 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
    「这时候/这时」给 (这,时) 投票，「这是/你这是/因为这是/这是秘密」给 (这,是) 投四票。
    只用在「两个都是单字」的相邻位置且封顶 0.8：放开成任意词对会出事，词库挖出的字对
    天然是词内搭配（西+安、机+电），拿去给多字词加分就会把「现在」拆成「西安在」。
-4. **三元搭配**（`word_trigram.bin`，3.2 MB，40 万条）：相邻三个词的条件 PMI
+4. **三元搭配**（`word_trigram.bin`，2.3 MB，30 万条）：相邻三个词的条件 PMI
    （`log10(c_abc·c_b/(c_ab·c_bc))` = `P(c|a,b)/P(c|b)`），**只给整句 n-best 重排用**。
    DP 每条边只看得到前一个词，「现在\|几点\|了」这种要看三个词才定的错，只能等整句
    解完再补分。文件缺失时重排退化成只用二元搭配。
@@ -646,10 +646,10 @@ d=3 只在完全打不出东西时兜底。编辑、插入、删除各记 1 次�
 | `mingtianjian` | 明天吉安 | 明天见 ✓（词对 `明天\|见`） |
 | `zheshiwodezeren` | 这时我的责任（第 2 条是「这是」） | 这是我的责任 ✓（词对 `这是\|我的`） |
 
-局限：三元表只收词频前 3 万词参与的 40 万条（`--tri-min-count 6`），没有 backoff
-和概率归一，也不进 DP——跨多词的长距离歧义、低频词搭配还是覆盖不到。4.83 亿字语料
-上留出集（LCCC valid，60.5 万字）bigram 命中率 54.7%（旧版 39.4%），trigram 17.8%
-（旧版 9.0%）。再往上走得继续扩语料（尤其口语）或引入本地小模型重排。三条例子的断言在
+局限：三元表按体积上限保留 30 万条（词频前 10 万词参与、`--tri-min-count 4`），没有 backoff
+和概率归一，也不进 DP——跨多词的长距离歧义、低频词搭配还是覆盖不到。19.404 亿字语料
+上留出集（LCCC valid，60.5 万字）bigram 整体命中率 53.09%（≥5 次 92.20%），trigram
+整体 14.57%（≥5 次 88.27%）。再往上走得继续扩语料（尤其口语）或引入本地小模型重排。三条例子的断言在
 `test/test_regress.cpp` 的 `TestSentence` 里，顺手挡住了 「有 bigram 没 trigram 也能过」 的退化。
 
 耗时（`tools/bench_sentence.cpp`，含取候选、DP、回溯、重排）：
@@ -854,9 +854,9 @@ ChineseWebText2.0-HighQuality、Chinese-C4、二十六史、知乎 shard 2，把
 
 产物只保留词对/三元组的 48 位 hash 与量化分数，不再分发原文；CC-BY / ODC-BY /
 CC-BY-SA 来源对外发布时须保留署名与相同方式共享条款。
-> 注：`data/word_bigram.bin`、`word_trigram.bin`、`word_unigram.bin` 及当前
-> `dicts-v0.1.25` 附件仍是旧 10.37 亿混合语料生成的，需用上述 19.404 亿可商用
-> 语料重跑 ngram 后再发布。
+> 注：`data/word_bigram.bin`、`word_trigram.bin`、`word_unigram.bin` 已用上述 19.404 亿
+> 可商用语料按体积上限（60 万对 / 30 万三元组 / unigram≥2 次）重跑；Release 里的
+> `dicts-v0.1.25` 附件仍是旧版，待重新发布后同步。
 
 口语语料用 `tools/prep_corpus_text.py` 去分词空格、拼音和 `[LAUGHTER]` 类标签；
 新闻/小说/维基/网页/知乎用 `tools/fetch_corpus.py` 或 `tools/fetch_hf_corpus.py`
@@ -898,17 +898,20 @@ mkdir -p build && g++ -O3 -std=c++20 -o build/ngram_builder tools/ngram_builder.
     --lexicon data/lexicon.txt \
     --max-chars 0 --vocab-top 150000 --min-count 12 --max-pairs 600000 \
     --out data/word_bigram.bin --tri-out data/word_trigram.bin \
-    --uni-out data/word_unigram.bin \
-    --tri-top 30000 --tri-min-count 6 --max-triples 400000
+    --uni-out data/word_unigram.bin --uni-min-count 2 \
+    --tri-top 100000 --tri-min-count 4 --max-triples 300000
 ```
 
 口径：bigram 用 PMI（`log10(c_ab·N/(c_a·c_b))`）再按共现次数收缩（`shift=10`），只留
-正搭配；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`）。4.83 亿字分词后
-2.785 亿 token / 28.6 万种词，观察到 3519 万种词对、7332 万种三元组；正搭配词对
-160.8 万条，按共现次数保留前 **60 万条**（4.8 MB）；正条件搭配三元组 215.2 万条，
-保留前 **40 万条**（3.2 MB）。同一遍分词还输出 `word_unigram.bin`（28.6 万词，score =
-log10 出现次数）；运行时按 20% 折入词典词频——语料单字因分词口径比词典高约 1 个
-log10，直接替换会打乱按词典标定的单字惩罚与句尾纠错，折中后 423 条回归全过。
+正搭配；trigram 用条件 PMI（`log10(c_abc·c_b/(c_ab·c_bc))`）。19.404 亿字分词后
+11.217 亿 token / 39.6 万种词，第二遍统计出 8973 万种词对、2.885 亿种三元组；正搭配
+词对 537.7 万条，按共现次数保留前 **60 万条**（4.8 MB）；正条件搭配三元组 2000.4 万条，
+保留前 **30 万条**（2.4 MB）。同一遍分词还输出 `word_unigram.bin`（36.2 万词，score =
+log10 出现次数，过滤 count=1）；运行时按 20% 折入词典词频——语料单字因分词口径比词典
+高约 1 个 log10，直接替换会打乱按词典标定的单字惩罚与句尾纠错，折中后回归全过。
+
+实测 19.404 亿字全量重跑 16 分 51 秒（`ngram_builder` 把 11 亿 token 序列落盘临时文件
+再流式读回，避免与词对/三元组哈希表叠加 OOM）。
 想换覆盖率/体积可调 `--max-pairs` / `--max-triples`
 （例如 120 万对 + 80 万三元组约 16 MB，留出集 bigram 60.1% / trigram 21.7%）。
 
@@ -920,12 +923,12 @@ UTF-8 纯文本（`--format text`，一行一段）或 JSONL。整个统计只�
 
 留出集评估（`tools/eval_ngram.py`，LCCC valid 60.5 万字 / 35.8 万 token，不参与训练）：
 
-| 指标 | 旧版（6000 万字） | 新版（4.83 亿字） |
+| 指标 | 旧版（6000 万字） | 当前（19.404 亿字，60万/30万条） |
 |---|---:|---:|
-| bigram 整体命中 | 39.37% | **54.73%** |
-| bigram 出现 ≥2 次的词对 | 78.54% | **85.74%** |
-| trigram 整体命中 | 9.02% | **17.77%** |
-| trigram 出现 ≥2 次的三元组 | 62.46% | **77.34%** |
+| bigram 整体命中 | 39.37% | **53.09%** |
+| bigram 出现 ≥2 次的词对 | 78.54% | **85.81%** |
+| trigram 整体命中 | 9.02% | **14.57%** |
+| trigram 出现 ≥2 次的三元组 | 62.46% | **75.03%** |
 
 ```bash
 python3 tools/eval_ngram.py --corpus lccc_valid.txt \

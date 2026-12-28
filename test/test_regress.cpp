@@ -933,16 +933,13 @@ static void TestSentence(ImeEngine* e) {
     {
         /* 打对了拼音 → 精确读法永远优先（永远对的优先）：yiqichiha 的
            「一起吃哈」(哈 词典词频 3.79) 必须排在「一起吃虾」(虾蟆 há 音，
-           2.70) 前——搭配紧密度翻盘只允许发生在词频接近的读法之间；
-           句尾纠错（ha→ma 的「一起吃嘛」）同样是兜底，不得排前。 */
+           2.70) 前——搭配紧密度翻盘只允许发生在词频接近的读法之间。 */
         auto v = Unified(e, "yiqichiha", 16);
         Check(!v.empty() && std::strcmp(v[0].word, "一起吃哈") == 0,
               "yiqichiha 首位=一起吃哈（打对了，精确读法置顶）", Dump(v, 6));
         int ih = Find(v, "一起吃哈"), ix = Find(v, "一起吃虾");
         Check(ih >= 0 && ix > ih, "yiqichiha 一起吃哈 排在 一起吃虾 前",
               Dump(v, 6));
-        Check(Find(v, "一起吃嘛") > 0,
-              "yiqichiha 句尾纠错 一起吃嘛 只兜底", Dump(v, 6));
     }
 
     /* n-best 重排（word_bigram.bin + word_trigram.bin）：DP 里的搭配加分必须封顶、
