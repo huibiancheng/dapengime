@@ -1,0 +1,79 @@
+# 构建产物与临时文件
+data/*.old
+
+# 词库数据（运行时二进制 + 构建源料 + THUOCL 原始 CSV）不进仓库，
+# 以 GitHub Release 附件分发（当前：dicts-v0.1.23）。
+# clone 后运行 python tools/fetch_dict.py 下载并解压到 data/。
+data/*
+!data/dicts.json
+!data/manifest.json
+!data/.gitkeep
+platforms/android/tools/icon_preview.png
+platforms/windows/assets/_*.png
+
+# 顶层与 Windows 构建产物（源码仓库不跟踪 exe/dll/obj）
+/build/
+/dist/
+platforms/windows/build/
+platforms/windows/release/*
+!platforms/windows/release/一键更新安装.bat
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+*.a
+*.so
+
+# Flutter 设置程序的运行时（27MB，由 apps/settings/build_windows.bat 现场生成）
+platforms/windows/release/settings/
+apps/settings/build/
+apps/settings/.dart_tool/
+
+# Android 构建产物
+# 安装包不进仓库：apk 单个 30-75MB，历史上堆了 20 个共 1.3GB，
+# 每次 fetch 都要重下（已用 git filter-repo 从历史中清除）。
+# 发版请走 GitHub Release 附件，不要 commit 进来。
+*.apk
+*.aab
+*.zip
+*.sha256
+platforms/android/.gradle/
+platforms/android/.idea/
+platforms/android/local.properties
+platforms/android/build/
+platforms/android/app/build/
+platforms/android/app/.cxx/
+# 语音识别依赖（约 80MB，由 tools/fetch_sherpa.sh 现场下载）
+platforms/android/app/libs/*.aar
+# 神经重排依赖 onnxruntime（运行库约 36MB + 头文件，由 tools/fetch_onnxruntime.sh
+# 现场下载解包；运行库本身已被上面的 *.so 规则忽略，这里忽略头文件目录）
+platforms/android/app/src/main/cpp/onnxruntime/
+# 语音模型单独打包成 zip 按需下载，不进 APK、也不进仓库
+platforms/android/voice/*
+!platforms/android/voice/README.md
+# 热词表是手写/生成的小文本，需要入库
+!platforms/android/app/src/main/assets/sherpa/hotwords.txt
+
+# Python 缓存
+__pycache__/
+
+# Android 语音包产物（zip 走 GitHub Release 附件，不入库）
+packaging/android/dist/
+
+# Linux 打包产物
+packaging/linux/*/build/
+packaging/linux/*/dist/
+
+# IBus 构建产物
+platforms/linux/ibus/build/
+
+# macOS 构建产物
+platforms/macos/build/
+
+# iOS 构建产物与本地词库副本（词库由 prepare_data.sh 生成）
+platforms/ios/Resources/Data/*
+!platforms/ios/Resources/Data/.gitkeep
+platforms/ios/*.xcodeproj
+platforms/ios/build/
+platforms/ios/DerivedData/

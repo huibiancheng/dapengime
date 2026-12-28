@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=大鹏输入法设置
+Name[en]=Dapeng IME Settings
+Comment=配置大鹏拼音输入法（每页候选数、翻页键、全角标点）
+Exec=dapeng-settings
+Icon=dapengime
+Terminal=false
+StartupNotify=true
+Categories=Settings;Utility;
+Keywords=dapeng;ime;pinyin;input;

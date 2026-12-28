@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpp-windows:
+    name: C++ tests (Windows / MinGW)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install MinGW-w64
+        run: choco install mingw --no-progress -y
+
+      - name: Put MinGW on PATH
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_PATH 'C:\ProgramData\mingw64\mingw64\bin'
+          Add-Content $env:GITHUB_PATH 'C:\tools\mingw64\bin'
+
+      - name: Fetch dictionary data (GitHub Release attachment)
+        run: python tools/fetch_dict.py
+
+      - name: Run full test suite
+        run: cmd /c test\run_tests.bat
+
+  android-java:
+    name: Android-side Java tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download android.jar (compile / class-load only)
+        run: |
+          mkdir -p build
+          curl -sSL -o build/android.jar \
+            https://repo1.maven.org/maven2/com/google/android/android/4.1.1.4/android-4.1.1.4.jar
+
+      - name: Run Android-side Java tests
+        env:
+          ANDROID_JAR: ${{ github.workspace }}/build/android.jar
+        run: sh test/run_android_tests.sh

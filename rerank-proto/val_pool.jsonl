@@ -1,0 +1,10 @@
+{"id": "dianshiji", "context": "", "candidates": ["点实际", "电视及", "点世纪", "电视给", "店实际", "点是给", "电视机", "店世纪"]}
+{"id": "aodifayanren", "context": "", "candidates": ["奥迪发言人", "奥的发言人", "熬的发言人"]}
+{"id": "jintianbangnizuodianshenme", "context": "", "candidates": ["今天帮你做点什么", "今天棒你做点什么"]}
+{"id": "shangweiquxiaoxiangou", "context": "尚未取消", "candidates": ["尚未取消想偶", "尚未取消限购", "尚未取消向偶", "尚未取消像偶", "尚未取消想欧", "上为取消限购", "尚未取消向欧", "尚未取消像欧"]}
+{"id": "zhongguoren", "context": "", "candidates": ["中国人"]}
+{"id": "womenchifan", "context": "", "candidates": ["我们吃饭"]}
+{"id": "edge_single", "context": "", "candidates": ["好", "好"]}
+{"id": "edge_unk", "context": "测试", "candidates": ["输入法", "输入法"]}
+{"id": "edge_long", "context": "今天天气", "candidates": ["真的很好", "真的很好啊", "真"]}
+{"id": "edge_punct", "context": "你好，", "candidates": ["世界", "世届"]}

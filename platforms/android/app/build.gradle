@@ -1,0 +1,122 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 仓库根目录（platforms/android 往上两级）与运行时数据文件
+def repoRoot = rootProject.file('../..')
+def repoData = new File(repoRoot, 'data')
+def imeAssetsDir = layout.buildDirectory.dir('generated/imeAssets').get().asFile
+
+// 只把运行时需要的二进制词典同步进 assets，避免把 lexicon.txt 等源料打进 APK。
+// .bin 不列入 noCompress，会按默认 deflate 压缩进 APK（安装后由 ensureAssets 解压到私有目录）
+def syncImeData = tasks.register('syncImeData', Copy) {
+    from(repoData) {
+        include 'base.fst'
+        include 'keys.bin'
+        include 'candidates.bin'
+        include 'abbrev.bin'
+        include 'initial.bin'
+        include 'bigram_seed.bin'
+        include 'word_bigram.bin'
+        include 'word_trigram.bin'
+        include 'word_unigram.bin'
+        include 'emoji.bin'
+    }
+    into imeAssetsDir
+}
+
+def repoModels = new File(repoRoot, 'models/reranker-8m')
+
+// 端侧神经重排模型（models/reranker-8m 已入库，8.2MB）：同步进 assets/reranker/，
+// 安装后由 ensureAssets 解压到私有目录 <ime>/reranker/，引擎按 <词库目录>/reranker
+// 派生路径加载（缺失时整句重排自动关闭）。onnxruntime 运行库由 fetch 脚本提供。
+def syncReranker = tasks.register('syncReranker', Copy) {
+    from(repoModels) {
+        include 'lm_step.ort'
+        include 'model.json'
+        include 'vocab.json'
+    }
+    into "${imeAssetsDir}/reranker"
+}
+
+android {
+    namespace 'com.dapeng.ime'
+    // compileSdk 36 是 Flutter 3.50 AAR 的硬要求（AAR metadata 声明需
+    // API 36+），只影响编译期可用 API；targetSdk 保持 34，运行时行为不变。
+    compileSdk 36
+    // 钉死 NDK 版本：SDK 里若混入残缺/低版本目录，AGP 默认选最低版本会报
+    // CXX1101。26.3.11579264（r26d）与 CMake 3.22.1 组合已实测出包。
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId 'com.dapeng.ime'
+        minSdk 26
+        targetSdk 34
+        versionCode 52
+        versionName '0.1.25'
+
+        // 只发真机包：现代安卓机都是 arm64-v8a，去掉 armv7 与模拟器 x86_64 控制体积
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DDAPENGIME_REPO_ROOT=${repoRoot.absolutePath}"
+                cppFlags '-std=c++17 -fexceptions'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += imeAssetsDir
+        }
+    }
+
+    packaging {
+        // native so（libdapengime / libonnxruntime）压缩进 APK，安装时解压，
+        // 下载体积小一半
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn syncImeData
+    dependsOn syncReranker
+}
+
+dependencies {
+    // Kotlin 运行时（Flutter 设置页模块的 embedding 需要）
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.20'
+    // Flutter 设置页模块（add-to-app，AAR 集成）：先在 apps/settings_embed 跑
+    // flutter build aar。坐标格式 <androidPackage>:flutter_<mode>:<version>：
+    // androidPackage 来自 settings_embed pubspec 的 module: 段，version 取自该
+    // pubspec 的 version 去掉 +buildNumber（当前 1.0.0+1 → 1.0，由 Flutter 3.50
+    // 工具实测发布）。改模块版本号时同步改这两行。
+    debugImplementation 'com.dapeng.settings_embed:flutter_debug:1.0'
+    releaseImplementation 'com.dapeng.settings_embed:flutter_release:1.0'
+}
+
+// 确保合并 assets 之前已经同步好词典与重排模型
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
+        .configureEach { dependsOn syncImeData; dependsOn syncReranker }

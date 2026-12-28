@@ -1,0 +1,18 @@
+# 二进制文件：禁止行尾转换，否则词典/DLL 会被破坏
+*.fst    binary
+*.bin    binary
+*.exe    binary
+*.dll    binary
+*.zip    binary
+*.png    binary
+*.jpg    binary
+
+# 文本源码统一按 LF 存储，checkout 时不转换
+*.cpp    text eol=lf
+*.h      text eol=lf
+*.py     text eol=lf
+*.bat    text eol=crlf
+*.md     text eol=lf
+*.txt    text eol=lf
+*.csv    text eol=lf
+*.def    text eol=lf
