@@ -254,17 +254,15 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
        按目录反序扫描，找到的第一份为准。 */
     eng->pro.set_dirs(data_dirs);
     eng->pro.load_all();
-#ifdef DAPENGIME_HAVE_RERANK
-    /* 端侧神经重排器：模型目录/文件缺失或加载失败时句柄为 nullptr，整句
-       重排自动跳过，不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试
-       对比用）。仅 Linux/deb 构建定义该宏并链接 onnxruntime。 */
+    /* 端侧神经重排器：全平台编入（ort 硬依赖，各平台构建脚本保证）。
+       模型目录/文件缺失或加载失败时句柄为 nullptr，整句重排自动跳过，
+       不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试对比用）。 */
     {
         const char* rr_env = std::getenv("DAPENGIME_RERANK");
         if (!rr_env || rr_env[0] != '0') {
             eng->reranker = NeuralRerankOpen(RerankerDirOf(cand_path).c_str());
         }
     }
-#endif
     return eng;
 }
 
@@ -627,12 +625,10 @@ IME_API const char* ime_last_error(void) {
 }
 
 IME_API void ime_close(ImeEngine* eng) {
-#ifdef DAPENGIME_HAVE_RERANK
     if (eng && eng->reranker) {
         NeuralRerankClose(eng->reranker);
         eng->reranker = nullptr;
     }
-#endif
     delete eng;
 }
 

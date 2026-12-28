@@ -23,9 +23,7 @@
 #include <vector>
 
 #include "ime_internal.h"
-#ifdef DAPENGIME_HAVE_RERANK
 #include "ime_rerank.h"
-#endif
 
 extern "C" {
 
@@ -867,7 +865,6 @@ static bool AsciiCandidateMatches(const std::string& word, const std::string& in
     return is_subseq(a, in) || is_subseq(in, a);
 }
 
-#ifdef DAPENGIME_HAVE_RERANK
 /* ------------------------------------------------------------------ */
 /* 端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，ONNX）：       */
 /* 整句候选（DecodeSentence 的 n-best）交给字级因果 LM 按左上下文重新   */
@@ -997,7 +994,6 @@ static bool NeuralRerankSentences(ImeEngine* eng,
     }
     return true;
 }
-#endif /* DAPENGIME_HAVE_RERANK */
 
 /* 整句嵌英文候选（用户打拼音+英文混输，如 wohenxihuanmeeting）：
    扫描输入里的 eng.bin 整词匹配（长度 ≥4——an/in/he 这类短词 eng.bin
@@ -1231,7 +1227,6 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
 
     if (cands.empty()) return 0;
 
-#ifdef DAPENGIME_HAVE_RERANK
     /* 端侧模型负向过滤：把全部混排候选交给字级 LM 按上屏上下文打分，
        分差明显低于最佳者的剔除（junk 碎片误命中、同形词拼出的坏候选
        实测比正确候选低 0.5~0.8）。只删不排——排序仍由 PMI 决定：LM 在
@@ -1240,7 +1235,7 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
        「把明显不是人话的候选拿掉」，正向选择仍归 PMI + unified 打分门。
        阈值 0.45 由混输对照实验标定（好候选变体间分差 <0.3，junk 低
        0.5+）；DAPENG_MIX_JUNK_MARGIN 可临时覆写。重排器缺失/打分失败/
-       分数异常时静默跳过，行为与无重排构建一致。 */
+       分数异常时静默跳过。 */
     if (eng->reranker && cands.size() >= 2) {
         std::vector<std::string> texts;
         texts.reserve(cands.size());
@@ -1268,7 +1263,6 @@ static int MixedEnglishSentenceCandidates(ImeEngine* eng,
             }
         }
     }
-#endif
 
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
         return a.score > b.score;
@@ -1811,14 +1805,12 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        放在句尾纠错判定之后：纠错/可信度永远基于重排前的精确整句 PMI
        分数（exact_score 与 PMI 同尺度，混入模型分就会错标度），重排只
        影响整句候选的展示顺序，不动其它候选源，也不动 merged 优先级。
-       重排器缺失（非 Linux 构建/模型文件不在）时静默跳过。
+       重排器缺失（模型文件不在/加载失败）时静默跳过。
 
        whole_word（整串被词典词吃完）时跳过：置顶候选已定，整句只是次级
        候选，此时同步跑重排（两次 ONNX 前向）只为次级候选的顺序徒增延迟。
        次级候选保持 PMI 原序，置顶候选不受影响。 */
-#ifdef DAPENGIME_HAVE_RERANK
     if (letters && !whole_word) NeuralRerankSentences(eng, sents);
-#endif
     /* 4) 整句组句 */
     {
         int sent_out = kUnifiedSentOut < kUnifiedSents ? kUnifiedSentOut

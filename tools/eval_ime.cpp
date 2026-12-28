@@ -13,7 +13,7 @@
 //   kind id mode ctx_flag gold input n rank nbest_rank ww ww_top ab_top top1
 //
 // 用法: build/eval_ime <data_dir> <cases.tsv> <out.tsv>
-// 编译需带 -DDAPENGIME_HAVE_RERANK 并链接 onnxruntime（见 tools/eval_ime.py）。
+// 编译需链接 onnxruntime（神经重排全平台编入，见 tools/eval_ime.py）。
 
 #include "ime_core.h"
 

@@ -92,10 +92,13 @@ bash packaging/linux/rpm/build-rpm.sh        # 自动读 VERSION 注入 spec
 
 - **C++17**，core 平台无关；移动端行为差异用编译宏——`DAPENGIME_MOBILE`
   由 Android CMake 与 iOS `project.yml` 定义（控制整句 DP beam 收半档，见 `core/src/ime_sentence.cpp`）。
-- **端侧神经重排（`DAPENGIME_HAVE_RERANK`）平台状态**：Linux/deb（build.sh 自动检测 ort）✅、
-  Android（CMake 检测 ort，`tools/fetch_onnxruntime.sh`）✅、Windows（`build_ts.bat` 条件编译，
-  `tools/fetch_onnxruntime_windows.bat` 拉依赖，缺 ort 自动降级）✅、iOS（`project.yml` 排除
-  `ime_rerank.cpp`，待接 ort xcframework 后恢复）。模型目录 `<词库目录>/reranker`，缺失静默关闭。
+- **端侧神经重排：全平台无条件编入**（2026-12-28 起去掉 `DAPENGIME_HAVE_RERANK` 宏，ort 成硬依赖）。
+  依赖获取：Linux/评测 `tools/fetch_onnxruntime.sh`（C++ 头通用，安卓 include 可被 build.sh/run_tests.sh 复用）+
+  系统 `libonnxruntime1.32`；Android `tools/fetch_onnxruntime.sh`（arm64 so）；Windows
+  `tools/fetch_onnxruntime_windows.bat`；macOS `tools/fetch_onnxruntime_macos.sh`（或 brew）。
+  **iOS 例外**：官方无 iOS 预编译产物，`project.yml` 排除 `ime_rerank.cpp`，等 Mac 上出
+  ort xcframework 后删 excludes 即恢复。模型目录 `<词库目录>/reranker`，缺失运行时静默降级；
+  `DAPENGIME_RERANK=0` 可显式关闭（测试对比用）。
 - **改头文件必须全量重编**：给类加成员会改变对象布局，只重编部分 .o 会 ODR 违规 → SIGFPE 崩溃（踩过坑）。
   `test/run_tests.sh` 每次都全量重编，别学增量编译偷懒。
 - **性能调参用环境变量旋钮**：`DAPENG_SENT_TOPW/STATES/PERWORD/MARGIN`、`DAPENG_RERANK_CONF`、

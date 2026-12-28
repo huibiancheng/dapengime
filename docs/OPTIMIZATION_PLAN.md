@@ -52,7 +52,7 @@ P0 评测基线 ──┬─> P1 词库补齐 ──> P2 ngram 重建 ──> P3
 - 简拼 top-1 6.0%、混拼 9.3%、邻键错 7.8%：A 召回占 73%–94%，是最大短板（简拼 nbest 召回仅 10.1%）。
 - 词级 exact top-1 94.2%、top-9 100%（500 个高频词，492 个二字、8 个三字）。
 - 归因（无上下文/有上下文）：全拼 A 219、B 120/114、C 23/21、D 4；简拼 A 734、C 182；混拼 A 846；邻键错 A 869。
-- 评测器用真实 `ime_query_unified` + 8M 神经重排（编译时定义 DAPENGIME_HAVE_RERANK 并链接 onnxruntime），上下文通过 `ime_learn("", 上一句)` 灌进 `recent_words`。
+- 评测器用真实 `ime_query_unified` + 8M 神经重排（链接 onnxruntime；2026-12-28 起重排全平台编入、宏已去掉），上下文通过 `ime_learn("", 上一句)` 灌进 `recent_words`。
 - 工具：`tools/gen_eval_set.py`、`tools/eval_ime.py`、`tools/eval_ime.cpp`；评测集落在 `eval/`。
 - 发现的测试毒化：`~/.local/share/dapengime/pro/enabled.txt` 曾只剩 `english` 一项，会让本机所有 pro 词库停用；评测时已用独立空 `XDG_DATA_HOME` 隔离。
 
@@ -221,7 +221,7 @@ P0 评测基线 ──┬─> P1 词库补齐 ──> P2 ngram 重建 ──> P3
   - 最短字数门（整句 < 4/5/6/7 字不重排）：top-1 67.40/65.90/65.20/64.29（无上下文）、68.61/66.90/65.70/64.49（带上下文），都低于全量，弃。
 - 代价（个例）：997 句里 28 句 top-1 由对变错（多为口语/网络专名短句：玩暖暖吗→完暖暖吗、求拼车→球拼车、拜拜慢走→白白慢走、卖片→麦片、东四同→冻死同），挣回 57 句，净 +29 句。
 - 回归覆盖现状：
-  - `test/run_tests.sh` 编译 core 时不带 `-DDAPENGIME_HAVE_RERANK`，**神经重排路径没有常规回归覆盖**（既有盲区，待补）。
+  - ~~`test/run_tests.sh` 编译 core 时不带重排宏，神经重排路径没有常规回归覆盖~~ 已补：2026-12-28 起 run_tests.sh 编入 ime_rerank.cpp 并链接 onnxruntime，重排路径进常规回归（带重排的 test_regress 即上条 427/429 口径）。
   - 手工带重排编译 `test_regress`（默认 HOME）：旧默认门 0.30 就已有 1 条失败（`zheshike` 首位成「这是可」，应为「这时刻」）；关闭门后多 1 条（`dongsitong` 首位成「冻死同」，应为「东四同」）→ 427/429 通过。两条都是「LM 用高频词盖掉口语/地名」，与第二轮新增的回退同源，留给 P5 特征模型修。
   - 次生观察：`XDG_DATA_HOME=<空目录>` 跑 `test_regress` 会多 2 条失败（`neng` 只出 能、`kend` 首位是 肯定），与重排无关；默认 `~/.local/share/dapengime` 下 429/0。测试对用户数据目录敏感，记档待查。
 - [ ] 未做：LM 重训/上下文 128–192（第 4 条；仓库无训练脚本/无 torch 环境，做不了）、whole_word 二选一重排、简拼/混拼候选层纳入重排（第 3 条）。

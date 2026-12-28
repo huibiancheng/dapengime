@@ -38,10 +38,11 @@ targets:
       - path: Shared
       - path: ../../core/src
         name: core
-        # ime_rerank.cpp 需要 onnxruntime 头/库；iOS 尚未接入（无 ort
-        # xcframework），收进来会编译失败，先排除。接入后：删掉本 excludes、
-        # 给 GCC_PREPROCESSOR_DEFINITIONS 加 DAPENGIME_HAVE_RERANK=1、
-        # 链接 ort xcframework，整句重排即恢复（与 Linux/安卓同款弱隔离）。
+        # ime_rerank.cpp 依赖 onnxruntime；官方无 iOS 预编译产物（只有
+        # Linux/macOS/Windows），iOS 接入需先在 Mac 上出 ort xcframework
+        # （或 CocoaPods onnxruntime-c）。在接入之前排除该文件，否则缺头
+        # 编译失败。接入步骤：删掉本 excludes、链接 ort xcframework 即可
+        # （core 已无 DAPENGIME_HAVE_RERANK 宏，重排全平台无条件编入）。
         excludes:
           - "ime_rerank.cpp"
       - path: Resources/Data

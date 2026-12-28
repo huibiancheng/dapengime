@@ -73,20 +73,14 @@ def ensure_binary(rebuild=False):
 
     os.makedirs(os.path.join(ROOT, "build"), exist_ok=True)
     inc, libdir = find_ort()
-    cmd = ["g++", "-std=c++17", "-O2", "-pthread"]
-    if inc and libdir:
-        cmd += ["-DDAPENGIME_HAVE_RERANK", "-I" + inc]
-    elif os.environ.get("DAPENG_EVAL_NO_RERANK") == "1":
-        sys.stderr.write("警告: 未找到 onnxruntime，按 DAPENG_EVAL_NO_RERANK=1 不启用神经重排\n")
-    else:
-        sys.exit("错误: 未找到 onnxruntime 头/库，拒绝编译无重排的 eval_ime"
-                 "（结果与基线不可比）。先跑 tools/fetch_onnxruntime.sh 补齐头文件，"
-                 "或设 DAPENG_EVAL_NO_RERANK=1 强行跳过。")
+    if not (inc and libdir):
+        sys.exit("错误: 未找到 onnxruntime 头/库（神经重排为硬依赖，全平台编入）。"
+                 "先跑 tools/fetch_onnxruntime.sh 补齐头文件。")
+    cmd = ["g++", "-std=c++17", "-O2", "-pthread", "-I" + inc]
     cmd += ["-I" + os.path.join(ROOT, "core", "include"),
             os.path.join(ROOT, "tools", "eval_ime.cpp")]
     cmd += [os.path.join(ROOT, "core", "src", s + ".cpp") for s in CORE_SRCS]
-    if inc and libdir:
-        cmd += ["-L" + libdir, "-l:libonnxruntime.so.1.32", "-Wl,-rpath," + libdir]
+    cmd += ["-L" + libdir, "-l:libonnxruntime.so.1.32", "-Wl,-rpath," + libdir]
     cmd += ["-o", exe]
     print("编译 eval_ime ...", flush=True)
     subprocess.run(cmd, check=True)

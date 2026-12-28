@@ -625,10 +625,9 @@ struct ImeEngine {
     std::string bigram_path;
     bool has_bigram_path = false;
 
-    /* 端侧神经重排器（ONNX）句柄，不透明指针。仅在定义了
-       DAPENGIME_HAVE_RERANK 的构建里由 ime_open 加载（Linux/deb）；其它平台
-       恒为 nullptr，整句重排自动跳过。类型是 NeuralReranker*，但 core 不
-       include 它的定义，保持与 onnxruntime 解耦。 */
+    /* 端侧神经重排器（ONNX）句柄，不透明指针，由 ime_open 加载（全平台编入）。
+       模型文件缺失/加载失败时为 nullptr，整句重排自动跳过。类型是
+       NeuralReranker*，但 core 不 include 它的定义，保持与 onnxruntime 解耦。 */
     void* reranker = nullptr;
     std::string last_word;   /* 上一个上屏的词，用来记 bigram */
     /* 最近上屏的 20 个词：同层候选里给刚用过的词一点加分 */

@@ -22,31 +22,26 @@ if "%GXX%"=="g++" (
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%PKG%" mkdir "%PKG%"
 
-rem --- Optional: on-device neural reranker (onnxruntime) -------------
-rem Weak isolation like the Linux build: compile ime_rerank.cpp and define
-rem DAPENGIME_HAVE_RERANK only when BOTH the C++ headers and the runtime
-rem import lib are present; otherwise skip with a warning (sentence rerank
-rem auto-off, engine degrades). Deps: tools\fetch_onnxruntime_windows.bat
-rem (or set ORT_DEV=<prefix> pointing at include/ + lib/ onnxruntime.lib).
+rem --- On-device neural reranker (onnxruntime): hard dependency ----------
+rem Rerank is compiled in on every platform; ort headers + import lib are
+rem required. Fetch them with tools\fetch_onnxruntime_windows.bat, or set
+rem ORT_DEV=<prefix> pointing at include/ + lib/ onnxruntime.lib.
 set "ORT_ROOT=%~dp0..\..\platforms\windows\onnxruntime"
 if defined ORT_DEV set "ORT_ROOT=%ORT_DEV%"
-set "ORT_INC="
-set "RERANK_SRC="
-set "RERANK_DEF="
-set "RERANK_LIBS="
-if exist "%ORT_ROOT%\include\onnxruntime\onnxruntime_cxx_api.h" if exist "%ORT_ROOT%\lib\onnxruntime.lib" (
-    set "ORT_INC=-I%ORT_ROOT%\include"
-    set "RERANK_SRC=%ROOT%\core\src\ime_rerank.cpp"
-    set "RERANK_DEF=-DDAPENGIME_HAVE_RERANK"
-    set "RERANK_LIBS=%ORT_ROOT%\lib\onnxruntime.lib"
-    echo [INFO] neural rerank enabled (onnxruntime: %ORT_ROOT%)
-) else (
-    echo [WARN] onnxruntime not found - neural rerank disabled.
-    echo        Run tools\fetch_onnxruntime_windows.bat to enable it.
-)
+if not exist "%ORT_ROOT%\include\onnxruntime\onnxruntime_cxx_api.h" goto no_ort
+if not exist "%ORT_ROOT%\lib\onnxruntime.lib" goto no_ort
+set "ORT_INC=-I%ORT_ROOT%\include"
+set "RERANK_LIBS=%ORT_ROOT%\lib\onnxruntime.lib"
+echo [INFO] neural rerank compiled in (onnxruntime: %ORT_ROOT%)
+goto ort_done
+:no_ort
+echo [ERROR] onnxruntime not found - rerank is a hard dependency.
+echo         Run tools\fetch_onnxruntime_windows.bat first.
+exit /b 1
+:ort_done
 
 echo [1/5] Compiling TSF DLL...
-"%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE %RERANK_DEF% ^
+"%GXX%" -std=c++17 -O2 -DUNICODE -D_UNICODE ^
     -I"%ROOT%\core\include" %ORT_INC% ^
     tsf_ime.cpp langbar_item.cpp ^
     "%ROOT%\core\src\ime_fst.cpp" "%ROOT%\core\src\ime_core.cpp" "%ROOT%\core\src\ime_session.cpp" ^
@@ -54,7 +49,7 @@ echo [1/5] Compiling TSF DLL...
     "%ROOT%\core\src\ime_user_trie.cpp" "%ROOT%\core\src\ime_config.cpp" ^
     "%ROOT%\core\src\ime_tables.cpp" "%ROOT%\core\src\ime_fuzzy.cpp" ^
     "%ROOT%\core\src\ime_sentence.cpp" "%ROOT%\core\src\ime_query.cpp" ^
-    "%ROOT%\core\src\ime_query_t9.cpp" %RERANK_SRC% ^
+    "%ROOT%\core\src\ime_query_t9.cpp" "%ROOT%\core\src\ime_rerank.cpp" ^
     tsf_ime.def ^
     -shared -o "%OUT%\ime_tsf.dll" ^
     -static ^
@@ -112,15 +107,15 @@ rem Ship precompiled seed (.bin): mmap at startup, ime_open 0.3 ms vs 42 ms text
 if exist "%ROOT%\data\bigram_seed.bin" copy /Y "%ROOT%\data\bigram_seed.bin" "%PKG%\bigram_seed.bin" >nul
 if exist "%ROOT%\data\bigram_seed.bin" if exist "%PKG%\bigram_seed.txt" del "%PKG%\bigram_seed.txt" >nul
 if not exist "%ROOT%\data\bigram_seed.bin" if exist "%ROOT%\data\bigram_seed.txt" copy /Y "%ROOT%\data\bigram_seed.txt" "%PKG%\bigram_seed.txt" >nul
-rem Neural reranker model (optional): engine loads <cand dir>\reranker when
-rem compiled with DAPENGIME_HAVE_RERANK; harmless when absent (rerank stays off).
+rem Neural reranker model: engine loads <cand dir>\reranker (compiled in on
+rem every platform); when absent the runtime degrades gracefully (no rerank).
 if exist "%ROOT%\models\reranker-8m\lm_step.ort" (
     if not exist "%PKG%\reranker" mkdir "%PKG%\reranker"
     copy /Y "%ROOT%\models\reranker-8m\lm_step.ort" "%PKG%\reranker\" >nul
     copy /Y "%ROOT%\models\reranker-8m\model.json"  "%PKG%\reranker\" >nul
     copy /Y "%ROOT%\models\reranker-8m\vocab.json"  "%PKG%\reranker\" >nul
 )
-rem onnxruntime DLL next to the engine DLL (only needed when rerank compiled in).
+rem onnxruntime DLL next to the engine DLL (rerank is always compiled in).
 if exist "%ORT_ROOT%\lib\onnxruntime.dll" copy /Y "%ORT_ROOT%\lib\onnxruntime.dll" "%PKG%\" >nul
 copy /Y "%OUT%\ime_tsf.dll"          "%PKG%\ime_tsf.dll"    >nul
 
