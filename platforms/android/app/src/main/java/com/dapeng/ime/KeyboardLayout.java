@@ -639,8 +639,8 @@ public class KeyboardLayout extends LinearLayout {
     }
 
     /**
-     * 第一页：四行 = 声母 23 个 + 零声母成字韵母 10 个（3 行，每行 11 键）+ 功能底行。
-     * 零声母韵母用淡蓝底、深蓝字与声母区分，点一下直接把这个音节送进会话。
+     * 第一页：三行 QWERTY 排布 23 个声母（8+8+7），第 3 行末尾一个「空」键；
+     * 点声母进该声母的韵母页，点「空」进零声母韵母页。
      */
     private void buildSyInitialKeys() {
         String[][] rows = {SyllableLayout.ROW1, SyllableLayout.ROW2, SyllableLayout.ROW3};
@@ -648,14 +648,18 @@ public class KeyboardLayout extends LinearLayout {
             LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(HORIZONTAL);
             for (final String key : keys) {
-                final boolean initial = SyllableLayout.isInitial(key);
+                if (SyllableLayout.isEmptyKey(key)) {
+                    TextView tv = newKeyView("空");
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+                    tv.setTextColor(Color.rgb(120, 120, 120));
+                    tv.setBackground(keyBg(Color.rgb(245, 245, 245),
+                            Color.rgb(225, 225, 225), 8));
+                    bindKey(tv, this::onSyEmptyKey, null);
+                    row.addView(tv, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+                    continue;
+                }
                 TextView tv = newKeyView(key);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, syKeyTextSize(key));
-                if (!initial) {
-                    tv.setTextColor(Color.rgb(28, 68, 148));
-                    tv.setBackground(keyBg(Color.rgb(232, 241, 255),
-                            Color.rgb(203, 221, 252), 8));
-                }
                 bindKey(tv, () -> onSyInitialKey(key), null);
                 row.addView(tv, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
             }
@@ -668,16 +672,20 @@ public class KeyboardLayout extends LinearLayout {
         if (SyllableLayout.isInitial(key)) {
             syInitial = key;
             buildKeys();
-        } else {
-            listener.onSyllable(key);   /* 零声母：一键出一个完整音节 */
         }
     }
 
+    /** 点「空」键：进零声母韵母页（syInitial 置为空串标记，区别于 null=第一页）。 */
+    private void onSyEmptyKey() {
+        syInitial = SyllableLayout.EMPTY_KEY;
+        buildKeys();
+    }
+
     /**
-     * 第二页：顶部「声母 x · 选韵母 + 取消」，下面只列这个声母真正能拼的韵母。
-     * 固定 3 行，列数按韵母数量取 3..9，键宽均匀；总高与第一页对齐
-     * （24+50×3+58=232dp），两页切换时键盘不跳。选完拼成
-     * 「声母+韵母」整串送进会话并切回第一页，方便连续打下一个音节。
+     * 第二页：顶部「声母 x · 选韵母 + 取消」或「零声母 · 选韵母 + 取消」，
+     * 下面列韵母。声母页固定 3 行，列数按韵母数量取 3..9；零声母页固定 2 行 × 5 键。
+     * 总高与第一页对齐（24+50×3+58=232dp），两页切换时键盘不跳。选完拼成
+     * 「声母+韵母」或「韵母」整串送进会话并切回第一页，方便连续打下一个音节。
      */
     private void buildSyFinalKeys() {
         final String initial = syInitial;
@@ -685,9 +693,15 @@ public class KeyboardLayout extends LinearLayout {
             buildSyInitialKeys();
             return;
         }
-        String[] finals = SyllableLayout.finalsFor(initial);
-        keyArea.addView(buildSyHeader(initial), rowParams(24));
-        final int cols = Math.min(9, Math.max(1, (finals.length + 2) / 3));
+        final boolean zero = SyllableLayout.EMPTY_KEY.equals(initial);
+        String[] finals = zero ? SyllableLayout.ZERO_FINALS : SyllableLayout.finalsFor(initial);
+        keyArea.addView(buildSyHeader(zero ? null : initial), rowParams(24));
+        final int cols;
+        if (zero) {
+            cols = 5;   /* 零声母页固定 2 行 × 5 键 */
+        } else {
+            cols = Math.min(9, Math.max(1, (finals.length + 2) / 3));
+        }
         final int rows = (finals.length + cols - 1) / cols;
         for (int r = 0; r < rows; ++r) {
             LinearLayout row = new LinearLayout(getContext());
@@ -717,7 +731,7 @@ public class KeyboardLayout extends LinearLayout {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(px(8), 0, px(4), 0);
         TextView title = new TextView(getContext());
-        title.setText("声母 " + initial + "  ·  选韵母");
+        title.setText(initial == null ? "零声母  ·  选韵母" : "声母 " + initial + "  ·  选韵母");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         title.setTextColor(Color.rgb(54, 88, 160));
         title.setSingleLine(true);
@@ -742,7 +756,11 @@ public class KeyboardLayout extends LinearLayout {
         if (initial == null) return;
         syInitial = null;
         buildKeys();                          /* 立刻回第一页，准备下一个音节 */
-        listener.onSyllable(initial + finalKey);
+        if (SyllableLayout.EMPTY_KEY.equals(initial)) {
+            listener.onSyllable(finalKey);   /* 零声母：韵母即完整音节 */
+        } else {
+            listener.onSyllable(initial + finalKey);
+        }
     }
 
     private void cancelSyInitial() {

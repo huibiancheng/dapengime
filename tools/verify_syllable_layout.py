@@ -26,8 +26,9 @@ FINALS = [
     "uang", "ue",
 ]
 INITIALS = [
-    "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
-    "zh", "ch", "sh", "r", "z", "c", "s", "y", "w",
+    "q", "w", "zh", "r", "t", "ch", "sh", "y",
+    "s", "d", "f", "g", "h", "j", "k", "l",
+    "z", "x", "c", "b", "n", "m", "p",
 ]
 
 
@@ -38,7 +39,8 @@ def parse_java():
         m = re.search(name + r"\s*=\s*\{(.*?)\};", text, re.S)
         if not m:
             raise SystemExit(f"找不到 {name} 数组")
-        rows[name] = re.findall(r'"([a-z]+)"', m.group(1))
+        rows[name] = re.findall(r'"([a-z]*)"', m.group(1))
+    # ROW3 里的空键写成 ""，正则 [a-z]* 能匹配到空串；但 INITIALS 不含空键
     table = {}
     for ini, finals in re.findall(r'put\(m,\s*"([a-z]+)",\s*"([a-z ]*)"\);', text):
         table[ini] = finals.split()
@@ -69,15 +71,15 @@ def main():
     errors = []
     if rows["INITIALS"] != INITIALS:
         errors.append(f"INITIALS 顺序不一致: {rows['INITIALS']}")
-    for name in ("ROW1", "ROW2", "ROW3"):
-        if len(rows[name]) != 11:
-            errors.append(f"{name} 不是 11 键: {len(rows[name])}")
-    row_initials = [k for r in ("ROW1", "ROW2", "ROW3") for k in rows[r] if k in table]
-    row_zero = [k for r in ("ROW1", "ROW2", "ROW3") for k in rows[r] if k not in table]
+    for name, expect_len in (("ROW1", 8), ("ROW2", 8), ("ROW3", 8)):
+        if len(rows[name]) != expect_len:
+            errors.append(f"{name} 不是 {expect_len} 键: {len(rows[name])}")
+    row_initials = [k for r in ("ROW1", "ROW2", "ROW3") for k in rows[r] if k and k in table]
+    row_empty = [k for r in ("ROW1", "ROW2", "ROW3") for k in rows[r] if not k]
     if sorted(row_initials) != sorted(INITIALS):
         errors.append(f"第一页声母与表不一致: {row_initials}")
-    if row_zero != rows["ZERO_FINALS"]:
-        errors.append(f"第一页零声母韵母与 ZERO_FINALS 不一致: {row_zero}")
+    if len(row_empty) != 1:
+        errors.append(f"第一页空键应恰 1 个，实际 {len(row_empty)}")
     if sorted(zero) != sorted(rows["ZERO_FINALS"]):
         errors.append(f"零声母韵母期望 {zero}，Java 写的是 {sorted(rows['ZERO_FINALS'])}")
     for ini in INITIALS:
@@ -92,8 +94,8 @@ def main():
         for e in errors:
             print("  -", e)
         return 1
-    print(f"[OK] 第一页 {len(row_initials)} 声母 + {len(row_zero)} 零声母韵母，"
-          f"第二页共 {total - len(row_zero)} 个声母韵母音节，合计 {total} 音节与 keys.bin 一致")
+    print(f"[OK] 第一页 {len(row_initials)} 声母 + 1 空键，"
+          f"第二页共 {total - len(zero)} 个声母韵母音节 + {len(zero)} 个零声母音节，合计 {total} 音节与 keys.bin 一致")
     return 0
 
 

@@ -10,7 +10,7 @@ import java.util.Set;
  *
  * <p>守住三件事：
  * <ul>
- *   <li>第一页 3 行各 11 键：23 个声母 + 10 个零声母韵母，不重不漏</li>
+ *   <li>第一页 QWERTY 排布 3 行（8+8+7）：23 个声母 + 1 个空键，不重不漏</li>
  *   <li>每个声母的韵母页非空、不重复，拼出的音节都是小写字母且总数为
  *       404 个（词典里真正能出单字的音节；数据来自 data/keys.bin 扫描）</li>
  *   <li>ü 的显示与内部输入值映射正确：键帽显示 ü / üe，送进引擎的是 v / ve</li>
@@ -39,27 +39,27 @@ public final class SyllableLayoutTest {
     }
 
     private static void testFirstPageLayout() {
-        System.out.println("[1] 第一页三行键位");
-        check("第 1 行 11 键", SyllableLayout.ROW1.length == 11, "len=" + SyllableLayout.ROW1.length);
-        check("第 2 行 11 键", SyllableLayout.ROW2.length == 11, "len=" + SyllableLayout.ROW2.length);
-        check("第 3 行 11 键", SyllableLayout.ROW3.length == 11, "len=" + SyllableLayout.ROW3.length);
+        System.out.println("[1] 第一页 QWERTY 排布");
+        check("第 1 行 8 键", SyllableLayout.ROW1.length == 8, "len=" + SyllableLayout.ROW1.length);
+        check("第 2 行 8 键", SyllableLayout.ROW2.length == 8, "len=" + SyllableLayout.ROW2.length);
+        check("第 3 行 8 键（含空键）", SyllableLayout.ROW3.length == 8, "len=" + SyllableLayout.ROW3.length);
 
         Set<String> seen = new HashSet<>();
         List<String> initials = new ArrayList<>();
-        List<String> zeroFinals = new ArrayList<>();
+        int emptyCount = 0;
         for (String[] row : new String[][]{SyllableLayout.ROW1, SyllableLayout.ROW2, SyllableLayout.ROW3}) {
             for (String k : row) {
+                if (SyllableLayout.isEmptyKey(k)) {
+                    emptyCount++;
+                    continue;
+                }
                 check("键位不重复：" + k, seen.add(k), "重复出现");
-                if (SyllableLayout.isInitial(k)) initials.add(k);
-                else zeroFinals.add(k);
+                check("是声母：" + k, SyllableLayout.isInitial(k), k + " 不是声母");
+                initials.add(k);
             }
         }
         check("声母 23 个", initials.size() == 23, "实际 " + initials.size());
-        check("零声母韵母 10 个", zeroFinals.size() == 10, "实际 " + zeroFinals.size());
-        check("ZERO_FINALS 与第三页零声母键一致",
-                zeroFinals.size() == SyllableLayout.ZERO_FINALS.length
-                        && zeroFinals.containsAll(java.util.Arrays.asList(SyllableLayout.ZERO_FINALS)),
-                "zero=" + zeroFinals);
+        check("空键 1 个", emptyCount == 1, "实际 " + emptyCount);
         check("INITIALS 表与键位一致",
                 initials.size() == SyllableLayout.INITIALS.length
                         && initials.containsAll(java.util.Arrays.asList(SyllableLayout.INITIALS)),
@@ -67,17 +67,17 @@ public final class SyllableLayoutTest {
         for (String f : SyllableLayout.ZERO_FINALS) {
             check("零声母韵母不是声母：" + f, !SyllableLayout.isInitial(f), f + " 被当成声母");
         }
+        check("空键不是声母", !SyllableLayout.isInitial(SyllableLayout.EMPTY_KEY), "空键被当成声母");
     }
 
     private static void testFinalTables() {
         System.out.println("[2] 声母 → 韵母页");
         check("未知声母返回空", SyllableLayout.finalsFor("xx").length == 0, "应为空");
         check("null 声母返回空", SyllableLayout.finalsFor(null).length == 0, "应为空");
+        check("空键返回空", SyllableLayout.finalsFor(SyllableLayout.EMPTY_KEY).length == 0, "应为空");
 
         int total = 0;
-        for (String ini : SyllableLayout.ROW1) total += checkInitial(ini);
-        for (String ini : SyllableLayout.ROW2) total += checkInitial(ini);
-        total += checkInitial("w");
+        for (String ini : SyllableLayout.INITIALS) total += checkInitial(ini);
         check("声母 + 韵母音节总数 394", total == 394, "实际 " + total);
         check("加上 10 个零声母音节共 404", total + SyllableLayout.ZERO_FINALS.length == 404,
                 "实际 " + (total + SyllableLayout.ZERO_FINALS.length));

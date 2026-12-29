@@ -8,8 +8,9 @@ import java.util.Map;
  * 声韵双拼双键盘的键位与「声母 → 可拼韵母」对照表（纯 Java，不引用 Android 类型）。
  *
  * <p>设计目标：不背字母映射，每个音节两键（声母 → 韵母）或一键（零声母成字韵母）。
- * 第一页是 3 行共 33 个键：23 个声母 + 10 个能单独成字的零声母韵母；
- * 点声母后第二页只列这个声母真正能拼的韵母，选完拼成一个完整拼音音节送进会话。
+ * 第一页按 QWERTY 键盘排布 23 个声母（3 行 8+8+7），第 3 行末尾一个「空」键；
+ * 点声母后第二页只列这个声母真正能拼的韵母，点「空」后第二页列零声母成字韵母
+ * （2 行 × 5 键），选完拼成一个完整拼音音节送进会话。
  *
  * <p>表里的组合不是手抄的：从 data/keys.bin 里扫出所有「至少有一个单字候选」
  * 的拼音键（共 404 个音节），按声母归并出每个声母可拼的韵母；没有单字候选的
@@ -21,14 +22,22 @@ public final class SyllableLayout {
     private SyllableLayout() {
     }
 
-    /** 第一页第 1 行：唇音 / 舌尖中音 / 舌根音，共 11 个声母。 */
+    /** 「空」键的内部标识：点它进零声母韵母页，不是声母也不是韵母。 */
+    public static final String EMPTY_KEY = "";
+
+    /** 第一页第 1 行：QWERTY 上排，8 键（q w zh r t ch sh y）。 */
     public static final String[] ROW1 = {
-            "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h"
+            "q", "w", "zh", "r", "t", "ch", "sh", "y"
     };
 
-    /** 第一页第 2 行：舌面音 / 翘舌音 / 平舌音 / y，共 11 个声母。 */
+    /** 第一页第 2 行：QWERTY 中排，8 键（s d f g h j k l）。 */
     public static final String[] ROW2 = {
-            "j", "q", "x", "zh", "ch", "sh", "r", "z", "c", "s", "y"
+            "s", "d", "f", "g", "h", "j", "k", "l"
+    };
+
+    /** 第一页第 3 行：QWERTY 下排，8 键（z x c b n m p + 空键）。 */
+    public static final String[] ROW3 = {
+            "z", "x", "c", "b", "n", "m", "p", ""
     };
 
     /** 零声母下能单独成字的韵母（来自词典实际可出字的键，不含无字的 ei/eng）。 */
@@ -36,16 +45,15 @@ public final class SyllableLayout {
             "a", "o", "e", "ai", "ao", "ou", "an", "en", "ang", "er"
     };
 
-    /** 第一页第 3 行：声母 w + 10 个零声母韵母，共 11 个键。 */
-    public static final String[] ROW3 = {
-            "w", "a", "o", "e", "ai", "ao", "ou", "an", "en", "ang", "er"
-    };
-
     /** 声母顺序（与第一页三行里的声母出现顺序一致），供测试核对。 */
     public static final String[] INITIALS = {
-            "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h",
-            "j", "q", "x", "zh", "ch", "sh", "r", "z", "c", "s", "y", "w"
+            "q", "w", "zh", "r", "t", "ch", "sh", "y",
+            "s", "d", "f", "g", "h", "j", "k", "l",
+            "z", "x", "c", "b", "n", "m", "p"
     };
+
+    /** 空键在 Java 源码里的字面量（verify 脚本按 "" 匹配）。 */
+    public static final String EMPTY_KEY_LITERAL = "";
 
     private static final String[] EMPTY = new String[0];
 
@@ -90,9 +98,14 @@ public final class SyllableLayout {
         return f == null ? EMPTY : f;
     }
 
-    /** 该键是不是声母（第一页里剩下的就是零声母韵母）。 */
+    /** 该键是不是声母（空键和零声母韵母都不是声母）。 */
     public static boolean isInitial(String key) {
-        return key != null && FINALS.containsKey(key);
+        return key != null && !key.isEmpty() && FINALS.containsKey(key);
+    }
+
+    /** 该键是不是「空」键（点它进零声母韵母页）。 */
+    public static boolean isEmptyKey(String key) {
+        return key == null || key.isEmpty();
     }
 
     /**
