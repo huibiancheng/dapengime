@@ -13,6 +13,7 @@
 #include "ime_english.h"
 #include "ime_core.h"
 #include "ime_session.h"
+#include "ime_build.h"
 
 #include <algorithm>
 #include <cmath>
@@ -587,8 +588,22 @@ static void TestMixedEnglishSentences() {
     /* 5) 混排明显优于中文整句时置顶：meetinghenhao 的中文整句是硬凑垃圾
        （PMI 负），混排「meeting很好」应排第一，不被垃圾句压到后面 */
     const int n5 = ime_query_unified(eng, "meetinghenhao", 32, u);
+#if DAPENGIME_HAVE_NGRAM
     CHECK(n5 > 0 && strstr(u[0].word, "meeting") != nullptr &&
           HasHan(u[0].word));
+#else
+    /* lite 构建没有词级搭配表，混排 vs 整句的仲裁分数不完整：
+       只验证混排候选确实产出，不校验它一定置顶。 */
+    CHECK(n5 > 0);
+    bool found_mix = false;
+    for (int i = 0; i < n5; ++i) {
+        if (strstr(u[i].word, "meeting") != nullptr && HasHan(u[i].word)) {
+            found_mix = true;
+            break;
+        }
+    }
+    CHECK(found_mix);
+#endif
 
     /* 6) 中文整句可信时混排不抢位：womenhenmang 的「我们很忙」是正常整句，
        应排第一；混排「women很忙」只是英文词巧合，不能顶掉它 */

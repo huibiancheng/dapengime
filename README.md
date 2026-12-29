@@ -2,7 +2,7 @@
 
 一个共享核心、四端原生宿主的中文输入法项目。**不做云端、不做账号、不做遥测**：所有词典数据和用户词频都留在本机。
 
-> 普通用户请阅读 [用户手册](USER_GUIDE.md)；本文档面向开发者和贡献者；性能与质量规格见 [BENCHMARK.md](BENCHMARK.md)。
+> 普通用户请阅读 [用户手册](USER_GUIDE.md)；本文档面向开发者和贡献者；性能与质量规格见 [BENCHMARK.md](BENCHMARK.md)，精简版（lite）规格见 [docs/LITE.md](docs/LITE.md)。
 
 ## 特性一览
 
@@ -80,6 +80,16 @@
 | 表情索引 | `emoji.bin` 0.5 MB，3781 个表情 / 2.9 万关键词（CLDR 中英文名 + 拼音） |
 | 英文词库 | `eng.bin` 0.4 MB，30119 个英文词（SUBTLEX-US 字幕词频 Top 3 万 + 人工精选互联网/科技词）；不随安装包分发，从 Release 按需下载 |
 | 查询延迟 | 逐键输入（`ImeSession`，39 段回归语料）p50 0.79 ms / p99 3.7 ms（性能档绑 P 核，含神经重排；power-saver 绑核 p50 1.44 ms / p99 6.6 ms，见下方逐键输入性能）；前缀查询 ~50 µs；模糊搜索 d=3 约 3 ms、d=5 约 12 ms（节点预算上限 30 万） |
+
+### lite 版（精简构建）
+
+同一份核心源码加 `-DDAPENGIME_LITE=1` 编译：不编入端侧神经重排（无需 onnxruntime）、
+不加载词级/字级 ngram 表，安装包只带基础词库（简拼/表情索引可选）。实测
+**deb 45.7 MB → 15.2 MB、常驻内存 84.3 MB → 27.0 MB、逐键延迟 p50 1.30 ms → 0.67 ms**；
+全拼/简拼/混拼/整句组句/用户词学习全部保留，只牺牲整句歧义消解的排序质量。
+面向车机、工业 HMI、嵌入式终端与低配信创设备。规格与复现命令见
+[docs/LITE.md](docs/LITE.md)；打包：`bash packaging/linux/deb/build-deb.sh --lite`，
+Android 侧 CMake 加 `-DDAPENGIME_LITE=ON`。
 
 ## 设计原则
 

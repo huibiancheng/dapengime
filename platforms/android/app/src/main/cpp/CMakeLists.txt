@@ -36,19 +36,28 @@ target_compile_options(dapengime_core PRIVATE -fexceptions)
 # 移动端：整句 DP beam 收半档（见 core/src/ime_sentence.cpp 的 DAPENGIME_MOBILE）
 target_compile_definitions(dapengime_core PRIVATE DAPENGIME_MOBILE)
 
-# 端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，ONNX）：全平台编入，
-# ort 是硬依赖——头文件与 arm64 运行库任一缺失直接 FATAL（不再降级跳过）。
+# 精简构建开关：-DDAPENGIME_LITE=ON 时不编入神经重排（无需 ort）、不加载 ngram 表，
+# 源码不变，走 core/include/ime_build.h 的条件编译。默认 OFF，与常规构建一致。
+option(DAPENGIME_LITE "Lite build: no ONNX rerank, no ngram tables" OFF)
+
+# 端侧神经重排（msime/pinyin-ime-keystroke-reranker-8M，ONNX）：常规构建全平台
+# 编入，ort 是硬依赖——头文件与 arm64 运行库任一缺失直接 FATAL（不再降级跳过）。
 # 依赖由 tools/fetch_onnxruntime.sh 下载解包（gitignore，不入库）。
-set(ORT_INC "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime/include")
-set(ORT_SO "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a/libonnxruntime.so")
-if(NOT EXISTS "${ORT_INC}/onnxruntime/onnxruntime_cxx_api.h" OR NOT EXISTS "${ORT_SO}")
-    message(FATAL_ERROR "dapengime: 缺少 onnxruntime（重排为硬依赖），先运行 tools/fetch_onnxruntime.sh")
+if(DAPENGIME_LITE)
+    target_compile_definitions(dapengime_core PRIVATE DAPENGIME_LITE=1)
+    message(STATUS "dapengime: LITE 构建（无神经重排 / 无 ngram 表），跳过 onnxruntime")
+else()
+    set(ORT_INC "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime/include")
+    set(ORT_SO "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a/libonnxruntime.so")
+    if(NOT EXISTS "${ORT_INC}/onnxruntime/onnxruntime_cxx_api.h" OR NOT EXISTS "${ORT_SO}")
+        message(FATAL_ERROR "dapengime: 缺少 onnxruntime（重排为硬依赖），先运行 tools/fetch_onnxruntime.sh")
+    endif()
+    add_library(onnxruntime SHARED IMPORTED)
+    set_target_properties(onnxruntime PROPERTIES IMPORTED_LOCATION "${ORT_SO}")
+    target_include_directories(dapengime_core PRIVATE "${ORT_INC}")
+    target_link_libraries(dapengime_core PRIVATE onnxruntime)
+    message(STATUS "dapengime: 端侧神经重排已编入 (onnxruntime ${ORT_SO})")
 endif()
-add_library(onnxruntime SHARED IMPORTED)
-set_target_properties(onnxruntime PROPERTIES IMPORTED_LOCATION "${ORT_SO}")
-target_include_directories(dapengime_core PRIVATE "${ORT_INC}")
-target_link_libraries(dapengime_core PRIVATE onnxruntime)
-message(STATUS "dapengime: 端侧神经重排已编入 (onnxruntime ${ORT_SO})")
 
 add_library(dapengime SHARED ime_jni.cpp)
 target_link_libraries(dapengime PRIVATE dapengime_core)

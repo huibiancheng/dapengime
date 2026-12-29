@@ -26,6 +26,9 @@
  */
 
 #include "ime_rerank.h"
+#include "ime_build.h"
+
+#if DAPENGIME_HAVE_RERANK
 
 #include <onnxruntime/onnxruntime_cxx_api.h>
 
@@ -578,3 +581,23 @@ bool NeuralRerankScore(void* reranker, const std::string& context,
     if (!rr) return false;
     return rr->Score(context, texts, scores);
 }
+
+#else  /* DAPENGIME_LITE：不编入 onnxruntime，重排恒不可用 */
+
+/* 三个入口保持与常规构建完全相同的签名，core 侧调用点不需要任何条件编译。
+   Open 恒返回 nullptr，引擎按「模型缺失」路径静默降级：整句候选仍按
+   n-best 顺序直接上屏，不做神经重排。 */
+
+void* NeuralRerankOpen(const char* /*dir*/) {
+    return nullptr;
+}
+
+void NeuralRerankClose(void* /*reranker*/) {}
+
+bool NeuralRerankScore(void* /*reranker*/, const std::string& /*context*/,
+                       const std::vector<std::string>& /*texts*/,
+                       std::vector<float>& /*scores*/) {
+    return false;
+}
+
+#endif  // DAPENGIME_HAVE_RERANK

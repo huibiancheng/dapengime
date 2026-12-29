@@ -24,6 +24,7 @@
 
 #include "ime_internal.h"
 #include "ime_rerank.h"
+#include "ime_build.h"
 #include "ime_config.h"
 
 std::string g_last_error;
@@ -90,6 +91,7 @@ std::string JoinPath(const std::string& dir, const std::string& name) {
 }
 
 /* 字级搭配种子与候选表同目录：优先 bigram_seed.bin，缺失时退回 .txt */
+#if DAPENGIME_HAVE_NGRAM
 std::string SeedBigramBinPathOf(const char* cand_path) {
     std::string p(cand_path ? cand_path : "");
     size_t sep = p.find_last_of("\\/");
@@ -127,15 +129,18 @@ std::string WordUnigramPathOf(const char* cand_path) {
     if (sep == std::string::npos) return "word_unigram.bin";
     return p.substr(0, sep + 1) + "word_unigram.bin";
 }
+#endif  // DAPENGIME_HAVE_NGRAM
 
 /* 端侧神经重排器模型目录：候选表同级的 reranker/ 子目录，放 lm_step.ort /
    model.json / vocab.json。目录或文件缺失时重排自动关闭（句柄为 nullptr）。 */
+#if DAPENGIME_HAVE_RERANK
 std::string RerankerDirOf(const char* cand_path) {
     std::string p(cand_path ? cand_path : "");
     size_t sep = p.find_last_of("\\/");
     if (sep == std::string::npos) return "reranker";
     return p.substr(0, sep + 1) + "reranker";
 }
+#endif  // DAPENGIME_HAVE_RERANK
 
 /* 用户 bigram 与 user.txt 同目录，固定叫 bigram.txt */
 std::string BigramPathOf(const std::string& user_path) {
@@ -193,6 +198,10 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
         eng->has_bigram_path = true;
         LoadBigram(eng->bigram_path, eng->bigram);
     }
+    /* 以下四张 ngram 表只在常规构建加载（均为可选文件，缺失即降级）。
+       DAPENGIME_LITE 不加载也不随包分发：整句解码退回词典 unigram 权重，
+       重排退化成纯候选顺序，全拼 / 简拼 / 组句逻辑本身不受影响。 */
+#if DAPENGIME_HAVE_NGRAM
     /* 字级搭配种子：优先 mmap 预编译索引，缺失时退回文本解析。
        都没有就当没有，组句退化成纯 unigram */
     if (!eng->seed_bin.open(SeedBigramBinPathOf(cand_path).c_str())) {
@@ -204,6 +213,7 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
     eng->word_tri.open(WordTrigramPathOf(cand_path).c_str(), kWordTriMagic);
     /* 词频 unigram：整句解码优先用新语料词频，缺失时退回词典权重 */
     eng->word_uni.open(WordUnigramPathOf(cand_path).c_str(), kWordUniMagic);
+#endif  // DAPENGIME_HAVE_NGRAM
     /* 简拼索引是可选的：老安装包里没有 abbrev.bin 就静默降级 */
     eng->abbrev.open(AbbrevPathOf(cand_path).c_str());
     eng->abbrev.attach(&eng->fst, &eng->cand);
@@ -254,15 +264,19 @@ IME_API ImeEngine* ime_open(const char* fst_path, const char* keys_path,
        按目录反序扫描，找到的第一份为准。 */
     eng->pro.set_dirs(data_dirs);
     eng->pro.load_all();
-    /* 端侧神经重排器：全平台编入（ort 硬依赖，各平台构建脚本保证）。
+#if DAPENGIME_HAVE_RERANK
+    /* 端侧神经重排器：常规构建全平台编入（ort 硬依赖，各平台构建脚本保证）。
        模型目录/文件缺失或加载失败时句柄为 nullptr，整句重排自动跳过，
-       不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试对比用）。 */
+       不影响任何现有行为。DAPENGIME_RERANK=0 可显式关闭（测试对比用）。
+       DAPENGIME_LITE 下 NeuralRerankOpen 是恒返 nullptr 的桩，reranker
+       保持空，整句直接按 n-best 顺序上屏。 */
     {
         const char* rr_env = std::getenv("DAPENGIME_RERANK");
         if (!rr_env || rr_env[0] != '0') {
             eng->reranker = NeuralRerankOpen(RerankerDirOf(cand_path).c_str());
         }
     }
+#endif  // DAPENGIME_HAVE_RERANK
     return eng;
 }
 

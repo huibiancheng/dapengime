@@ -19,6 +19,16 @@ OUT="$ROOT/build"
 FAIL=0
 CXX=${CXX:-g++}
 
+# 精简构建模式：DAPENGIME_LITE=1 时不编入神经重排、不加载 ngram 表，
+# 编译不再要求 onnxruntime；用于验证"只带基础词库也能正常打字"。
+LITE="${DAPENGIME_LITE:-0}"
+if [ "$LITE" = 1 ]; then
+    BUILD_DEFS="-DDAPENGIME_LITE=1"
+    echo "[lite] 精简构建：无神经重排 / 无 ngram 表，不要求 onnxruntime"
+else
+    BUILD_DEFS=""
+fi
+
 mkdir -p "$OUT/obj"
 
 # --- [1/10] core objects ------------------------------------------------------
@@ -26,20 +36,21 @@ mkdir -p "$OUT/obj"
 # include（平台无关），运行库链接系统 libonnxruntime。缺 ort 直接报错。
 echo "[1/10] Compiling core sources ..."
 ORT_INC="$ROOT/platforms/android/app/src/main/cpp/onnxruntime/include"
-if [ ! -f "$ORT_INC/onnxruntime/onnxruntime_cxx_api.h" ]; then
+if [ "$LITE" != 1 ] && [ ! -f "$ORT_INC/onnxruntime/onnxruntime_cxx_api.h" ]; then
     echo "缺少 onnxruntime 头（$ORT_INC），先跑 tools/fetch_onnxruntime.sh" >&2
     exit 1
 fi
 CORE="ime_fst ime_core ime_session ime_t9 ime_emoji ime_english ime_pro ime_user_trie ime_config ime_tables ime_fuzzy ime_sentence ime_query ime_query_t9 ime_rerank"
 OBJS=""
 for s in $CORE; do
-    "$CXX" -std=c++17 -O2 -I"$ROOT/core/include" -I"$ORT_INC" -c "$ROOT/core/src/$s.cpp" -o "$OUT/obj/$s.o" || exit 1
+    "$CXX" -std=c++17 -O2 $BUILD_DEFS -I"$ROOT/core/include" -I"$ORT_INC" -c "$ROOT/core/src/$s.cpp" -o "$OUT/obj/$s.o" || exit 1
     OBJS="$OBJS $OUT/obj/$s.o"
 done
 
 # --- [2/10] test executables --------------------------------------------------
 echo "[2/10] Linking test executables ..."
 ORT_LIB=""
+if [ "$LITE" != 1 ]; then
 for cand_lib in "/usr/lib/x86_64-linux-gnu" "/usr/lib/x86_64-linux-gnu/ort"; do
     if [ -f "$cand_lib/libonnxruntime.so.1.32" ]; then
         ORT_LIB="-L$cand_lib -l:libonnxruntime.so.1.32 -Wl,-rpath,$cand_lib"
@@ -50,8 +61,9 @@ if [ -z "$ORT_LIB" ]; then
     echo "缺少 libonnxruntime.so.1.32（sudo apt install libonnxruntime1.32）" >&2
     exit 1
 fi
+fi
 for t in test_regress test_config test_user_trie test_learn test_english test_pro test_alt_split test_core; do
-    "$CXX" -std=c++17 -O2 -I"$ROOT/core/include" -I"$ROOT/core/src" -I"$ROOT/test" \
+    "$CXX" -std=c++17 -O2 $BUILD_DEFS -I"$ROOT/core/include" -I"$ROOT/core/src" -I"$ROOT/test" \
         "$ROOT/test/$t.cpp" $OBJS -o "$OUT/$t" -lpthread $ORT_LIB || exit 1
 done
 
@@ -75,6 +87,12 @@ else
     echo "      [SKIP] no working python found (needed for manifest / builder checks)"
 fi
 
+if [ "$LITE" = 1 ]; then
+    # lite 版没有 ngram 表与神经重排，整句/候选的排序质量按设计退化：
+    # test_regress / test_alt_split 断言的是具体排序结果，不能作为 lite 的门槛。
+    # 功能正确性由 test_core / test_learn / test_pro / test_english 覆盖。
+    echo "[4/10] test_regress  [SKIP] lite 构建：排序质量断言依赖 ngram/重排"
+else
 echo "[4/10] test_regress (regression assertions, 神经重排已编入) ..."
 # 重排全平台编入后，LM 有 2 条已知权衡失败（P4 标定接受、OPTIMIZATION_PLAN 记档、
 # 留给 P5 特征模型修）：zheshike 首位成「这是可」（应「这时刻」）、dongsitong 首位
@@ -93,6 +111,7 @@ if [ -n "$NEW_FAILS" ] || { [ "$REG_RC" -ne 0 ] && [ "$KNOWN_FAILS" -eq 0 ]; }; 
 else
     [ "$KNOWN_FAILS" -gt 0 ] && echo "[4/10] 已知权衡失败 $KNOWN_FAILS 条（zheshike/dongsitong，白名单豁免）"
 fi
+fi  # LITE
 
 echo "[5/10] test_config ..."
 if "$OUT/test_config"; then :; else FAIL=1; fi
@@ -111,8 +130,12 @@ if "$OUT/test_english"; then :; else FAIL=1; fi
 echo "[8b/10] test_pro (专业词库 + 用户词清空) ..."
 if "$OUT/test_pro"; then :; else FAIL=1; fi
 
+if [ "$LITE" = 1 ]; then
+    echo "[8c/10] test_alt_split  [SKIP] lite 构建：备选切分排序依赖 ngram/重排"
+else
 echo "[8c/10] test_alt_split (备选切分默认开启 + 手打 ') ..."
 if "$OUT/test_alt_split"; then :; else FAIL=1; fi
+fi
 
 echo "[9/10] test_core (smoke) ..."
 rm -f "$OUT/test_core_user.txt"

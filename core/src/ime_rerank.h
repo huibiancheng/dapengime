@@ -7,8 +7,10 @@
  * 模型：msime/pinyin-ime-keystroke-reranker-8M（字级因果 LM，8.2MB uint8 图）。
  * 它不解拼音，只对已产出的候选串按左上下文打分（每字平均对数概率）。
  *
- * 实现集中在 ime_rerank.cpp，依赖 onnxruntime C++ API。全平台编入（ort 是
- * 硬依赖）：Linux/安卓/Windows/macOS 的构建脚本都负责备好 ort 头与运行库。
+ * 实现集中在 ime_rerank.cpp，依赖 onnxruntime C++ API。常规构建全平台编入
+ * （ort 是硬依赖）；`-DDAPENGIME_LITE=1` 的精简构建不编入本实现，改由同文件
+ * 内的降级桩提供同名空实现，于是不依赖 ort、重排恒不可用。
+ * Linux/安卓/Windows/macOS 的构建脚本都负责备好 ort 头与运行库。
  * iOS 暂未接入（官方无 iOS 预编译产物，等 Mac 上出 xcframework）。
  * 模型文件缺失时 NeuralRerankOpen 返回 nullptr，运行时静默降级。
  *
