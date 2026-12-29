@@ -84,12 +84,23 @@
 ### lite 版（精简构建）
 
 同一份核心源码加 `-DDAPENGIME_LITE=1` 编译：不编入端侧神经重排（无需 onnxruntime）、
-不加载词级/字级 ngram 表，安装包只带基础词库（简拼/表情索引可选）。实测
-**deb 45.7 MB → 15.2 MB、常驻内存 84.3 MB → 27.0 MB、逐键延迟 p50 1.30 ms → 0.67 ms**；
+不加载词级/字级 ngram 表，安装包只带基础词库（简拼/表情索引可选）。
 全拼/简拼/混拼/整句组句/用户词学习全部保留，只牺牲整句歧义消解的排序质量。
-面向车机、工业 HMI、嵌入式终端与低配信创设备。规格与复现命令见
-[docs/LITE.md](docs/LITE.md)；打包：`bash packaging/linux/deb/build-deb.sh --lite`，
-Android 侧 CMake 加 `-DDAPENGIME_LITE=ON`。
+面向车机、工业 HMI、嵌入式终端与低配信创设备。
+
+**两版实测对比**（同机 `taskset -c 2` 绑核，v0.2.1）：
+
+| 指标 | 常规版 | lite 版 | 变化 |
+|---|---:|---:|---:|
+| deb 安装包 | 45.7 MB | **15.2 MB** | -67% |
+| 常驻内存峰值（VmHWM） | 84.3 MB | **27.0 MB** | -68% |
+| 逐键延迟 p50 | 1.30 ms | **0.67 ms** | -48% |
+| 逐键延迟 p99 | 6.27 ms | **4.30 ms** | -31% |
+| `ime_open` 热态 | 22.9 ms | **9.7 ms** | -58% |
+| 引擎动态库依赖 | 43 个 | **7 个**（无 onnxruntime） | — |
+
+完整口径、质量代价与复现命令见 [docs/LITE.md](docs/LITE.md)。
+打包：`bash packaging/linux/deb/build-deb.sh --lite`，Android 侧 CMake 加 `-DDAPENGIME_LITE=ON`。
 
 ## 设计原则
 
