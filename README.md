@@ -39,8 +39,7 @@
 
 ### 联系
 
-- **邮箱**：[你的邮箱]
-- **微信**：[你的微信号]
+- **邮箱**：dpsuf001@163.com
 - **GitHub Issues**：[提出需求](https://github.com/huibiancheng/dapengime/issues)（适合技术咨询）
 
 > **个人用户**：本仓库开源版本永久免费，无需联系。商业授权仅针对企业集成、OEM 预装、源码买断等场景。
