@@ -255,10 +255,12 @@ Installed-Size: $SIZE
 Depends: $DEPS
 License: GPL-3.0-only
 Maintainer: $MAINTAINER
-$EXTRA_CTRL
 Description: $DESC_SHORT
 $DESC_LONG
 EOF
+# 常规版 EXTRA_CTRL 为空时上面会留一个空行，dpkg 会把它当成第二个 stanza 报错；
+# 删掉 control 里的空行再打包。
+sed -i '/^$/d' "$STAGE/DEBIAN/control"
 
 mkdir -p "$OUT"
 DEB="$OUT/${PKG}_${VERSION}_${ARCH}.deb"
