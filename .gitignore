@@ -49,6 +49,8 @@ platforms/android/app/libs/*.aar
 # 神经重排依赖 onnxruntime（运行库约 36MB + 头文件，由 tools/fetch_onnxruntime.sh
 # 现场下载解包；运行库本身已被上面的 *.so 规则忽略，这里忽略头文件目录）
 platforms/android/app/src/main/cpp/onnxruntime/
+# Windows 侧由 tools/fetch_onnxruntime_windows.bat 现场下载（头文件 + import lib + dll）
+platforms/windows/onnxruntime/
 # 语音模型单独打包成 zip 按需下载，不进 APK、也不进仓库
 platforms/android/voice/*
 !platforms/android/voice/README.md

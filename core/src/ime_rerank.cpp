@@ -32,6 +32,16 @@
 
 #include <onnxruntime/onnxruntime_cxx_api.h>
 
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -47,6 +57,22 @@
 #include <vector>
 
 namespace {
+
+/* 模型路径类型：Windows 上 ORTCHAR_T 是 wchar_t（UTF-16），其它平台是 char。
+   输入是 UTF-8 的 std::string，Windows 侧转成宽字符再喂给 Ort::Session。 */
+#if defined(_WIN32)
+std::wstring OrtModelPath(const std::string& utf8) {
+    if (utf8.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, &w[0], n);
+    if (!w.empty() && w.back() == L'\0') w.pop_back();
+    return w;
+}
+#else
+std::string OrtModelPath(const std::string& path) { return path; }
+#endif
 
 constexpr int64_t kContextStep = 16;
 constexpr int64_t kCandidateRoom = 16;
@@ -195,6 +221,7 @@ class NeuralReranker {
 public:
     static NeuralReranker* Load(const std::string& dir) {
         const std::string ort_path = dir + "/lm_step.ort";
+        const auto ort_model_path = OrtModelPath(ort_path);
         const std::string info = ReadFile(dir + "/model.json");
         const std::string vocab = ReadFile(dir + "/vocab.json");
         if (info.empty() || vocab.empty()) return nullptr;
@@ -248,7 +275,7 @@ public:
                 opts.SetIntraOpNumThreads(1);
                 opts.SetGraphOptimizationLevel(ORT_ENABLE_BASIC);
                 rr->session_ =
-                    std::make_unique<Ort::Session>(rr->env_, ort_path.c_str(), opts);
+                    std::make_unique<Ort::Session>(rr->env_, ort_model_path.c_str(), opts);
                 rr->mem_ =
                     Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
             } catch (const Ort::Exception&) {
