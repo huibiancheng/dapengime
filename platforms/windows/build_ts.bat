@@ -22,6 +22,27 @@ if "%GXX%"=="g++" (
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%PKG%" mkdir "%PKG%"
 
+rem --- [0/5] Flutter settings app -------------------------------------------
+rem release\settings is a build artifact (gitignored). Rebuild it from the
+rem current apps\settings sources every time, otherwise the package silently
+rem ships a stale settings UI.
+set "FLUTTER_BAT="
+if defined FLUTTER_HOME if exist "%FLUTTER_HOME%\bin\flutter.bat" set "FLUTTER_BAT=%FLUTTER_HOME%\bin\flutter.bat"
+if not defined FLUTTER_BAT if exist "C:\dev\flutter\flutter\bin\flutter.bat" set "FLUTTER_BAT=C:\dev\flutter\flutter\bin\flutter.bat"
+if not defined FLUTTER_BAT where flutter.bat >nul 2>nul && set "FLUTTER_BAT=flutter.bat"
+if defined FLUTTER_BAT (
+    echo [0/5] Building Flutter settings app...
+    call "%ROOT%\apps\settings\build_windows.bat"
+    if errorlevel 1 exit /b 1
+) else (
+    if not exist "%PKG%\settings\dapeng_settings.exe" (
+        echo [ERROR] settings app missing and flutter not found.
+        echo         Set FLUTTER_HOME or run apps\settings\build_windows.bat first.
+        exit /b 1
+    )
+    echo [WARN] flutter not found - reusing existing release\settings, may be stale!
+)
+
 rem --- On-device neural reranker (onnxruntime): hard dependency ----------
 rem Rerank is compiled in on every platform; ort headers + import lib are
 rem required. Fetch them with tools\fetch_onnxruntime_windows.bat, or set
