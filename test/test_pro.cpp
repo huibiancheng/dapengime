@@ -5,7 +5,7 @@
  * Part B：引擎集成——用户数据目录放 pro/ fixture，ime_open 后 ime_query 应出
  *         专业词（含启用清单停用/恢复）；再验证 ime_user_wipe 清内存 +
  *         删文件（学习词消失、WAL/快照/bigram 文件都不在）。
- * Part C：启用清单单元——pro/enabled.txt 不存在=全启用；存在=只加载列出的；
+ * Part C：启用清单单元——pro/enabled.txt 不存在=全禁用（opt-in）；存在=只加载列出的；
  *         空清单=什么都不加载；清单增删由 ensure_fresh 即时感知。
  * 工作目录约定：仓库根目录（run_tests.* 会先 cd 过去）。
  */
@@ -74,6 +74,8 @@ static void TestProDictsUnit() {
         "kongge\t\t500\n"                  /* 空词：跳过 */
         "fuquantui\t权重非数\tabc\n";      /* 权重 0：跳过 */
     CHECK(WriteFile("build/test_pro_tmp/pro/pro_test.txt", main_txt));
+    /* opt-in 默认：清单不存在时全禁用，测试要加载词库必须建清单 */
+    CHECK(WriteFile("build/test_pro_tmp/pro/enabled.txt", "test\n"));
 
     ime::ProDicts p;
     p.set_dirs(std::vector<std::string>{base});
@@ -93,11 +95,13 @@ static void TestProDictsUnit() {
     CHECK(p.Exact("buduncunzai", &v) == 0);
     CHECK(p.Exact("", &v) == 0);
 
-    /* ensure_fresh：签名没变不重载（ready 保持），新文件出现要能发现 */
+    /* ensure_fresh：签名没变不重载（ready 保持），新文件出现要能发现。
+       opt-in 默认下新文件也要进清单才加载，所以清单同步加 extra。 */
     p.ensure_fresh();
     CHECK(p.ready());
     CHECK(WriteFile("build/test_pro_tmp/pro/pro_extra.txt",
                     "rejiaoci\t热加词\t660\n"));
+    CHECK(WriteFile("build/test_pro_tmp/pro/enabled.txt", "test\nextra\n"));
     p.ensure_fresh();
     CHECK(p.Exact("rejiaoci", &v) == 1);
     CHECK(v.size() == 1 && v[0].first == "热加词");
@@ -126,13 +130,13 @@ static void TestEnabledList() {
     p.set_dirs(std::vector<std::string>{base});
     p.load_all();
 
-    /* 清单文件不存在：全部启用（默认） */
-    CHECK(p.ready());
-    CHECK(p.IsEnabled("ena"));
-    CHECK(p.IsEnabled("enb"));
+    /* 清单文件不存在：全部禁用（opt-in 默认）——文件在但没加载任何词 */
+    CHECK(!p.ready());
+    CHECK(!p.IsEnabled("ena"));
+    CHECK(!p.IsEnabled("enb"));
     std::vector<std::pair<std::string, float>> v;
-    CHECK(p.Exact("cenaci", &v) == 1);
-    CHECK(p.Exact("cenbi", &v) == 1);
+    CHECK(p.Exact("cenaci", &v) == 0);
+    CHECK(p.Exact("cenbi", &v) == 0);
 
     /* 只勾选 ena：enb 停用 */
     CHECK(WriteFile("build/test_pro_en/pro/enabled.txt", "ena\n"));
@@ -149,11 +153,11 @@ static void TestEnabledList() {
     CHECK(p.Exact("cenbi", &v) == 1);
     CHECK(p.entry_count() == 2);
 
-    /* 清单删掉：回到全启用默认 */
+    /* 清单删掉：回到全禁用默认（opt-in） */
     remove("build/test_pro_en/pro/enabled.txt");
     p.ensure_fresh();
-    CHECK(p.IsEnabled("enb"));
-    CHECK(p.Exact("cenbi", &v) == 1);
+    CHECK(!p.IsEnabled("enb"));
+    CHECK(p.Exact("cenbi", &v) == 0);
 
     /* 空清单（一个都没勾）：什么都不加载 */
     CHECK(WriteFile("build/test_pro_en/pro/enabled.txt", "\n"));
@@ -182,6 +186,8 @@ static void TestEngineIntegration() {
     /* 用户目录里的专业词 fixture（模拟设置页下载落盘） */
     CHECK(WriteFile("build/test_pro_engine/pro/pro_engine.txt",
                     "ceshiyongci\t测试用词\t650\n"));
+    /* opt-in 默认：清单不存在时全禁用，测试要加载词库必须建清单 */
+    CHECK(WriteFile("build/test_pro_engine/pro/enabled.txt", "engine\n"));
 
     ImeEngine* eng = ime_open("data/base.fst", "data/keys.bin",
                               "data/candidates.bin",
@@ -205,7 +211,7 @@ static void TestEngineIntegration() {
     CHECK(found);
 
     /* 启用清单：清单存在但没列它 → 查询即停用（ime_query 内部
-       ensure_fresh 核对签名，无需重启）；删掉清单恢复启用 */
+       ensure_fresh 核对签名，无需重启）；清单列回它恢复启用 */
     CHECK(WriteFile("build/test_pro_engine/pro/enabled.txt", "other\n"));
     {
         const int nx = ime_query(eng, "ceshiyongci", IME_QUERY_PREFIX,
@@ -219,7 +225,7 @@ static void TestEngineIntegration() {
         }
         CHECK(gone);
     }
-    remove("build/test_pro_engine/pro/enabled.txt");
+    CHECK(WriteFile("build/test_pro_engine/pro/enabled.txt", "engine\n"));
     {
         const int ny = ime_query(eng, "ceshiyongci", IME_QUERY_PREFIX,
                                  0, 16, out);

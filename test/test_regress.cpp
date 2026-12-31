@@ -15,6 +15,7 @@
  */
 #include "ime_core.h"
 #include "ime_session.h"
+#include "ime_internal.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -840,6 +841,16 @@ static void TestEnglishMix(ImeEngine* e, const std::string& data) {
         std::printf("  [skip] eng.bin 不在场，跳过中英混输用例（混输自动关闭）\n");
         return;
     }
+    /* opt-in 默认：清单不存在时全禁用。混输要 eng.bin 在场且 english 启用，
+       往引擎实际扫描的数据目录建一份只列 english 的清单（跑完删掉）。 */
+    std::string en_list;
+    for (const auto& d : e->pro.dirs()) {
+        const std::string pro = d + "/pro";
+        MAKE_DIR(pro.c_str());
+        const std::string p = pro + "/enabled.txt";
+        FILE* f = fopen(p.c_str(), "wb");
+        if (f) { fputs("english\n", f); fclose(f); en_list = p; break; }
+    }
     /* 每例：拼音串 → 期望混排候选，断言它出现在前 8 候选里。
        混输准入 freq>=1 全放行 + 四道 junk 防线（去重替换/同形词低频过滤/
        回溯约束/端侧模型负向过滤），见 ime_query.cpp
@@ -863,6 +874,7 @@ static void TestEnglishMix(ImeEngine* e, const std::string& data) {
         Check(hit, std::string(c.py) + " → " + c.expect,
               hit ? "" : "期望混排候选未进前 8");
     }
+    if (!en_list.empty()) std::remove(en_list.c_str());
 }
 
 /* ------------------------------------------------------------------ */

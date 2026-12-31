@@ -86,7 +86,7 @@ abstract class DictBackend {
   Future<void> remove(DictEntry entry);
 
   /// 切换词库的启用状态（英文词库与专业词库都走这里）：引擎只加载
-  /// pro/enabled.txt 里列出的词库（清单不存在 = 全启用）。勾选/取消
+  /// pro/enabled.txt 里列出的词库（清单不存在 = 全禁用，opt-in）。勾选/取消
   /// 勾选即时生效，不用重启输入法。
   Future<void> setEnabledDict(String id, bool enabled);
 
@@ -135,7 +135,7 @@ class FileDictBackend implements DictBackend {
 
   File get _enabledFile => File('$dataDir/pro/enabled.txt');
 
-  /// 读启用清单：null = 文件不存在（全启用默认）；否则是列出的 id 集合
+  /// 读启用清单：null = 文件不存在（全禁用默认）；否则是列出的 id 集合
   /// （空集合 = 一个都没勾，什么都不加载）。
   Future<Set<String>?> _readEnabledList() async {
     try {
@@ -173,47 +173,41 @@ class FileDictBackend implements DictBackend {
         entry: entry,
         installed: installed,
         bytes: bytes,
-        // 清单不存在 = 全启用（默认）；存在 = 只有列出的启用。
+        // 清单不存在 = 全禁用（默认，opt-in）；存在 = 只有列出的启用。
         // 英文词库和专业词库统一走这套开关。
-        enabled: enabledList == null || enabledList.contains(entry.id),
+        enabled: enabledList != null && enabledList.contains(entry.id),
       ));
     }
     return out;
   }
 
-  /// 下载成功后把 id 补进启用清单（清单不存在就不管——默认全启用）。
+  /// 下载成功后把 id 补进启用清单（清单不存在就创建并写入——下载即启用）。
   Future<void> _addToEnabledList(String id) async {
     final Set<String>? cur = await _readEnabledList();
-    if (cur == null) return;
-    if (cur.contains(id)) return;
-    cur.add(id);
+    final Set<String> set = cur ?? <String>{};
+    if (set.contains(id)) return;
+    set.add(id);
     await _enabledFile.writeAsString(
-      cur.isEmpty ? '' : '${cur.join('\n')}\n',
+      set.isEmpty ? '' : '${set.join('\n')}\n',
       flush: true,
     );
   }
 
   @override
   Future<void> setEnabledDict(String id, bool enabled) async {
-    // 清单不存在时先物化成「当前已安装词库全启用」，
-    // 再在这份基础上加/删——和引擎的反序扫描口径一致。
+    // 清单不存在时从空集开始（全禁用默认），再在这份基础上加/删。
     Set<String>? cur = await _readEnabledList();
-    if (cur == null) {
-      cur = <String>{};
-      for (final DictItemState s in await statuses()) {
-        if (s.installed) cur.add(s.entry.id);
-      }
-    }
+    final Set<String> set = cur ?? <String>{};
     if (enabled) {
-      cur.add(id);
+      set.add(id);
     } else {
-      cur.remove(id);
+      set.remove(id);
     }
     final File f = _enabledFile;
     await f.parent.create(recursive: true);
     // 空集合写空文件：引擎视为「一个都没勾」，全部停用。
     await f.writeAsString(
-      cur.isEmpty ? '' : '${cur.join('\n')}\n',
+      set.isEmpty ? '' : '${set.join('\n')}\n',
       flush: true,
     );
   }

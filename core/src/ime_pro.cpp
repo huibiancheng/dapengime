@@ -93,7 +93,7 @@ bool ProDicts::LoadEnabledList() {
     enabled_.clear();
     enabled_file_exists_ = false;
     /* 反序扫描（配置/用户目录在前）：设置页把清单写在它的数据目录，
-       引擎这里以找到的第一份为准；都没有 = 全启用默认。 */
+       引擎这里以找到的第一份为准；都没有 = 全禁用默认。 */
     for (auto it = dirs_.rbegin(); it != dirs_.rend(); ++it) {
         const std::string path = *it + "/pro/enabled.txt";
         std::ifstream in(path.c_str(), std::ios::binary);
@@ -112,8 +112,9 @@ bool ProDicts::LoadEnabledList() {
 }
 
 bool ProDicts::IsEnabled(const std::string& id) const {
-    /* 清单文件不存在 = 全部启用（默认行为，和"下载即生效"一致） */
-    if (!enabled_file_exists_) return true;
+    /* 清单文件不存在 = 全部禁用（默认行为，opt-in：用户要在设置页
+       显式勾选才启用）。清单存在时只加载列出的 id。 */
+    if (!enabled_file_exists_) return false;
     return enabled_.find(id) != enabled_.end();
 }
 

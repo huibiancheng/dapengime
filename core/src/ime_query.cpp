@@ -1916,7 +1916,7 @@ IME_API int ime_query_unified(ImeEngine* eng, const char* input,
        不用重启输入法；文件被删则立即停用。
        启用清单同样管英文词库：pro/enabled.txt 存在且没列 'english' 时
        英文候选停用（设置页的勾选框写的就是这份清单）；清单不存在 =
-       默认启用。 */
+       默认禁用（opt-in）。 */
     if (letters) {
         eng->pro.ensure_fresh();
         if (eng->pro.IsEnabled("english")) {

@@ -397,7 +397,7 @@ static void TestRealData() {
     }
 
     /* 启用清单也管英文词库：清单存在且没列 english → 英文候选停用；
-       删掉清单恢复默认启用。（XDG_DATA_HOME 已隔离，写的是测试目录） */
+       删掉清单回到全禁用默认（opt-in）。（XDG_DATA_HOME 已隔离，写的是测试目录） */
     {
         const char* pro_dir = "build/test_english_xdg/dapengime/pro";
         mkdir("build/test_english_xdg/dapengime", 0755);
@@ -422,8 +422,26 @@ static void TestRealData() {
 
         remove(en_list);
         const int gn3 = ime_query_unified(eng, "code", 32, g2);
-        CHECK(gn3 > 0);
-        if (gn3 > 0) CHECK(strcmp(g2[0].word, "code") == 0);   /* 恢复启用 */
+        /* 清单删掉：全禁用默认，英文候选不再置顶 */
+        bool has_eng2 = false;
+        for (int i = 0; i < gn3; ++i) {
+            bool han = false;
+            for (const unsigned char* p = (const unsigned char*)g2[i].word;
+                 *p; ++p) {
+                if (*p >= 0x80) { han = true; break; }
+            }
+            if (!han) { has_eng2 = true; break; }
+        }
+        CHECK(!has_eng2);
+    }
+
+    /* TestMixedCandidates 要 english 启用（6.4 置顶 + 6.5 英文候选），
+       上面的门控测试把清单删了，这里重建只列 english 的清单。 */
+    {
+        const char* en_list = "build/test_english_xdg/dapengime/pro/enabled.txt";
+        FILE* f = fopen(en_list, "wb");
+        CHECK(f != nullptr);
+        if (f) { fputs("english\n", f); fclose(f); }
     }
 
     TestMixedCandidates(eng);
@@ -485,6 +503,15 @@ static void TestPinRules() {
     remove("build/test_english_engpin/eng.bin");
     remove("build/test_english_engpin/user.txt");
     remove("build/test_english_xdg/dapengime/pro/enabled.txt");
+    /* opt-in 默认：清单不存在时全禁用。置顶断言要 english 启用，
+       重建只列 english 的清单（TestPinRules 内部用完不删，
+       后续 TestMixedEnglishSentences 也依赖它）。 */
+    mkdir("build/test_english_xdg/dapengime", 0755);
+    mkdir("build/test_english_xdg/dapengime/pro", 0755);
+    {
+        FILE* f = fopen("build/test_english_xdg/dapengime/pro/enabled.txt", "wb");
+        if (f) { fputs("english\n", f); fclose(f); }
+    }
 
     /* fixture 词表按单词升序：code < meeting < tan */
     const std::vector<WordFreq> pin_words = {
@@ -623,6 +650,14 @@ int main() {
     mkdir("build", 0755);
     mkdir("build/test_english_xdg", 0755);
     setenv("XDG_DATA_HOME", "build/test_english_xdg", 1);
+    /* opt-in 默认：清单不存在时全禁用。建清单列出 english，
+       让英文候选/混排测试有词库可用（各测试函数内部按需删/写清单）。 */
+    mkdir("build/test_english_xdg/dapengime", 0755);
+    mkdir("build/test_english_xdg/dapengime/pro", 0755);
+    {
+        FILE* f = fopen("build/test_english_xdg/dapengime/pro/enabled.txt", "wb");
+        if (f) { fputs("english\n", f); fclose(f); }
+    }
 
     ime::EngIndex idx;
     CHECK(WriteEngBin(fixture, FixtureWords()));
